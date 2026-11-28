@@ -1296,9 +1296,18 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
           'OBSERVACOES': itemObservacoes
         };
 
-        if (idx === 0 && osSaleData && !osSaleData['OS DA VENDA'] && (onUpdateSale || onUpdateRow)) {
-          if (onUpdateSale) onUpdateSale(osSaleData, salePayload);
-          else onUpdateRow('Registro_Vendas', osSaleData, salePayload);
+        // 🛡️ Busca se já existe uma venda desta OS registrada para atualizar em vez de duplicar
+        const targetOSClean = String(itemOsNum || '').replace(/^#/, '').trim().toUpperCase();
+        const existingSale = (idx === 0 && osSaleData) 
+          ? osSaleData 
+          : (salesData || []).find(s => {
+              const sOS = String(s['OS DA VENDA'] || s.OS || s.VENDA_OS || '').replace(/^#/, '').trim().toUpperCase();
+              return targetOSClean && sOS === targetOSClean;
+            });
+
+        if (existingSale && (onUpdateSale || onUpdateRow)) {
+          if (onUpdateSale) onUpdateSale(existingSale, salePayload);
+          else onUpdateRow('Registro_Vendas', existingSale, salePayload);
         } else {
           onAddSale(salePayload);
         }
@@ -1306,7 +1315,20 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
 
       // 🛡️ Fix 6: Se houver sinal / valor de entrada na OS, registrar no FLUXO_CAIXA respeitando o método de pagamento da Entrada
       const valorEntradaNum = parseCurrency(primaryEntradaStr);
-      if (valorEntradaNum > 0 && onAddRow) {
+      const numeroOS = primaryNumOS || 'OS';
+      const targetOSCleanForCash = String(numeroOS).replace(/^#/, '').trim().toUpperCase();
+
+      // Checa se já existe um movimento de caixa registrado (sinal ou venda PDV) para esta OS com este valor
+      const fluxoCaixaList = data?.['FLUXO_CAIXA'] || [];
+      const alreadyInCash = fluxoCaixaList.some(m => {
+        if (!m) return false;
+        const mOS = String(m.osNumero || m.OS || m.detalhes || m.motivo || '').toUpperCase();
+        const isMatchOS = targetOSCleanForCash && targetOSCleanForCash !== 'OS' && mOS.includes(targetOSCleanForCash);
+        const mVal = parseCurrency(m.valor || m.VALOR || 0);
+        return isMatchOS && Math.abs(mVal - valorEntradaNum) < 0.01;
+      });
+
+      if (valorEntradaNum > 0 && onAddRow && !alreadyInCash && !osSaleData) {
         const numeroOS = primaryNumOS || 'OS';
         const rawEntradaMethod = String(resolvedFormaEntrada || primaryOrder.formasPagamento || osData.formasPagamento || 'DINHEIRO').toUpperCase();
         let cashMethod = 'DINHEIRO';

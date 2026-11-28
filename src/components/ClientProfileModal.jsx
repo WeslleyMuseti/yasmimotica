@@ -517,7 +517,7 @@ const ClientProfileModal = ({
     const respNameNorm = clean(currentClient['Responsável Nome'] || currentClient['Responsável Legal'] || currentClient['RESPONSAVEL_NOME'] || currentClient['responsavelNome']);
     const respCpfDigits = cleanDigits(currentClient['Responsável CPF'] || currentClient['RESPONSAVEL_CPF'] || currentClient['responsavelCpf']);
 
-    return fluxo.filter(mov => {
+    const matched = fluxo.filter(mov => {
       if (!mov) return false;
       if (isSameClient(currentClient, mov)) return true;
 
@@ -534,6 +534,24 @@ const ClientProfileModal = ({
       if (osMov && clientSalesOSList.includes(osMov)) return true;
       return false;
     });
+
+    // 🛡️ Deduplicação inteligente de movimentações idênticas no Fluxo de Caixa (mesmo cliente, valor, data e método)
+    const seen = new Set();
+    const uniqueReceipts = [];
+
+    matched.forEach(mov => {
+      const val = parseCurrency(mov.valor || mov.VALOR || 0).toFixed(2);
+      const dt = String(mov.data || mov.DATA || '').trim();
+      const method = String(mov.formaPagamento || mov.FORMA_PAGAMENTO || '').toUpperCase().trim();
+      const os = String(mov.osNumero || mov.OS || '').toUpperCase().replace(/^#/, '').trim();
+      // Chave única: data + valor + método + os
+      const key = `${dt}_${val}_${method}_${os}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      uniqueReceipts.push(mov);
+    });
+
+    return uniqueReceipts;
   }, [data, currentClient, clientSalesOSList]);
 
   // Cálculos financeiros em tempo real sincronizados com CONTAS_RECEBER (ERP)
@@ -726,6 +744,39 @@ const ClientProfileModal = ({
         paymentMethod,
         countInCash: true
       });
+
+      // Atualização instantânea da interface
+      const currentDebt = parseCurrency(currentClient?.['Valor Devido'] || 0);
+      const newDebt = Math.max(0, currentDebt - num);
+      const newStatus = newDebt === 0 ? 'Em dia' : currentClient?.['Status de Pagamento'];
+      const updatedClient = {
+        ...currentClient,
+        'Valor Devido': newDebt.toFixed(2).replace('.', ','),
+        'Status de Pagamento': newStatus
+      };
+      setCurrentClient(updatedClient);
+
+      // Se selecionado, dispara impressão automática do Recibo Oficial A4
+      if (shouldPrintReceipt) {
+        const payload = buildGeneralPaymentReceiptPayload({
+          amount: num,
+          osNumero: paymentOS,
+          paymentDate,
+          paymentMethod,
+          clientData: currentClient,
+          currentUser,
+          saldoRestante: newDebt
+        });
+        setPrintReparcelamentoReceiptData(payload);
+        setTimeout(() => {
+          window.print();
+        }, 300);
+      }
+
+      setIsRegisteringPayment(false);
+      setPaymentAmount('');
+      setPaymentOS('');
+      return;
     }
 
     // Atualização instantânea da interface
