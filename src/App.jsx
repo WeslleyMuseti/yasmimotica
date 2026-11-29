@@ -1056,20 +1056,21 @@ function App() {
   };
 
   const handleRowUpdate = async (sheetName, oldRow, newRow) => {
-    const syncedNewRow = syncRowAliases(newRow, sheetName, oldRow);
+    const effectiveSheet = sheetName === 'CAD_CLIENTES' ? 'CLIENTES_CADASTRADOS' : sheetName;
+    const syncedNewRow = syncRowAliases(newRow, effectiveSheet, oldRow);
     const oldKey = getItemKey(oldRow);
     const rowId = oldRow?.id || syncedNewRow?.id || oldRow?.['id'] || syncedNewRow?.['id'] || (oldKey ? `row_${oldKey.replace(/[^a-zA-Z0-9_-]/g, '_')}` : `row_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`);
     const mergedNewRow = {
       ...syncedNewRow,
       id: rowId
     };
-    const isSalesSheet = ['Registro_Vendas', 'BD MARKETING', 'VENDAS'].includes(sheetName);
+    const isSalesSheet = ['Registro_Vendas', 'BD MARKETING', 'VENDAS'].includes(effectiveSheet);
 
     setData(prev => {
       if (!prev) return prev;
       const targetSheets = isSalesSheet 
         ? ['Registro_Vendas', 'BD MARKETING', 'VENDAS'].filter(s => Array.isArray(prev[s]))
-        : (prev[sheetName] ? [sheetName] : []);
+        : (prev[effectiveSheet] ? [effectiveSheet] : []);
 
       if (targetSheets.length === 0) return prev;
 
@@ -1089,9 +1090,9 @@ function App() {
 
     if (isConfigured) {
       try {
-        await saveDocument(sheetName, mergedNewRow, mergedNewRow.id);
+        await saveDocument(effectiveSheet, mergedNewRow, mergedNewRow.id);
         if (isSalesSheet) {
-          const otherSales = ['Registro_Vendas', 'BD MARKETING'].filter(s => s !== sheetName && data?.[s]);
+          const otherSales = ['Registro_Vendas', 'BD MARKETING'].filter(s => s !== effectiveSheet && data?.[s]);
           for (const s of otherSales) {
             await saveDocument(s, mergedNewRow, mergedNewRow.id).catch(() => {});
           }
@@ -1103,7 +1104,14 @@ function App() {
   };
 
   const handleAddRow = async (sheetName, newRow) => {
-    const syncedRow = syncRowAliases(newRow, sheetName);
+    const effectiveSheet = sheetName === 'CAD_CLIENTES' ? 'CLIENTES_CADASTRADOS' : sheetName;
+    const isSalesSheet = ['Registro_Vendas', 'BD MARKETING', 'VENDAS'].includes(effectiveSheet);
+    if (isSalesSheet && (String(newRow?.tipo || newRow?.TIPO || newRow?.TIPO_REGISTRO || '').toUpperCase() === 'RECEBIMENTO' || newRow?.isInstallmentReceipt)) {
+      console.warn('🛡️ Bloqueio Contábil: Recibos de boleto pertencem ao FLUXO_CAIXA e CONTAS_RECEBER, jamais a Registro_Vendas.');
+      return;
+    }
+
+    const syncedRow = syncRowAliases(newRow, effectiveSheet);
     const rowWithId = {
       ...syncedRow,
       id: syncedRow.id || `row_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`
@@ -1113,9 +1121,9 @@ function App() {
     setData(prev => {
       const nextData = {
         ...prev,
-        [sheetName]: [...(prev[sheetName] || []), rowWithId]
+        [effectiveSheet]: [...(prev[effectiveSheet] || []), rowWithId]
       };
-      saveCollectionToIndexedDb(sheetName, nextData[sheetName]).catch(() => {});
+      saveCollectionToIndexedDb(effectiveSheet, nextData[effectiveSheet]).catch(() => {});
       saveMasterCache(nextData).catch(() => {});
       return nextData;
     });
@@ -1123,7 +1131,7 @@ function App() {
     // 2. Persistência na Nuvem (Firebase)
     if (isConfigured) {
       try {
-        await saveDocument(sheetName, rowWithId, rowWithId.id);
+        await saveDocument(effectiveSheet, rowWithId, rowWithId.id);
       } catch (err) {
         console.warn("Aviso ao salvar no Firestore (mantido localmente):", err);
       }
@@ -1132,8 +1140,15 @@ function App() {
 
   const handleAddBatch = async (sheetName, newRows = []) => {
     if (!Array.isArray(newRows) || newRows.length === 0) return;
-    const rowsWithId = newRows.map((r, idx) => {
-      const synced = syncRowAliases(r, sheetName);
+    const effectiveSheet = sheetName === 'CAD_CLIENTES' ? 'CLIENTES_CADASTRADOS' : sheetName;
+    const isSalesSheet = ['Registro_Vendas', 'BD MARKETING', 'VENDAS'].includes(effectiveSheet);
+    const validRows = isSalesSheet
+      ? newRows.filter(r => (String(r?.tipo || r?.TIPO || r?.TIPO_REGISTRO || '').toUpperCase() !== 'RECEBIMENTO' && !r?.isInstallmentReceipt))
+      : newRows;
+    if (validRows.length === 0) return;
+
+    const rowsWithId = validRows.map((r, idx) => {
+      const synced = syncRowAliases(r, effectiveSheet);
       return {
         ...synced,
         id: synced.id || `row_${Date.now()}_${idx}_${Math.random().toString(36).substr(2, 6)}`
@@ -1144,9 +1159,9 @@ function App() {
     setData(prev => {
       const nextData = {
         ...prev,
-        [sheetName]: [...(prev[sheetName] || []), ...rowsWithId]
+        [effectiveSheet]: [...(prev[effectiveSheet] || []), ...rowsWithId]
       };
-      saveCollectionToIndexedDb(sheetName, nextData[sheetName]).catch(() => {});
+      saveCollectionToIndexedDb(effectiveSheet, nextData[effectiveSheet]).catch(() => {});
       saveMasterCache(nextData).catch(() => {});
       return nextData;
     });
@@ -1155,7 +1170,7 @@ function App() {
     if (isConfigured) {
       try {
         await saveBatch(rowsWithId.map(r => ({
-          collectionName: sheetName,
+          collectionName: effectiveSheet,
           dataObj: r,
           customId: r.id
         })));
@@ -1167,17 +1182,18 @@ function App() {
 
   const handleDeleteRow = async (sheetName, rowToDelete) => {
     if (!rowToDelete) return;
+    const effectiveSheet = sheetName === 'CAD_CLIENTES' ? 'CLIENTES_CADASTRADOS' : sheetName;
     const delKey = getItemKey(rowToDelete);
     addDeletedKey(delKey);
 
-    const isSalesSheet = ['Registro_Vendas', 'BD MARKETING', 'VENDAS'].includes(sheetName);
+    const isSalesSheet = ['Registro_Vendas', 'BD MARKETING', 'VENDAS'].includes(effectiveSheet);
 
     // 1. Atualiza imediatamente o estado local em memória e IndexedDB
     setData(prev => {
       if (!prev) return prev;
       const targetSheets = isSalesSheet 
         ? ['Registro_Vendas', 'BD MARKETING', 'VENDAS'].filter(s => Array.isArray(prev[s]))
-        : (prev[sheetName] ? [sheetName] : []);
+        : (prev[effectiveSheet] ? [effectiveSheet] : []);
 
       if (targetSheets.length === 0) return prev;
 
@@ -1198,9 +1214,9 @@ function App() {
     // 2. Se o Firebase estiver configurado, remove o documento do Firestore
     if (isConfigured && rowToDelete.id) {
       try {
-        await deleteDocument(sheetName, rowToDelete.id);
+        await deleteDocument(effectiveSheet, rowToDelete.id);
         if (isSalesSheet) {
-          const otherSales = ['Registro_Vendas', 'BD MARKETING'].filter(s => s !== sheetName);
+          const otherSales = ['Registro_Vendas', 'BD MARKETING'].filter(s => s !== effectiveSheet);
           for (const s of otherSales) {
             await deleteDocument(s, rowToDelete.id).catch(() => {});
           }

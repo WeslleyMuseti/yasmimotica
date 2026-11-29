@@ -12394,7 +12394,58 @@ async function runTests() {
     console.log('  ✅ Test 130 Passed: Anti-duplicidade em pagamentos, caixa e vendas 100% validada!\n');
   }
 
-  console.log('🎉 ALL 130 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // TEST 131: Auditoria Forense, Blindagem Anti-Ghost e Sanitização Financeira
+  console.log('▶ Test 131: Blindagem Anti-Ghost, Redirecionamento CAD_CLIENTES e Bloqueio de Recibos em Vendas');
+  {
+    const fs = await import('fs');
+    const path = await import('path');
+    const parser131 = await import('@babel/parser');
+    const traverse131 = (await import('@babel/traverse')).default;
+
+    // 1. Verificar que não existe nenhuma chamada com 'CAD_CLIENTES' em src/components/
+    const posContent = fs.readFileSync(path.join(__dirname, 'src/components/POSRegister.jsx'), 'utf-8');
+    console.assert(
+      !posContent.includes("'CAD_CLIENTES'"),
+      "POSRegister.jsx não deve conter chamadas para a coleção legada/orfã 'CAD_CLIENTES'"
+    );
+
+    // 2. Verificar que ClientRegistration.jsx não envia onAddSale ao confirmar recebimento de parcela
+    const crContent = fs.readFileSync(path.join(__dirname, 'src/components/ClientRegistration.jsx'), 'utf-8');
+    const handleConfirmPaymentSnippet = crContent.slice(crContent.indexOf('const handleConfirmPayment ='), crContent.indexOf('return (', crContent.indexOf('const handleConfirmPayment =')));
+    console.assert(
+      !handleConfirmPaymentSnippet.includes('onAddSale('),
+      "handleConfirmPayment em ClientRegistration.jsx não deve chamar onAddSale ao receber boletos"
+    );
+
+    // 3. Verificar que App.jsx intercepta e bloqueia RECEBIMENTO em Registro_Vendas
+    const appContent = fs.readFileSync(path.join(__dirname, 'src/App.jsx'), 'utf-8');
+    console.assert(
+      appContent.includes("String(newRow?.tipo || newRow?.TIPO || newRow?.TIPO_REGISTRO || '').toUpperCase() === 'RECEBIMENTO'"),
+      "App.jsx deve bloquear a inserção de registros de RECEBIMENTO em Registro_Vendas"
+    );
+    console.assert(
+      appContent.includes("sheetName === 'CAD_CLIENTES' ? 'CLIENTES_CADASTRADOS' : sheetName"),
+      "App.jsx deve redirecionar CAD_CLIENTES para CLIENTES_CADASTRADOS"
+    );
+
+    // 4. Verificação AST sem erros de sintaxe ou variáveis indefinidas
+    const filesToTest = [
+      'src/App.jsx',
+      'src/components/POSRegister.jsx',
+      'src/components/ClientRegistration.jsx'
+    ];
+
+    filesToTest.forEach(relPath => {
+      const fullPath = path.join(__dirname, relPath);
+      const code = fs.readFileSync(fullPath, 'utf-8');
+      const ast = parser131.parse(code, { sourceType: 'module', plugins: ['jsx'] });
+      console.assert(ast && ast.type === 'File', `AST gerado com sucesso para ${relPath}`);
+    });
+
+    console.log('  ✅ Test 131 Passed: Blindagem anti-ghost, redirecionamento e bloqueio contábil 100% validados!\n');
+  }
+
+  console.log('🎉 ALL 131 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

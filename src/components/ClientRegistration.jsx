@@ -1157,6 +1157,7 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
       const titularPagadorName = isRespTitular ? effectiveRespName : clientName;
       const titularPagadorCpf = isRespTitular ? (effectiveRespCpf || clientCpf) : clientCpf;
 
+      let primaryExistingSale = null;
       ordersList.forEach((orderItem, idx) => {
         const isSecondary = idx > 0 || Boolean(orderItem.isSecondaryOS);
         const itemUnit = normalizeStoreCity(orderItem.selectedCity || orderItem.unidade || saleCity, saleCity);
@@ -1305,6 +1306,10 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
               return targetOSClean && sOS === targetOSClean;
             });
 
+        if (idx === 0) {
+          primaryExistingSale = existingSale;
+        }
+
         if (existingSale && (onUpdateSale || onUpdateRow)) {
           if (onUpdateSale) onUpdateSale(existingSale, salePayload);
           else onUpdateRow('Registro_Vendas', existingSale, salePayload);
@@ -1318,17 +1323,21 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
       const numeroOS = primaryNumOS || 'OS';
       const targetOSCleanForCash = String(numeroOS).replace(/^#/, '').trim().toUpperCase();
 
-      // Checa se já existe um movimento de caixa registrado (sinal ou venda PDV) para esta OS com este valor
+      // 🛡️ Checa se já existe um movimento de caixa registrado (sinal ou venda PDV) para esta OS com este valor
       const fluxoCaixaList = data?.['FLUXO_CAIXA'] || [];
       const alreadyInCash = fluxoCaixaList.some(m => {
         if (!m) return false;
-        const mOS = String(m.osNumero || m.OS || m.detalhes || m.motivo || '').toUpperCase();
-        const isMatchOS = targetOSCleanForCash && targetOSCleanForCash !== 'OS' && mOS.includes(targetOSCleanForCash);
+        if (primaryExistingSale?.id && (m.saleId === primaryExistingSale.id || m.sale_id === primaryExistingSale.id)) return true;
+        const mOS = String(m.osNumero || m.OS || m.detalhes || m.motivo || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        const cleanOS = String(targetOSCleanForCash || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        const isMatchOS = cleanOS && cleanOS !== 'OS' && mOS.includes(cleanOS);
         const mVal = parseCurrency(m.valor || m.VALOR || 0);
-        return isMatchOS && Math.abs(mVal - valorEntradaNum) < 0.01;
+        const isMatchVal = Math.abs(mVal - valorEntradaNum) < 0.01;
+        const isMatchClient = isSameClient(osClientData, m) || (clientId && m.CLIENTE_ID === clientId);
+        return (isMatchOS && isMatchVal) || (primaryExistingSale && isMatchVal && isMatchClient);
       });
 
-      if (valorEntradaNum > 0 && onAddRow && !alreadyInCash && !osSaleData) {
+      if (valorEntradaNum > 0 && onAddRow && !alreadyInCash && !primaryExistingSale && !osSaleData) {
         const numeroOS = primaryNumOS || 'OS';
         const rawEntradaMethod = String(resolvedFormaEntrada || primaryOrder.formasPagamento || osData.formasPagamento || 'DINHEIRO').toUpperCase();
         let cashMethod = 'DINHEIRO';
@@ -1588,36 +1597,8 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
     }
     setProfileClientData(updatedClient);
 
-    // 4. Histórico de Vendas / Recebimentos (marcado com TIPO RECEBIMENTO para não sobrepor a venda original)
-    if (onAddSale) {
-      onAddSale({
-        'CLIENTE_ID': clientId,
-        'CLIENTE_CPF': clientCpf,
-        'CPF': clientCpf,
-        'DATA  DA VENDA': targetDateStr,
-        'DATA': targetDateStr,
-        'PRODUTO': '💰 Recebimento de Mensalidade / Boleto',
-        'VALOR TOTAL': amountPaid.toFixed(2).replace('.', ','),
-        'VALOR DA VENDA': amountPaid.toFixed(2).replace('.', ','),
-        'SITUAÇÃO': 'Pago',
-        'STATUS_OS': 'Pago',
-        'TIPO': 'RECEBIMENTO',
-        'tipo': 'RECEBIMENTO',
-        'TIPO_REGISTRO': 'RECEBIMENTO',
-        'isInstallmentReceipt': true,
-        'isInstallment': true,
-        'isParcelaReceipt': true,
-        'OS DA VENDA': osClean || (specificInvoice?.VENDA_OS || '—'),
-        'NOME CLIENTE': clientName,
-        'CLIENTE': clientName,
-        'TELEFONE': profileClientData['WhatsApp'] || '',
-        'CIDADE': clientCity,
-        'LOJA': clientCity,
-        'FORMA DE PAGAMENTO': paymentMethod,
-        'FORMAS_PAGAMENTO': paymentMethod,
-        'MEIO_PAGAMENTO': paymentMethod
-      });
-    }
+    // 🛡️ Saneamento Forense: Recibos de pagamento de parcelas NÃO devem ser inseridos em Registro_Vendas
+    // (isso criava vendas fantasmas e inflava faturamento). O recebimento já está devidamente registrado em FLUXO_CAIXA e CONTAS_RECEBER.
   };
 
   return (

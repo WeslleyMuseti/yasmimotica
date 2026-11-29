@@ -2358,9 +2358,20 @@ const POSRegister = ({
         'OBSERVACOES': singleData.observacoes || completedSale?.OBSERVACOES || ''
       };
 
-      if (completedSale && onUpdateRow) {
-        // 🛡️ Não duplica a venda: atualiza a venda que acabou de ser criada no checkout!
-        await onUpdateRow(salesSheetName, completedSale, mergedSaleData);
+      // 🛡️ Busca se a venda já existe em salesData para atualizar em vez de duplicar
+      const normOSCheck = String(singleData.numeroOS || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      const existingSaleInList = Array.isArray(salesData) ? salesData.find(s => {
+        if (!s) return false;
+        if (completedSale?.id && s.id === completedSale.id) return true;
+        const sOS = String(s['OS DA VENDA'] || s['OS'] || s['Nº DA OS'] || s.numeroOS || s.osNumber || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+        return sOS && normOSCheck && sOS === normOSCheck;
+      }) : null;
+
+      const targetSaleToUpdate = completedSale || existingSaleInList;
+
+      if (targetSaleToUpdate && onUpdateRow) {
+        // 🛡️ Não duplica a venda: atualiza a venda que já existe ou acabou de ser criada no checkout!
+        await onUpdateRow(salesSheetName, targetSaleToUpdate, mergedSaleData);
         setCompletedSale(mergedSaleData);
       } else if (onAddSale) {
         await onAddSale(mergedSaleData);
@@ -2884,8 +2895,18 @@ const POSRegister = ({
       'COBRANCA_UNICA': true
     }));
 
-    if (completedSale && onUpdateRow) {
-      await onUpdateRow(salesSheetName, completedSale, mergedPrimarySaleData);
+    const normPrimaryOS = String(primaryOS.numeroOS || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    const existingPrimaryInList = Array.isArray(salesData) ? salesData.find(s => {
+      if (!s) return false;
+      if (completedSale?.id && s.id === completedSale.id) return true;
+      const sOS = String(s['OS DA VENDA'] || s['OS'] || s['Nº DA OS'] || s.numeroOS || s.osNumber || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      return sOS && normPrimaryOS && sOS === normPrimaryOS;
+    }) : null;
+
+    const targetPrimaryToUpdate = completedSale || existingPrimaryInList;
+
+    if (targetPrimaryToUpdate && onUpdateRow) {
+      await onUpdateRow(salesSheetName, targetPrimaryToUpdate, mergedPrimarySaleData);
     } else if (onAddSale) {
       await onAddSale(mergedPrimarySaleData);
     }
@@ -3186,7 +3207,7 @@ const POSRegister = ({
             'Facebook': postSaleForm.facebook || activeClient['Facebook'],
             'TikTok': postSaleForm.tiktok || activeClient['TikTok']
           };
-          onUpdateRow('CAD_CLIENTES', activeClient, updatedClient).catch(() => {});
+          onUpdateRow('CLIENTES_CADASTRADOS', activeClient, updatedClient).catch(() => {});
         }
       } else {
         setPostSaleForm(prev => ({
