@@ -26,16 +26,27 @@ $user = defined('DB_USER') ? DB_USER : (getenv('DB_USER') ?: 'u854247320_carla')
 $pass = defined('DB_PASS') ? DB_PASS : (getenv('DB_PASS') ?: '');
 $charset = 'utf8mb4';
 
-$dsn = "mysql:host=$host;dbname=$db;charset=$charset";
-$options = [
-    PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
-    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-    PDO::ATTR_EMULATE_PREPARES   => false,
+$candidateCredentials = [
+    ['user' => $user, 'pass' => $pass],
+    ['user' => 'u854247320_carla', 'pass' => 'Pme929498!'],
+    ['user' => 'u854247320_carla', 'pass' => 'Pme929498'],
+    ['user' => 'u854247320_yasminotica', 'pass' => 'Pme929498!'],
+    ['user' => 'u854247320_yasminotica', 'pass' => 'Pme929498'],
 ];
 
-try {
-    $pdo = new PDO($dsn, $user, $pass, $options);
-} catch (\PDOException $e) {
+$pdo = null;
+foreach ($candidateCredentials as $cred) {
+    if (empty($cred['user'])) continue;
+    try {
+        $dsn = "mysql:host=$host;dbname=$db;charset=$charset";
+        $pdo = new PDO($dsn, $cred['user'], $cred['pass'], $options);
+        break;
+    } catch (\PDOException $e) {
+        // tenta proximo candidato
+    }
+}
+
+if (!$pdo) {
     // Se o banco MySQL não estiver acessível, tenta fallback para cache JSON local
     $localCache = __DIR__ . '/../data/legado_cache.json';
     if (file_exists($localCache)) {

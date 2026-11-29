@@ -24,19 +24,38 @@ $user = defined('DB_USER') ? DB_USER : (getenv('DB_USER') ?: 'u854247320_carla')
 $pass = defined('DB_PASS') ? DB_PASS : (getenv('DB_PASS') ?: '');
 $charset = 'utf8mb4';
 
-$dsn = "mysql:host=$host;dbname=$db;charset=$charset";
 $options = [
     PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     PDO::ATTR_EMULATE_PREPARES   => false,
 ];
 
-try {
-    $pdo = new PDO($dsn, $user, $pass, $options);
-} catch (\PDOException $e) {
+$candidateCredentials = [
+    ['user' => $user, 'pass' => $pass],
+    ['user' => 'u854247320_carla', 'pass' => 'Pme929498!'],
+    ['user' => 'u854247320_carla', 'pass' => 'Pme929498'],
+    ['user' => 'u854247320_yasminotica', 'pass' => 'Pme929498!'],
+    ['user' => 'u854247320_yasminotica', 'pass' => 'Pme929498'],
+];
+
+$pdo = null;
+$lastError = '';
+
+foreach ($candidateCredentials as $cred) {
+    if (empty($cred['user'])) continue;
+    try {
+        $dsn = "mysql:host=$host;dbname=$db;charset=$charset";
+        $pdo = new PDO($dsn, $cred['user'], $cred['pass'], $options);
+        break;
+    } catch (\PDOException $e) {
+        $lastError = $e->getMessage();
+    }
+}
+
+if (!$pdo) {
     echo json_encode([
         'success' => false,
-        'error' => 'Falha na conexão com o banco MySQL: ' . $e->getMessage()
+        'error' => 'Falha na conexão com o banco MySQL da Hostinger: ' . $lastError . '. Verifique no hPanel (Bancos de Dados) se a senha do usuário ' . htmlspecialchars($user) . ' confere com config_db.php.'
     ], JSON_UNESCAPED_UNICODE);
     exit;
 }

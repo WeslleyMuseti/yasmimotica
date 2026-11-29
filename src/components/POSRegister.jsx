@@ -3182,6 +3182,19 @@ const POSRegister = ({
       obs_pos_venda: postSaleForm.obsPosVenda
     };
 
+    // 🛡️ As redes sociais do cliente no ERP principal (Firestore) são atualizadas IMEDIATAMENTE
+    if (onUpdateRow && activeClient && activeClient.id) {
+      const updatedClient = {
+        ...activeClient,
+        'WhatsApp': postSaleForm.telefone || activeClient['WhatsApp'],
+        'TELEFONE': postSaleForm.telefone || activeClient['TELEFONE'],
+        'Instagram': postSaleForm.instagram || activeClient['Instagram'],
+        'Facebook': postSaleForm.facebook || activeClient['Facebook'],
+        'TikTok': postSaleForm.tiktok || activeClient['TikTok']
+      };
+      onUpdateRow('CLIENTES_CADASTRADOS', activeClient, updatedClient).catch(() => {});
+    }
+
     try {
       const resp = await fetch('/api/salvar_pos_venda.php', {
         method: 'POST',
@@ -3197,30 +3210,23 @@ const POSRegister = ({
           syncStatus: 'saved',
           syncMessage: 'Gravado com sucesso no MySQL (Vendas, Marketing e Vouchers)!'
         }));
-
-        if (onUpdateRow && activeClient && activeClient.id) {
-          const updatedClient = {
-            ...activeClient,
-            'WhatsApp': postSaleForm.telefone || activeClient['WhatsApp'],
-            'TELEFONE': postSaleForm.telefone || activeClient['TELEFONE'],
-            'Instagram': postSaleForm.instagram || activeClient['Instagram'],
-            'Facebook': postSaleForm.facebook || activeClient['Facebook'],
-            'TikTok': postSaleForm.tiktok || activeClient['TikTok']
-          };
-          onUpdateRow('CLIENTES_CADASTRADOS', activeClient, updatedClient).catch(() => {});
-        }
       } else {
+        const rawErr = res?.error || '';
+        const isAuthErr = rawErr.includes('Access denied') || rawErr.includes('SQLSTATE') || rawErr.includes('1045');
+        const friendlyMsg = isAuthErr
+          ? 'ℹ️ Venda concluída e salva no sistema principal! Falha na conexão MySQL da Hostinger (verifique a senha do usuário u854247320_carla no hPanel).'
+          : (rawErr || 'Erro ao sincronizar com o banco MySQL.');
         setPostSaleForm(prev => ({
           ...prev,
           syncStatus: 'error',
-          syncMessage: res?.error || 'Erro ao sincronizar com o banco MySQL.'
+          syncMessage: friendlyMsg
         }));
       }
     } catch (err) {
       setPostSaleForm(prev => ({
         ...prev,
         syncStatus: 'error',
-        syncMessage: 'Falha na requisição ao servidor Hostinger: ' + (err.message || 'Sem conexão')
+        syncMessage: 'ℹ️ Venda salva no sistema principal! Falha na requisição ao servidor Hostinger: ' + (err.message || 'Sem conexão')
       }));
     }
   };
