@@ -21,28 +21,39 @@ if (file_exists(__DIR__ . '/config_db.php')) {
 }
 
 $host = defined('DB_HOST') ? DB_HOST : (getenv('DB_HOST') ?: 'localhost');
-$db   = defined('DB_NAME') ? DB_NAME : (getenv('DB_NAME') ?: 'u854247320_yasminotica');
-$user = defined('DB_USER') ? DB_USER : (getenv('DB_USER') ?: 'u854247320_carla');
-$pass = defined('DB_PASS') ? DB_PASS : (getenv('DB_PASS') ?: '');
+$db   = defined('DB_NAME') ? DB_NAME : (getenv('DB_NAME') ?: 'u994247320_yasminotica');
+$user = defined('DB_USER') ? DB_USER : (getenv('DB_USER') ?: 'u994247320_carla');
+$pass = defined('DB_PASS') ? DB_PASS : (getenv('DB_PASS') ?: 'Pme929498!');
 $charset = 'utf8mb4';
 
+$options = [
+    PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+    PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    PDO::ATTR_EMULATE_PREPARES   => false,
+    PDO::ATTR_TIMEOUT            => 3,
+];
+
+$candidateHosts = array_unique([$host, 'localhost', '127.0.0.1', 'srv1677.hstgr.io']);
 $candidateCredentials = [
-    ['user' => $user, 'pass' => $pass],
-    ['user' => 'u854247320_carla', 'pass' => 'Pme929498!'],
-    ['user' => 'u854247320_carla', 'pass' => 'Pme929498'],
-    ['user' => 'u854247320_yasminotica', 'pass' => 'Pme929498!'],
-    ['user' => 'u854247320_yasminotica', 'pass' => 'Pme929498'],
+    ['user' => 'u994247320_carla', 'pass' => 'Pme929498!', 'db' => 'u994247320_yasminotica'],
+    ['user' => $user, 'pass' => $pass, 'db' => $db],
+    ['user' => 'u994247320_carla', 'pass' => 'Pme929498', 'db' => 'u994247320_yasminotica'],
+    ['user' => 'u994247320_yasminotica', 'pass' => 'Pme929498!', 'db' => 'u994247320_yasminotica'],
+    ['user' => 'u854247320_carla', 'pass' => 'Pme929498!', 'db' => 'u854247320_yasminotica'],
 ];
 
 $pdo = null;
-foreach ($candidateCredentials as $cred) {
-    if (empty($cred['user'])) continue;
-    try {
-        $dsn = "mysql:host=$host;dbname=$db;charset=$charset";
-        $pdo = new PDO($dsn, $cred['user'], $cred['pass'], $options);
-        break;
-    } catch (\PDOException $e) {
-        // tenta proximo candidato
+foreach ($candidateHosts as $h) {
+    foreach ($candidateCredentials as $cred) {
+        if (empty($cred['user'])) continue;
+        try {
+            $targetDb = $cred['db'] ?: $db;
+            $dsn = "mysql:host=$h;dbname=$targetDb;charset=$charset";
+            $pdo = new PDO($dsn, $cred['user'], $cred['pass'], $options);
+            if ($pdo) break 2;
+        } catch (\PDOException $e) {
+            // tenta proximo candidato
+        }
     }
 }
 
