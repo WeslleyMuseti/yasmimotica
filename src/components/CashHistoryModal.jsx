@@ -9,7 +9,7 @@ import {
 import { PrintableCashVoucher } from './CashManagementModal';
 import PrintableCashClosingReport from './PrintableCashClosingReport';
 import PrintableCashMovementSheet from './PrintableCashMovementSheet';
-import { buildCombinedShiftMovements, parseItemDate, extractItemDateIso } from '../cashShiftUtils';
+import { buildCombinedShiftMovements, consolidateSplitSalesMovements, parseItemDate, extractItemDateIso } from '../cashShiftUtils';
 import { buildCashHistoryXml, downloadXmlFile } from '../xmlUtils';
 import { resolveOSUnit, resolveOSFinancials, normalizeInstallmentDateIso, formatInstallmentDateBr } from '../reparcelamentoUtils';
 import * as XLSX from 'xlsx';
@@ -434,10 +434,10 @@ export const CashHistoryContent = ({
         const sId = cleanId(s.id || s._id || s['ID'] || s.saleId || s.sale_id);
         const sOs = cleanId(s['OS DA VENDA'] || s['Nº DA OS'] || s['OS'] || s['Num OS']);
         const sCli = normStr(s['CLIENTE'] || s['NOME DO CLIENTE'] || s['Cliente']);
-        const sDateRaw = String(s['DATA  DA VENDA'] || s['DATA DA VENDA'] || s['DATA'] || s.data || '').slice(0, 10);
+        const sDateIso = extractItemDateIso(s) || String(s['DATA  DA VENDA'] || s['DATA DA VENDA'] || s['DATA'] || s.data || '').slice(0, 10);
         if (sId) salesById.set(sId, s);
         if (sOs) salesByOs.set(sOs, s);
-        if (sCli && sDateRaw) salesByClientDate.set(`${sCli}|${sDateRaw}`, s);
+        if (sCli && sDateIso) salesByClientDate.set(`${sCli}|${sDateIso}`, s);
       });
     }
 
@@ -464,7 +464,7 @@ export const CashHistoryContent = ({
             if (tipo === 'VENDA') {
               const mSaleId = cleanId(m.saleId || m.id);
               const mOs = cleanId(m.osNumero || m['OS DA VENDA'] || m['OS']);
-              const mDateStr = String(m.data || m.DATA || m.dataHora || '').slice(0, 10);
+              const mDateIso = extractItemDateIso(m) || String(m.data || m.DATA || m.dataHora || '').slice(0, 10);
               const mClientFromMotivo = normStr(
                 m.cliente || m.CLIENTE ||
                 String(m.motivo || '').replace(/^venda\s+os\s*#[a-z0-9-]+\s*-\s*/i, '').replace(/^venda\s+pdv\s*-\s*/i, '').replace(/\s*\(.*\)$/, '')
@@ -473,7 +473,7 @@ export const CashHistoryContent = ({
               const matchedSale =
                 (mSaleId && salesById.get(mSaleId)) ||
                 (mOs && salesByOs.get(mOs)) ||
-                (mClientFromMotivo && mDateStr && salesByClientDate.get(`${mClientFromMotivo}|${mDateStr}`)) ||
+                (mClientFromMotivo && mDateIso && salesByClientDate.get(`${mClientFromMotivo}|${mDateIso}`)) ||
                 null;
 
               if (matchedSale) {
@@ -693,8 +693,11 @@ export const CashHistoryContent = ({
       });
     }
 
+    // 🛡️ Consolida vendas com pagamento misto (múltiplas formas da mesma OS) e remove duplicatas exatas
+    const consolidatedList = consolidateSplitSalesMovements(list);
+
     // Ordenar do mais recente para o mais antigo
-    return list.sort((a, b) => {
+    return consolidatedList.sort((a, b) => {
       const dateA = parseItemDate(a);
       const dateB = parseItemDate(b);
       const timeA = dateA ? dateA.getTime() : 0;
@@ -824,7 +827,12 @@ export const CashHistoryContent = ({
     const targetRaw = movToDelete.rawItem || movToDelete;
 
     if (targetSource === 'FLUXO_CAIXA') {
-      await onDeleteRow('FLUXO_CAIXA', targetRaw);
+      const rawItemsToDelete = Array.isArray(movToDelete._mergedRawItems) && movToDelete._mergedRawItems.length > 0
+        ? movToDelete._mergedRawItems
+        : [targetRaw];
+      for (const rawItem of rawItemsToDelete) {
+        await onDeleteRow('FLUXO_CAIXA', rawItem);
+      }
       // Se houver venda diretamente atrelada, verificar e sincronizar
       if (movToDelete.saleId && Array.isArray(salesData)) {
         const matchingSale = salesData.find(s => s.id === movToDelete.saleId || s.saleId === movToDelete.saleId);
@@ -1033,7 +1041,7 @@ export const CashHistoryContent = ({
 
   // Cálculos de Resumo Financeiro
   const metrics = useMemo(() => {
-    let totalAberturas = 0;
+    let aberturaInicialVal = null;
     let fallbackFundoFechamento = 0;
     let totalSangrias = 0;
     let totalSuprimentos = 0;
@@ -1047,7 +1055,17 @@ export const CashHistoryContent = ({
     let totalFaturadoBoletoOS = 0;
     let vendasBoletoQtd = 0;
     let totalFechamentos = 0;
+    const countedOsForSales = new Set();
     const countedOsForBoleto = new Set();
+
+    // filteredMovements vem do mais recente para o mais antigo; para fundo inicial usamos a abertura mais antiga do período (AB-01)
+    const aberturasOrdenadas = filteredMovements
+      .filter(m => String(m?.tipo || m?.TIPO || '').toUpperCase() === 'ABERTURA')
+      .sort((a, b) => (parseItemDate(a)?.getTime() || 0) - (parseItemDate(b)?.getTime() || 0));
+    const firstNonZeroAbertura = aberturasOrdenadas.find(m => parseCurrency(m.valor) > 0) || aberturasOrdenadas[0];
+    if (firstNonZeroAbertura) {
+      aberturaInicialVal = parseCurrency(firstNonZeroAbertura.valor);
+    }
 
     filteredMovements.forEach((item, idx) => {
       const v = parseCurrency(item.valor);
@@ -1061,7 +1079,7 @@ export const CashHistoryContent = ({
       ).toUpperCase();
 
       if (tipo === 'ABERTURA') {
-        totalAberturas += v;
+        // Fundo inicial único já extraído acima (não somar múltiplas aberturas de dias diferentes ou cliques duplos)
       } else if (tipo === 'SANGRIA') {
         totalSangrias += v;
       } else if (tipo === 'SUPRIMENTO') {
@@ -1079,27 +1097,56 @@ export const CashHistoryContent = ({
           totalRecebimentosDinheiro += v;
         }
       } else if (tipo === 'VENDA' || tipo.startsWith('VENDA')) {
-        totalVendasGeral += (fullOSVal > 0 ? fullOSVal : v);
-        const vImmediate = entradaSinal > 0 ? entradaSinal : v;
-
-        if (vImmediate > 0) {
-          if (forma.includes('PIX') || forma.includes('TRANSFERENCIA') || forma.includes('TRANSFERÊNCIA')) {
-            totalPix += vImmediate;
-          } else if (forma.includes('DEBITO') || forma.includes('DÉBITO')) {
-            totalDebito += vImmediate;
-          } else if (forma.includes('CREDITO') || forma.includes('CRÉDITO') || forma.includes('CARTAO') || forma.includes('CARTÃO')) {
-            totalCredito += vImmediate;
-          } else if (forma.includes('BOLETO') || forma.includes('CARNE') || forma.includes('CARNÊ')) {
-            // Se a entrada foi explicitamente em boleto
-          } else {
-            totalVendasDinheiro += vImmediate;
-          }
+        const saleUniqueKey = String(item.osNumero || item.saleId || item.id || `s_${idx}`).replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+        if (!countedOsForSales.has(saleUniqueKey)) {
+          countedOsForSales.add(saleUniqueKey);
+          totalVendasGeral += (fullOSVal > 0 ? fullOSVal : v);
         }
 
         const isPureBoleto = /boleto|carn[eê]|carne|crediario|crediário|a prazo/i.test(forma);
-        const effectiveBoleto = restBoleto > 0 ? restBoleto : (vImmediate === 0 && isPureBoleto ? (fullOSVal > 0 ? fullOSVal : v) : 0);
+
+        if (Array.isArray(item.paymentSplits) && item.paymentSplits.length > 0) {
+          // 🌟 Pagamento consolidado (múltiplas formas ex: Dinheiro + Crédito): soma exatamente o valor de cada forma
+          item.paymentSplits.forEach(sp => {
+            const spVal = parseCurrency(sp.valor);
+            if (spVal <= 0) return;
+            const spFp = String(sp.forma || sp.formaRaw || '').toUpperCase();
+            if (spFp.includes('PIX') || spFp.includes('TRANSFERENCIA') || spFp.includes('TRANSFERÊNCIA')) {
+              totalPix += spVal;
+            } else if (spFp.includes('DEBITO') || spFp.includes('DÉBITO')) {
+              totalDebito += spVal;
+            } else if (spFp.includes('CREDITO') || spFp.includes('CRÉDITO') || spFp.includes('CARTAO') || spFp.includes('CARTÃO')) {
+              totalCredito += spVal;
+            } else if (spFp.includes('BOLETO') || spFp.includes('CARNE') || spFp.includes('CARNÊ')) {
+              // Boleto contabilizado abaixo
+            } else {
+              totalVendasDinheiro += spVal;
+            }
+          });
+        } else {
+          const vImmediate = v > 0 ? v : (restBoleto === 0 && !isPureBoleto ? entradaSinal : (entradaSinal > 0 && restBoleto > 0 ? entradaSinal : 0));
+
+          if (vImmediate > 0) {
+            if (forma.includes('PIX') || forma.includes('TRANSFERENCIA') || forma.includes('TRANSFERÊNCIA')) {
+              totalPix += vImmediate;
+            } else if (forma.includes('DEBITO') || forma.includes('DÉBITO')) {
+              totalDebito += vImmediate;
+            } else if (forma.includes('CREDITO') || forma.includes('CRÉDITO') || forma.includes('CARTAO') || forma.includes('CARTÃO')) {
+              totalCredito += vImmediate;
+            } else if (forma.includes('BOLETO') || forma.includes('CARNE') || forma.includes('CARNÊ')) {
+              // Se a entrada foi explicitamente em boleto
+            } else {
+              totalVendasDinheiro += vImmediate;
+            }
+          }
+        }
+
+        const totalImmediateForSale = Array.isArray(item.paymentSplits) && item.paymentSplits.length > 0
+          ? item.paymentSplits.reduce((acc, sp) => acc + parseCurrency(sp.valor), 0)
+          : (v > 0 ? v : entradaSinal);
+        const effectiveBoleto = restBoleto > 0 ? restBoleto : (totalImmediateForSale === 0 && isPureBoleto ? (fullOSVal > 0 ? fullOSVal : v) : 0);
         if (effectiveBoleto > 0) {
-          const osKey = String(item.osNumero || item.saleId || item.id || `b_${idx}`).toLowerCase();
+          const osKey = String(item.osNumero || item.saleId || item.id || `b_${idx}`).replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
           if (!countedOsForBoleto.has(osKey)) {
             countedOsForBoleto.add(osKey);
             totalFaturadoBoletoOS += effectiveBoleto;
@@ -1115,7 +1162,7 @@ export const CashHistoryContent = ({
       }
     });
 
-    const effectiveFundoInicial = totalAberturas > 0 ? totalAberturas : fallbackFundoFechamento;
+    const effectiveFundoInicial = aberturaInicialVal !== null ? aberturaInicialVal : fallbackFundoFechamento;
     const totalRecebidosCaixa = totalVendasDinheiro + totalRecebimentosDinheiro + totalPix + totalDebito + totalCredito;
     const saldoEstimadoGaveta = (effectiveFundoInicial + totalSuprimentos + totalVendasDinheiro + totalRecebimentosDinheiro) - totalSangrias - totalSaidas;
 
@@ -2002,7 +2049,10 @@ export const CashHistoryContent = ({
                   const movId = mov.id || `mov_${idx}`;
                   const isSelected = selectedIds.has(movId);
                   const tipo = (mov.tipo || mov.TIPO || 'MOVIMENTO').toUpperCase();
-                  const valorNum = parseCurrency(mov.valor);
+                  const rawValorNum = parseCurrency(mov.valor);
+                  const valorNum = (tipo === 'VENDA' && rawValorNum === 0 && parseCurrency(mov.valorRestanteBoleto) === 0 && parseCurrency(mov.valorEntradaOS) > 0)
+                    ? parseCurrency(mov.valorEntradaOS)
+                    : rawValorNum;
                   
                   // Cores e Badges por tipo
                   let badgeColor = 'bg-slate-800 text-slate-300 border-slate-700';

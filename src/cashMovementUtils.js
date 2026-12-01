@@ -1,4 +1,6 @@
-import { parseItemDate } from './cashShiftUtils.js';
+import { parseItemDate, consolidateSplitSalesMovements } from './cashShiftUtils.js';
+
+export { consolidateSplitSalesMovements };
 
 /**
  * Utilitários de parsing, formatação e agregação para a Ficha Contábil de Movimento do Caixa
@@ -124,16 +126,6 @@ export const buildSynthesizedMovementRows = (closingData = {}) => {
     });
   }
   const dateSuffix = closingData.dataAbertura || closingData.dataHoraAbertura ? ` - ${closingData.dataAbertura || closingData.dataHoraAbertura}` : '';
-  if (fundoInicial > 0) {
-    synth.push({
-      tipo: 'ABERTURA',
-      docNo: 'AB-01',
-      valor: fundoInicial,
-      motivo: `Fundo de Troco / Abertura de Caixa${dateSuffix}`,
-      dataHora: closingData.dataAbertura || closingData.dataHoraAbertura,
-      DATA: closingData.dataAbertura || closingData.dataHoraAbertura
-    });
-  }
   if (totalRecebimentosDinheiro > 0) {
     synth.push({
       tipo: 'RECEBIMENTO',
@@ -301,6 +293,9 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
       });
     }
   }
+
+  // 🛡️ Consolida e desduplica vendas com pagamento misto (múltiplas formas da mesma OS) ou registros duplicados
+  effectiveMovements = consolidateSplitSalesMovements(effectiveMovements);
 
   // 🕒 Ordenação cronológica estrita por data e horário, com ABERTURA prioritária no topo
   effectiveMovements.sort((a, b) => {
@@ -607,34 +602,57 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
     } else if (tipo === 'VENDA' || tipo.startsWith('VENDA')) {
       const hasBoleto = restBoleto > 0 || /boleto|carn[eê]|carne|crediario|crediário|a prazo/i.test(fp);
       let vRec = 0;
-      if (hasBoleto) {
-        if (entradaSinal > 0) {
-          vRec = entradaSinal;
-        } else if (restBoleto > 0 && totalOSVal > restBoleto) {
-          vRec = Number((totalOSVal - restBoleto).toFixed(2));
-        } else {
-          vRec = 0;
-        }
+
+      if (Array.isArray(m.paymentSplits) && m.paymentSplits.length > 0) {
+        // 🌟 Venda com pagamento consolidado (múltiplas formas ex: Dinheiro + Crédito): contabiliza cada método pelo seu valor exato
+        m.paymentSplits.forEach(sp => {
+          const spVal = parseMovementNum(sp.valor);
+          if (spVal <= 0) return;
+          const spFp = String(sp.forma || sp.formaRaw || '').toUpperCase();
+          vRec += spVal;
+          if (spFp.includes('PIX') || spFp.includes('TRANSFERENCIA') || spFp.includes('TRANSFERÊNCIA')) {
+            pixCalculados += spVal;
+          } else if (spFp.includes('DEBITO') || spFp.includes('DÉBITO')) {
+            debitoCalculados += spVal;
+          } else if (spFp.includes('CREDITO') || spFp.includes('CRÉDITO') || spFp.includes('CARTAO') || spFp.includes('CARTÃO')) {
+            creditoCalculados += spVal;
+          } else if (spFp.includes('BOLETO') || spFp.includes('CARNE') || spFp.includes('CARNÊ')) {
+            // Boleto contabilizado abaixo em boletoCalculados
+          } else {
+            dinheiroEntradasCalculadas += spVal;
+          }
+        });
+        vRec = Number(vRec.toFixed(2));
       } else {
-        vRec = entradaSinal > 0 && restBoleto > 0 ? entradaSinal : (val > 0 ? val : totalOSVal);
-      }
-
-      // Identificar a forma de pagamento da entrada imediata
-      const fpEntrada = String(
-        m.formaEntradaOS || m.formaEntrada ||
-        (m.matchedSale && (m.matchedSale['FORMA ENTRADA'] || m.matchedSale['FORMA_ENTRADA'])) ||
-        fp
-      ).toUpperCase();
-
-      if (vRec > 0) {
-        if (fpEntrada.includes('PIX') || fpEntrada.includes('TRANSFERENCIA') || fpEntrada.includes('TRANSFERÊNCIA')) {
-          pixCalculados += vRec;
-        } else if (fpEntrada.includes('DEBITO') || fpEntrada.includes('DÉBITO')) {
-          debitoCalculados += vRec;
-        } else if (fpEntrada.includes('CREDITO') || fpEntrada.includes('CRÉDITO') || fpEntrada.includes('CARTAO') || fpEntrada.includes('CARTÃO')) {
-          creditoCalculados += vRec;
+        if (hasBoleto) {
+          if (entradaSinal > 0) {
+            vRec = entradaSinal;
+          } else if (restBoleto > 0 && totalOSVal > restBoleto) {
+            vRec = Number((totalOSVal - restBoleto).toFixed(2));
+          } else {
+            vRec = 0;
+          }
         } else {
-          dinheiroEntradasCalculadas += vRec;
+          vRec = entradaSinal > 0 && restBoleto > 0 ? entradaSinal : (val > 0 ? val : totalOSVal);
+        }
+
+        // Identificar a forma de pagamento da entrada imediata
+        const fpEntrada = String(
+          m.formaEntradaOS || m.formaEntrada ||
+          (m.matchedSale && (m.matchedSale['FORMA ENTRADA'] || m.matchedSale['FORMA_ENTRADA'])) ||
+          fp
+        ).toUpperCase();
+
+        if (vRec > 0) {
+          if (fpEntrada.includes('PIX') || fpEntrada.includes('TRANSFERENCIA') || fpEntrada.includes('TRANSFERÊNCIA')) {
+            pixCalculados += vRec;
+          } else if (fpEntrada.includes('DEBITO') || fpEntrada.includes('DÉBITO')) {
+            debitoCalculados += vRec;
+          } else if (fpEntrada.includes('CREDITO') || fpEntrada.includes('CRÉDITO') || fpEntrada.includes('CARTAO') || fpEntrada.includes('CARTÃO')) {
+            creditoCalculados += vRec;
+          } else {
+            dinheiroEntradasCalculadas += vRec;
+          }
         }
       }
 
@@ -651,14 +669,21 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
   const sangriasEfetivas = sangriasCalculadas > 0 ? sangriasCalculadas : totalSangrias;
   const totalSaidasFinal = totalSaidasCalculadas > 0 ? totalSaidasCalculadas : (sangriasEfetivas + totalSaidas);
 
-  const totalChequesPixDetalhes = Math.max(pixCalculados, vendasPix);
-  const totalDebitoDetalhes = Math.max(debitoCalculados, vendasDebito);
-  const totalCreditoDetalhes = Math.max(creditoCalculados, vendasCredito);
-  const totalBoletoDetalhes = Math.max(boletoCalculados, vendasBoleto);
-  const totalDinheiroDetalhes = Math.max(
-    dinheiroEntradasCalculadas,
-    (vendasDinheiro + totalRecebimentosDinheiro + suprimentosEfetivos)
-  );
+  const hasExplicitMovements = effectiveMovements.some(m => {
+    const t = String(m?.tipo || m?.TIPO || '').toUpperCase().trim();
+    return t === 'VENDA' || t.startsWith('VENDA') || t === 'RECEBIMENTO';
+  });
+
+  const totalChequesPixDetalhes = hasExplicitMovements ? pixCalculados : Math.max(pixCalculados, vendasPix);
+  const totalDebitoDetalhes = hasExplicitMovements ? debitoCalculados : Math.max(debitoCalculados, vendasDebito);
+  const totalCreditoDetalhes = hasExplicitMovements ? creditoCalculados : Math.max(creditoCalculados, vendasCredito);
+  const totalBoletoDetalhes = hasExplicitMovements ? boletoCalculados : Math.max(boletoCalculados, vendasBoleto);
+  const totalDinheiroDetalhes = hasExplicitMovements
+    ? dinheiroEntradasCalculadas
+    : Math.max(
+        dinheiroEntradasCalculadas,
+        (vendasDinheiro + totalRecebimentosDinheiro + suprimentosEfetivos)
+      );
 
   const totalGeralDetalhes = totalDinheiroDetalhes + totalChequesPixDetalhes + totalDebitoDetalhes + totalCreditoDetalhes + totalBoletoDetalhes;
 
@@ -666,7 +691,9 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
     closingData.totalVendas ?? closingData.totalFaturadoGeral ??
     (vendasDinheiro + vendasPix + vendasDebito + vendasCredito + vendasBoleto)
   );
-  const totalVendasFinal = Math.max(totalVendasCalculadas, fallbackTotalVendas, totalGeralDetalhes);
+  const totalVendasFinal = totalVendasCalculadas > 0
+    ? totalVendasCalculadas
+    : Math.max(fallbackTotalVendas, totalGeralDetalhes);
 
   const fallbackTotalEntradas = totalDinheiroDetalhes + totalChequesPixDetalhes + totalDebitoDetalhes + totalCreditoDetalhes;
   const totalEntradasFinal = totalEntradasCalculadas > 0 ? totalEntradasCalculadas : fallbackTotalEntradas;

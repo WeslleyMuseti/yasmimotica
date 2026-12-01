@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   DollarSign, ArrowDownRight, ArrowUpRight, Lock, Unlock, 
   Printer, CheckCircle2, AlertTriangle, AlertCircle, X, ShieldAlert,
@@ -11,7 +11,8 @@ import {
   parseCurrency, 
   formatCurrency, 
   parseItemDate, 
-  buildCombinedShiftMovements 
+  buildCombinedShiftMovements,
+  consolidateSplitSalesMovements
 } from '../cashShiftUtils';
 
 // ─── COMPROVANTE IMPRESSO PROFISSIONAL COM LOGO YASMIN ÓTICA (1 PÁGINA PERFEITA) ───
@@ -446,6 +447,7 @@ const CashManagementModal = ({
   const [pdfReportData, setPdfReportData] = useState(null);
   const [contabilSheetData, setContabilSheetData] = useState(null);
   const [fechamentoPrintMode, setFechamentoPrintMode] = useState('contabil');
+  const submitLockRef = useRef(false);
 
   // Sugere o saldo do último fechamento da loja como Fundo Inicial da nova Abertura
   const lastClosingCash = useMemo(() => {
@@ -467,6 +469,7 @@ const CashManagementModal = ({
 
   useEffect(() => {
     if (isOpen) {
+      submitLockRef.current = false;
       const nowStr = getNowDateTimeLocal();
       setDataAberturaInput(nowStr);
       setSangriaDataHoraInput(nowStr);
@@ -612,7 +615,9 @@ const CashManagementModal = ({
     let vendasCredito = 0;
     let vendasBoletoFromMov = 0;
 
-    sessionMovements.forEach(m => {
+    const consolidatedSessionMovements = consolidateSplitSalesMovements(sessionMovements);
+
+    consolidatedSessionMovements.forEach(m => {
       const v = parseCurrency(m.valor);
       const fp = String(m.formaPagamento || '').toUpperCase();
       const tipo = String(m.tipo || '').toUpperCase();
@@ -625,11 +630,24 @@ const CashManagementModal = ({
           totalRecebimentosDinheiro += v;
         }
       } else if (tipo === 'VENDA') {
-        if (fp.includes('DINHEIRO')) vendasDinheiro += v;
-        else if (fp.includes('PIX')) vendasPix += v;
-        else if (fp.includes('DEBITO') || fp.includes('DÉBITO')) vendasDebito += v;
-        else if (fp.includes('CREDITO') || fp.includes('CRÉDITO')) vendasCredito += v;
-        else if (fp.includes('BOLETO') || fp.includes('CARNE') || fp.includes('CARNÊ')) vendasBoletoFromMov += v;
+        if (Array.isArray(m.paymentSplits) && m.paymentSplits.length > 0) {
+          m.paymentSplits.forEach(sp => {
+            const spVal = parseCurrency(sp.valor);
+            if (spVal <= 0) return;
+            const spFp = String(sp.forma || sp.formaRaw || '').toUpperCase();
+            if (spFp.includes('DINHEIRO')) vendasDinheiro += spVal;
+            else if (spFp.includes('PIX')) vendasPix += spVal;
+            else if (spFp.includes('DEBITO') || spFp.includes('DÉBITO')) vendasDebito += spVal;
+            else if (spFp.includes('CREDITO') || spFp.includes('CRÉDITO')) vendasCredito += spVal;
+            else if (spFp.includes('BOLETO') || spFp.includes('CARNE') || spFp.includes('CARNÊ')) vendasBoletoFromMov += spVal;
+          });
+        } else {
+          if (fp.includes('DINHEIRO')) vendasDinheiro += v;
+          else if (fp.includes('PIX')) vendasPix += v;
+          else if (fp.includes('DEBITO') || fp.includes('DÉBITO')) vendasDebito += v;
+          else if (fp.includes('CREDITO') || fp.includes('CRÉDITO')) vendasCredito += v;
+          else if (fp.includes('BOLETO') || fp.includes('CARNE') || fp.includes('CARNÊ')) vendasBoletoFromMov += v;
+        }
       }
     });
 
@@ -675,6 +693,8 @@ const CashManagementModal = ({
   // 1. Abertura de Caixa
   const handleAberturaSubmit = (e) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     const val = parseCurrency(fundoInicialInput);
     const dt = dataAberturaInput ? new Date(dataAberturaInput) : new Date();
     const dtIso = dt.toISOString();
@@ -793,6 +813,8 @@ const CashManagementModal = ({
   // 4. Fechamento de Caixa
   const handleFechamentoSubmit = (e, forcedMode = null) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     const contado = parseCurrency(fechamentoContadoInput);
     const diferenca = contado - sessionStats.dinheiroEsperado;
     const dt = fechamentoDataHoraInput ? new Date(fechamentoDataHoraInput) : new Date();

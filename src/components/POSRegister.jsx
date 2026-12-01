@@ -755,7 +755,7 @@ const POSRegister = ({
     const q = productSearch.toLowerCase().trim();
     const effectiveCityFilter = selectedCityStock !== 'TODAS' ? selectedCityStock : null;
 
-    return source.filter(item => {
+    const filtered = source.filter(item => {
       if (effectiveCityFilter) {
         const itemUnit = String(item['UNIDADE'] || item['CIDADE'] || item['LOJA'] || item['Unidade'] || '').trim().toUpperCase();
         if (itemUnit && !itemUnit.includes(effectiveCityFilter.toUpperCase())) {
@@ -766,6 +766,40 @@ const POSRegister = ({
       const text = Object.values(item).join(' ').toLowerCase();
       return text.includes(q);
     });
+
+    // 🛡️ Deduplicação de itens idênticos no catálogo do PDV (mantém o registro com maior estoque)
+    const normProdKey = (v) => String(v ?? '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const dedupMap = new Map();
+    const deduped = [];
+    for (const item of filtered) {
+      const t = item._type || productCategory || 'item';
+      const unit = normProdKey(item['UNIDADE'] || item['CIDADE'] || item['LOJA'] || item['Unidade'] || '');
+      const preco = normProdKey(item['PRECO_VENDA'] || item['PRECO'] || item['VALOR'] || '');
+      let key = '';
+      if (t === 'armacoes') {
+        key = ['arm', item['REFERENCIA_SKU'] || item['CODIGO'], item['MODELO'], item['MARCA'], item['COR'], item['TAMANHO'], unit, preco].map(normProdKey).join('|');
+      } else if (t === 'lentes') {
+        key = ['len', item['MODELO'] || item['LENTE'] || item['NOME'], item['MARCA'], item['MATERIAL'], item['TRATAMENTO'], item['INDICE_REFRACAO'], item['ESFERICO'] || item['ESFERICO_MIN'], item['CILINDRICO'] || item['CILINDRICO_MIN'], preco, unit].map(normProdKey).join('|');
+      } else {
+        key = [t, item['REFERENCIA_SKU'] || item['CODIGO'] || item['SKU'], item['NOME'] || item['MODELO'] || item['PRODUTO'], item['MARCA'], item['COR'], unit, preco].map(normProdKey).join('|');
+      }
+      if (!key || key.replace(/\|/g, '') === t) {
+        deduped.push(item);
+        continue;
+      }
+      const existingIdx = dedupMap.get(key);
+      if (existingIdx === undefined) {
+        dedupMap.set(key, deduped.length);
+        deduped.push(item);
+      } else {
+        const curStock = parseInt(deduped[existingIdx]['ESTOQUE'] ?? deduped[existingIdx]['EM ESTOQUE'] ?? 0, 10) || 0;
+        const newStock = parseInt(item['ESTOQUE'] ?? item['EM ESTOQUE'] ?? 0, 10) || 0;
+        if (newStock > curStock) {
+          deduped[existingIdx] = item;
+        }
+      }
+    }
+    return deduped;
   }, [productCategory, erpArmacoes, erpLentes, erpLentesFisicas, erpAcessorios, erpBrindes, erpGeral, salesCountMap, productSearch, selectedCityStock]);
 
   // ─── OPERAÇÕES DO CARRINHO ───────────────────────────────────────
@@ -2090,7 +2124,24 @@ const POSRegister = ({
         });
 
         if (immediatePayments.length > 0) {
-          const cashMovements = immediatePayments.map(pay => ({
+          // 🛡️ Consolida múltiplas formas imediatas da mesma venda em 1 único lançamento no FLUXO_CAIXA
+          // com `paymentSplits` preservando o valor exato de cada forma (evita duplicação no histórico e na impressão)
+          const paymentSplits = immediatePayments
+            .map(pay => ({
+              forma: String(pay.metodo || 'DINHEIRO').toUpperCase(),
+              valor: cleanVal(pay.valor)
+            }))
+            .filter(sp => sp.valor > 0);
+          const totalImediatoMov = Number(
+            immediatePayments.reduce((acc, pay) => acc + cleanVal(pay.valor), 0).toFixed(2)
+          );
+          const consolidatedFormaMov = paymentSplits.length > 1
+            ? paymentSplits
+                .map(sp => `${sp.forma} (R$ ${sp.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`)
+                .join(' + ')
+            : String(immediatePayments[0]?.metodo || 'DINHEIRO').toUpperCase();
+
+          const cashMovements = [{
             id: `mov_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
             saleId: newSale.id,
             osNumero: newSale['OS DA VENDA'] || '',
@@ -2104,12 +2155,13 @@ const POSRegister = ({
             HORA: effectiveSaleTimeStr,
             unidade: city,
             operador: currentUser?.username || 'Caixa',
-            valor: cleanVal(pay.valor),
+            valor: totalImediatoMov,
             valorTotalOS: cleanVal(newSale['VALOR TOTAL'] || newSale['VALOR DA VENDA'] || totalFinal),
-            valorEntradaOS: cleanVal(newSale['VALOR ENTRADA'] || newSale['ENTRADA'] || totalPagoImediato || pay.valor),
+            valorEntradaOS: cleanVal(newSale['VALOR ENTRADA'] || newSale['ENTRADA'] || totalPagoImediato || totalImediatoMov),
             valorRestanteBoleto: cleanVal(newSale['RESTANTE'] || Math.max(0, totalFinal - totalPagoImediato) || 0),
             'VALOR TOTAL': cleanVal(newSale['VALOR TOTAL'] || newSale['VALOR DA VENDA'] || totalFinal),
-            formaPagamento: String(pay.metodo || 'DINHEIRO').toUpperCase(),
+            formaPagamento: consolidatedFormaMov,
+            paymentSplits,
             motivo: `Venda PDV - ${clientName}`,
             cliente: clientName,
             detalhes: descricaoItens,
@@ -2122,7 +2174,7 @@ const POSRegister = ({
             RESPONSAVEL_CPF: effectiveRespCpf || '',
             'Responsável Nome': effectiveRespName || '',
             'Responsável CPF': effectiveRespCpf || ''
-          }));
+          }];
 
           try {
             if (onAddBatch) {
