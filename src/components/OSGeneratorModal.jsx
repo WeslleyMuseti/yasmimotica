@@ -846,25 +846,50 @@ const OSGeneratorModal = ({
       setOsList(generatedList);
       setActiveTabIndex(0);
 
-      const initialHasPriorTotal = parseCurrency(vTotal) > 0;
+      const initialIsCortesia = Boolean(
+        clientData?.isCortesia === true || clientData?.CORTESIA === true ||
+        saleData?.isCortesia === true || saleData?.CORTESIA === true ||
+        String(vFormas || '').toLowerCase().includes('cortesia')
+      );
+      const initialSubtotal = parseCurrency(
+        clientData?.['SUBTOTAL'] ?? clientData?.subtotal ?? saleData?.['SUBTOTAL'] ?? saleData?.subtotal ?? 0
+      );
+      const initialDesconto = parseCurrency(
+        clientData?.['DESCONTO'] ?? clientData?.desconto ?? saleData?.['DESCONTO'] ?? saleData?.desconto ?? 0
+      );
+      const initialDescontoPct = parseCurrency(
+        clientData?.['DESCONTO_PERCENTUAL'] ?? clientData?.descontoPercentual ?? saleData?.['DESCONTO_PERCENTUAL'] ?? saleData?.descontoPercentual ?? 0
+      );
+      const initialTipoDesconto = clientData?.['TIPO_DESCONTO'] || clientData?.tipo_desconto || saleData?.['TIPO_DESCONTO'] || saleData?.descontoTipo || (initialIsCortesia ? 'CORTESIA' : '');
+
+      const initialHasPriorTotal = initialIsCortesia || parseCurrency(vTotal) > 0;
       setIsManualTotal(initialHasPriorTotal);
 
       const autoCalculatedSum = calculateTotalFromOSList(generatedList);
-      const preliminaryTotal = initialHasPriorTotal 
-        ? vTotal 
-        : (autoCalculatedSum > 0 ? formatCurrency(autoCalculatedSum) : (vTotal || '0,00'));
+      const preliminaryTotal = initialIsCortesia
+        ? '0,00'
+        : (initialHasPriorTotal
+            ? vTotal
+            : (autoCalculatedSum > 0 ? formatCurrency(autoCalculatedSum) : (vTotal || '0,00')));
 
       const numEffTotal = parseCurrency(preliminaryTotal);
-      const numEffEntrada = parseCurrency(vEntrada);
-      const preliminaryRestante = initialHasPriorTotal || parseCurrency(vRestante) > 0
-        ? vRestante 
-        : (numEffTotal > numEffEntrada ? formatCurrency(numEffTotal - numEffEntrada) : '0,00');
+      const numEffEntrada = initialIsCortesia ? 0 : parseCurrency(vEntrada);
+      const preliminaryRestante = initialIsCortesia
+        ? '0,00'
+        : (initialHasPriorTotal || parseCurrency(vRestante) > 0
+            ? vRestante
+            : (numEffTotal > numEffEntrada ? formatCurrency(numEffTotal - numEffEntrada) : '0,00'));
 
       const resolvedFinEff = resolveOSFinancials({
         valorTotal: preliminaryTotal,
-        valorEntrada: vEntrada,
+        valorEntrada: initialIsCortesia ? '0,00' : vEntrada,
         restante: preliminaryRestante,
-        formasPagamento: vFormas,
+        formasPagamento: initialIsCortesia ? '🎁 Cortesia (100% Desconto)' : vFormas,
+        subtotal: initialSubtotal,
+        desconto: initialDesconto,
+        descontoPercentual: initialDescontoPct,
+        isCortesia: initialIsCortesia,
+        CORTESIA: initialIsCortesia,
         itens: clientData?.itens || saleData?.itens || []
       }, clientData || saleData || {});
 
@@ -916,10 +941,16 @@ const OSGeneratorModal = ({
         valorTotal: effectiveTotal,
         valorEntrada: effectiveEntrada,
         restante: effectiveRestante,
-        formaPagamentoEntrada: vFormaEntrada,
-        formaPagamentoRestante: vFormaRestante,
-        parcelasRestante: vParcelasRestante,
-        formasPagamento: vFormas,
+        formaPagamentoEntrada: initialIsCortesia ? '' : vFormaEntrada,
+        formaPagamentoRestante: initialIsCortesia ? '' : vFormaRestante,
+        parcelasRestante: initialIsCortesia ? '1' : vParcelasRestante,
+        formasPagamento: initialIsCortesia ? '🎁 Cortesia (100% Desconto)' : vFormas,
+        subtotal: resolvedFinEff.subtotal || initialSubtotal || 0,
+        desconto: resolvedFinEff.desconto || initialDesconto || 0,
+        descontoPercentual: resolvedFinEff.descontoPercentual || initialDescontoPct || 0,
+        descontoTipo: initialTipoDesconto,
+        isCortesia: resolvedFinEff.isCortesia || initialIsCortesia,
+        CORTESIA: resolvedFinEff.isCortesia || initialIsCortesia,
         observacoes: clientData['observacoes'] || clientData['OBSERVACOES'] || '',
         parcelas: (() => {
           if (Array.isArray(clientData['parcelas']) && clientData['parcelas'].length > 0) return clientData['parcelas'];
@@ -1632,7 +1663,16 @@ const OSGeneratorModal = ({
         voucher: activeOS.voucher || formData.voucher || safeClient['VOUCHER'] || safeClient['voucher'] || saleData?.['VOUCHER'] || saleData?.voucher || '',
         descontoVoucher: activeOS.descontoVoucher || formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
         VOUCHER: activeOS.voucher || formData.voucher || safeClient['VOUCHER'] || safeClient['voucher'] || saleData?.['VOUCHER'] || saleData?.voucher || '',
-        DESCONTO_VOUCHER: activeOS.descontoVoucher || formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || ''
+        DESCONTO_VOUCHER: activeOS.descontoVoucher || formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
+        subtotal: formData.subtotal || safeClient['SUBTOTAL'] || safeClient['subtotal'] || saleData?.['SUBTOTAL'] || saleData?.subtotal || 0,
+        SUBTOTAL: formData.subtotal || safeClient['SUBTOTAL'] || safeClient['subtotal'] || saleData?.['SUBTOTAL'] || saleData?.subtotal || 0,
+        desconto: formData.desconto || safeClient['DESCONTO'] || safeClient['desconto'] || saleData?.['DESCONTO'] || saleData?.desconto || 0,
+        DESCONTO: formData.desconto || safeClient['DESCONTO'] || safeClient['desconto'] || saleData?.['DESCONTO'] || saleData?.desconto || 0,
+        descontoPercentual: formData.descontoPercentual || safeClient['DESCONTO_PERCENTUAL'] || safeClient['descontoPercentual'] || saleData?.['DESCONTO_PERCENTUAL'] || saleData?.descontoPercentual || 0,
+        DESCONTO_PERCENTUAL: formData.descontoPercentual || safeClient['DESCONTO_PERCENTUAL'] || safeClient['descontoPercentual'] || saleData?.['DESCONTO_PERCENTUAL'] || saleData?.descontoPercentual || 0,
+        TIPO_DESCONTO: formData.descontoTipo || safeClient['TIPO_DESCONTO'] || saleData?.['TIPO_DESCONTO'] || '',
+        isCortesia: Boolean(formData.isCortesia || safeClient['isCortesia'] || safeClient['CORTESIA'] || saleData?.['isCortesia'] || saleData?.['CORTESIA']),
+        CORTESIA: Boolean(formData.isCortesia || safeClient['isCortesia'] || safeClient['CORTESIA'] || saleData?.['isCortesia'] || saleData?.['CORTESIA'])
       };
       onSaveAndPrint(singleData);
     } else {
@@ -1683,6 +1723,15 @@ const OSGeneratorModal = ({
         descontoVoucher: formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
         VOUCHER: formData.voucher || safeClient['VOUCHER'] || safeClient['voucher'] || saleData?.['VOUCHER'] || saleData?.voucher || '',
         DESCONTO_VOUCHER: formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
+        subtotal: formData.subtotal || safeClient['SUBTOTAL'] || safeClient['subtotal'] || saleData?.['SUBTOTAL'] || saleData?.subtotal || 0,
+        SUBTOTAL: formData.subtotal || safeClient['SUBTOTAL'] || safeClient['subtotal'] || saleData?.['SUBTOTAL'] || saleData?.subtotal || 0,
+        desconto: formData.desconto || safeClient['DESCONTO'] || safeClient['desconto'] || saleData?.['DESCONTO'] || saleData?.desconto || 0,
+        DESCONTO: formData.desconto || safeClient['DESCONTO'] || safeClient['desconto'] || saleData?.['DESCONTO'] || saleData?.desconto || 0,
+        descontoPercentual: formData.descontoPercentual || safeClient['DESCONTO_PERCENTUAL'] || safeClient['descontoPercentual'] || saleData?.['DESCONTO_PERCENTUAL'] || saleData?.descontoPercentual || 0,
+        DESCONTO_PERCENTUAL: formData.descontoPercentual || safeClient['DESCONTO_PERCENTUAL'] || safeClient['descontoPercentual'] || saleData?.['DESCONTO_PERCENTUAL'] || saleData?.descontoPercentual || 0,
+        TIPO_DESCONTO: formData.descontoTipo || safeClient['TIPO_DESCONTO'] || saleData?.['TIPO_DESCONTO'] || '',
+        isCortesia: Boolean(formData.isCortesia || safeClient['isCortesia'] || safeClient['CORTESIA'] || saleData?.['isCortesia'] || saleData?.['CORTESIA']),
+        CORTESIA: Boolean(formData.isCortesia || safeClient['isCortesia'] || safeClient['CORTESIA'] || saleData?.['isCortesia'] || saleData?.['CORTESIA']),
         RESPONSAVEL_LEGAL: effectiveRespName,
         RESPONSAVEL_NOME: effectiveRespName,
         RESPONSAVEL: effectiveRespName,

@@ -115,12 +115,29 @@ const POSRegister = ({
   // Item Avulso
   const [customItem, setCustomItem] = useState({ nome: '', preco: '', qtd: 1, categoria: 'Outros', detalhes: '' });
 
-  // Desconto Global & Vouchers
+  // Desconto Global, Cortesia (100%) & Vouchers
   const [discountInput, setDiscountInput] = useState('');
   const [discountType, setDiscountType] = useState('VALOR'); // 'VALOR' (R$) | 'PORCENTAGEM' (%)
+  const [isCortesia, setIsCortesia] = useState(false);
   const [voucherCodeInput, setVoucherCodeInput] = useState('');
   const [appliedVouchers, setAppliedVouchers] = useState([]);
   const [voucherError, setVoucherError] = useState('');
+
+  const handleToggleCortesia = () => {
+    if (!isCortesia) {
+      setIsCortesia(true);
+      setDiscountType('PORCENTAGEM');
+      setDiscountInput('100');
+      setPayments([]);
+      setPaymentInputVal('');
+      setCashTendered('');
+      setCurrentStage('entrada');
+    } else {
+      setIsCortesia(false);
+      setDiscountInput('');
+      setDiscountType('VALOR');
+    }
+  };
 
   const vouchersData = useMemo(() => {
     const list = data?.['VOUCHERS'] || data?.['Cupons'] || data?.['CUPONS'] || [];
@@ -1167,8 +1184,9 @@ const POSRegister = ({
     return cart.reduce((acc, item) => acc + (item.preco * item.qtd), 0);
   }, [cart]);
 
-  // 🏷️ Desconto Extra em Valor Fixo (R$) ou Percentual (%)
+  // 🏷️ Desconto Extra em Valor Fixo (R$), Percentual (%) ou Cortesia (100%)
   const discount = useMemo(() => {
+    if (isCortesia) return subtotal;
     const raw = cleanVal(discountInput);
     if (!raw || raw <= 0) return 0;
     if (discountType === 'PORCENTAGEM') {
@@ -1176,9 +1194,10 @@ const POSRegister = ({
       return Math.min(subtotal, Math.round((subtotal * (pct / 100)) * 100) / 100);
     }
     return Math.min(subtotal, raw);
-  }, [discountInput, discountType, subtotal]);
+  }, [isCortesia, discountInput, discountType, subtotal]);
 
   const voucherDiscount = useMemo(() => {
+    if (isCortesia) return 0;
     if (!appliedVouchers || appliedVouchers.length === 0) return 0;
     let totalDesc = 0;
     for (const v of appliedVouchers) {
@@ -1191,23 +1210,25 @@ const POSRegister = ({
       }
     }
     return Math.min(subtotal, Math.round(totalDesc * 100) / 100);
-  }, [appliedVouchers, subtotal]);
+  }, [isCortesia, appliedVouchers, subtotal]);
 
   const totalFinal = useMemo(() => {
+    if (isCortesia) return 0;
     return Math.max(0, subtotal - (Number(discount) || 0) - voucherDiscount);
-  }, [subtotal, discount, voucherDiscount]);
+  }, [isCortesia, subtotal, discount, voucherDiscount]);
 
   const totalPaid = useMemo(() => {
     return payments.reduce((acc, p) => acc + p.valor, 0);
   }, [payments]);
 
   const remaining = useMemo(() => {
+    if (isCortesia) return 0;
     return Math.max(0, totalFinal - totalPaid);
-  }, [totalFinal, totalPaid]);
+  }, [isCortesia, totalFinal, totalPaid]);
 
   const isFullyCovered = useMemo(() => {
-    return totalFinal > 0 && remaining <= 0.01;
-  }, [totalFinal, remaining]);
+    return isCortesia || (totalFinal > 0 && remaining <= 0.01);
+  }, [isCortesia, totalFinal, remaining]);
 
   // ─── HANDLERS DE VOUCHER / CUPOM (MÚLTIPLOS VOUCHERS E MÚLTIPLOS USOS DO MESMO CUPOM) ───
   const handleApplyVoucher = (codeParam) => {
@@ -1504,23 +1525,37 @@ const POSRegister = ({
 
     let effectivePayments = [...payments];
 
-    // Se houver pagamentos fracionados lançados, mas ainda falta cobrir
-    if (effectivePayments.length > 0 && remaining > 0.01) {
-      alert(`Ainda resta um saldo de ${fmtMoeda(remaining)} para cobrir o total de ${fmtMoeda(totalFinal)}. Adicione a forma de pagamento do restante antes de finalizar.`);
-      return;
-    }
-
-    // Se nenhum pagamento foi adicionado à lista fracionada:
-    if (effectivePayments.length === 0) {
-      const valDigitado = cleanVal(paymentInputVal);
-      // Se o usuário digitou um valor menor que o total sem clicar em adicionar fracionado:
-      if (valDigitado > 0 && valDigitado < totalFinal - 0.01) {
-        alert(`O valor digitado (${fmtMoeda(valDigitado)}) é menor que o total da compra (${fmtMoeda(totalFinal)}). Clique em "+ Dividir / Adicionar Este Pagamento Fracionado" para lançar os ${fmtMoeda(valDigitado)} e em seguida adicione a forma de pagamento do restante (${fmtMoeda(totalFinal - valDigitado)}).`);
+    // 🎁 Modo Cortesia (100% de desconto): tudo zerado, sem exigir entrada/parcelas
+    const effectiveIsCortesia = Boolean(isCortesia || (totalFinal <= 0.005 && (discount >= subtotal && subtotal > 0)));
+    if (effectiveIsCortesia) {
+      effectivePayments = [{
+        id: `pay_cortesia_${Date.now()}`,
+        metodo: 'cortesia',
+        stage: 'entrada',
+        valor: 0,
+        troco: 0,
+        texto: '🎁 Cortesia (100% Desconto): R$ 0,00',
+        parcelas: []
+      }];
+    } else {
+      // Se houver pagamentos fracionados lançados, mas ainda falta cobrir
+      if (effectivePayments.length > 0 && remaining > 0.01) {
+        alert(`Ainda resta um saldo de ${fmtMoeda(remaining)} para cobrir o total de ${fmtMoeda(totalFinal)}. Adicione a forma de pagamento do restante antes de finalizar.`);
         return;
       }
 
-      const autoPay = buildPaymentObject(currentMethod, totalFinal, cashTendered, payInstallments, payFirstDueDate, customDueDates, currentStage);
-      effectivePayments = [autoPay];
+      // Se nenhum pagamento foi adicionado à lista fracionada:
+      if (effectivePayments.length === 0) {
+        const valDigitado = cleanVal(paymentInputVal);
+        // Se o usuário digitou um valor menor que o total sem clicar em adicionar fracionado:
+        if (valDigitado > 0 && valDigitado < totalFinal - 0.01) {
+          alert(`O valor digitado (${fmtMoeda(valDigitado)}) é menor que o total da compra (${fmtMoeda(totalFinal)}). Clique em "+ Dividir / Adicionar Este Pagamento Fracionado" para lançar os ${fmtMoeda(valDigitado)} e em seguida adicione a forma de pagamento do restante (${fmtMoeda(totalFinal - valDigitado)}).`);
+          return;
+        }
+
+        const autoPay = buildPaymentObject(currentMethod, totalFinal, cashTendered, payInstallments, payFirstDueDate, customDueDates, currentStage);
+        effectivePayments = [autoPay];
+      }
     }
 
     // Alerta de risco financeiro caso haja boleto para cliente inadimplente com débito já vencido
@@ -1600,26 +1635,40 @@ const POSRegister = ({
     const todayStr = effectiveSaleDateFormatted;
 
     // Montar texto de pagamento consolidado
-    const formaPagamentoTexto = effectivePayments.map(p => p.texto).join(' + ');
-    const trocoTotal = effectivePayments.reduce((acc, p) => acc + (p.troco || 0), 0);
+    const formaPagamentoTexto = effectiveIsCortesia
+      ? '🎁 Cortesia (100% Desconto)'
+      : effectivePayments.map(p => p.texto).join(' + ');
+    const trocoTotal = effectiveIsCortesia ? 0 : effectivePayments.reduce((acc, p) => acc + (p.troco || 0), 0);
     const descricaoItens = cart.map(i => `${i.qtd}x ${i.nome}`).join(' + ');
 
-    const valorTotalFmt = totalFinal.toFixed(2).replace('.', ',');
-    const totalPagoImediato = effectivePayments.reduce((acc, p) => {
-      const metodoLower = String(p.metodo || '').toLowerCase();
-      if (metodoLower === 'boleto' || metodoLower === 'carne' || p.stage === 'restante') {
-        return acc;
-      }
-      return acc + (cleanVal(p.valor) || 0);
-    }, 0);
+    const effectiveTotalFinal = effectiveIsCortesia ? 0 : totalFinal;
+    const valorTotalFmt = effectiveTotalFinal.toFixed(2).replace('.', ',');
+    const totalPagoImediato = effectiveIsCortesia
+      ? 0
+      : effectivePayments.reduce((acc, p) => {
+          const metodoLower = String(p.metodo || '').toLowerCase();
+          if (metodoLower === 'boleto' || metodoLower === 'carne' || metodoLower === 'cortesia' || p.stage === 'restante') {
+            return acc;
+          }
+          return acc + (cleanVal(p.valor) || 0);
+        }, 0);
     const valorEntradaFmt = totalPagoImediato.toFixed(2).replace('.', ',');
-    const restanteFmt = Math.max(0, totalFinal - totalPagoImediato).toFixed(2).replace('.', ',');
-    const todasParcelas = effectivePayments
-      .filter(p => p.metodo === 'carne' || p.metodo === 'boleto')
-      .flatMap(p => p.parcelas || []);
+    const restanteFmt = Math.max(0, effectiveTotalFinal - totalPagoImediato).toFixed(2).replace('.', ',');
+    const todasParcelas = effectiveIsCortesia
+      ? []
+      : effectivePayments
+          .filter(p => p.metodo === 'carne' || p.metodo === 'boleto')
+          .flatMap(p => p.parcelas || []);
+
+    const effectiveDiscountPct = effectiveIsCortesia
+      ? 100
+      : (discountType === 'PORCENTAGEM'
+          ? cleanVal(discountInput)
+          : (subtotal > 0 && discount > 0 ? Math.round((discount / subtotal) * 10000) / 100 : 0));
 
     const formatPOSMethodName = (m, parcelas) => {
       const ml = String(m || '').toLowerCase();
+      if (ml === 'cortesia') return 'Cortesia (100% Desconto)';
       if (ml === 'dinheiro') return 'Dinheiro';
       if (ml === 'pix') return 'PIX';
       if (ml === 'debito') return 'Cartão de Débito';
@@ -1627,18 +1676,22 @@ const POSRegister = ({
       if (ml === 'carne' || ml === 'boleto') return parcelas && parcelas.length > 0 ? `Boleto (${parcelas.length}x)` : 'Boleto';
       return m;
     };
-    const entradaMethodsList = [...new Set(
-      effectivePayments
-        .filter(p => p.metodo !== 'carne' && p.metodo !== 'boleto' && p.stage !== 'restante')
-        .map(p => formatPOSMethodName(p.metodo, p.parcelas))
-    )];
-    const restanteMethodsList = [...new Set(
-      effectivePayments
-        .filter(p => p.metodo === 'carne' || p.metodo === 'boleto' || p.stage === 'restante')
-        .map(p => formatPOSMethodName(p.metodo, p.parcelas))
-    )];
-    const derivedFormaEntrada = entradaMethodsList.join(' + ');
-    const derivedFormaRestante = restanteMethodsList.join(' + ');
+    const entradaMethodsList = effectiveIsCortesia
+      ? []
+      : [...new Set(
+          effectivePayments
+            .filter(p => p.metodo !== 'carne' && p.metodo !== 'boleto' && p.metodo !== 'cortesia' && p.stage !== 'restante')
+            .map(p => formatPOSMethodName(p.metodo, p.parcelas))
+        )];
+    const restanteMethodsList = effectiveIsCortesia
+      ? []
+      : [...new Set(
+          effectivePayments
+            .filter(p => p.metodo === 'carne' || p.metodo === 'boleto' || p.stage === 'restante')
+            .map(p => formatPOSMethodName(p.metodo, p.parcelas))
+        )];
+    const derivedFormaEntrada = effectiveIsCortesia ? '' : entradaMethodsList.join(' + ');
+    const derivedFormaRestante = effectiveIsCortesia ? '' : restanteMethodsList.join(' + ');
 
     const saleId = `venda_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
 
@@ -1727,12 +1780,15 @@ const POSRegister = ({
         'Responsável CPF': effectiveRespCpf,
         'RESPONSAVEL': effectiveRespName
       } : {}),
-      'VALOR TOTAL': totalFinal,
-      'VALOR DA VENDA': totalFinal,
+      'SUBTOTAL': subtotal,
+      'subtotal': subtotal,
+      'VALOR TOTAL': effectiveTotalFinal,
+      'VALOR DA VENDA': effectiveTotalFinal,
       'VALOR ENTRADA': valorEntradaFmt,
       'SINAL': valorEntradaFmt,
       'RESTANTE': restanteFmt,
       'FORMA_PAGTO': formaPagamentoTexto,
+      'FORMAS_PAGAMENTO': formaPagamentoTexto,
       'FORMA_ENTRADA': derivedFormaEntrada,
       'formaPagamentoEntrada': derivedFormaEntrada,
       'FORMA_RESTANTE': derivedFormaRestante,
@@ -1747,10 +1803,12 @@ const POSRegister = ({
       'descontoVoucher': voucherDiscount,
       'DESCONTO': discount,
       'desconto': discount,
-      'TIPO_DESCONTO': discountType,
-      'tipo_desconto': discountType,
-      'DESCONTO_PERCENTUAL': discountType === 'PORCENTAGEM' ? cleanVal(discountInput) : 0,
-      'descontoPercentual': discountType === 'PORCENTAGEM' ? cleanVal(discountInput) : 0
+      'TIPO_DESCONTO': effectiveIsCortesia ? 'CORTESIA' : discountType,
+      'tipo_desconto': effectiveIsCortesia ? 'CORTESIA' : discountType,
+      'DESCONTO_PERCENTUAL': effectiveDiscountPct,
+      'descontoPercentual': effectiveDiscountPct,
+      'isCortesia': effectiveIsCortesia,
+      'CORTESIA': effectiveIsCortesia
     };
 
     const clientForOS = {
@@ -1759,16 +1817,20 @@ const POSRegister = ({
       'OS DA VENDA': preGeneratedOS || '',
       'OS': preGeneratedOS || '',
       'VENDA_OS': preGeneratedOS || '',
+      'SUBTOTAL': subtotal,
+      'subtotal': subtotal,
       'VOUCHER': appliedVouchers.map(v => v.sequentialCode || v.CODIGO || v.codigo).join(', '),
       'voucher': appliedVouchers.map(v => v.sequentialCode || v.CODIGO || v.codigo).join(', '),
       'DESCONTO_VOUCHER': voucherDiscount,
       'descontoVoucher': voucherDiscount,
       'DESCONTO': discount,
       'desconto': discount,
-      'TIPO_DESCONTO': discountType,
-      'tipo_desconto': discountType,
-      'DESCONTO_PERCENTUAL': discountType === 'PORCENTAGEM' ? cleanVal(discountInput) : 0,
-      'descontoPercentual': discountType === 'PORCENTAGEM' ? cleanVal(discountInput) : 0,
+      'TIPO_DESCONTO': effectiveIsCortesia ? 'CORTESIA' : discountType,
+      'tipo_desconto': effectiveIsCortesia ? 'CORTESIA' : discountType,
+      'DESCONTO_PERCENTUAL': effectiveDiscountPct,
+      'descontoPercentual': effectiveDiscountPct,
+      'isCortesia': effectiveIsCortesia,
+      'CORTESIA': effectiveIsCortesia,
       'Modelo de Armação': armacaoItem ? armacaoItem.nome : (selectedClient['Modelo de Armação'] || ''),
       'Marca de Lente': lenteItem ? lenteItem.nome : (selectedClient['Marca de Lente'] || ''),
       'Armação': armacaoItem ? armacaoItem.nome : (selectedClient['Modelo de Armação'] || ''),
@@ -1855,13 +1917,20 @@ const POSRegister = ({
       TITULAR_BOLETO: isRespTitular ? 'Responsável' : 'Cliente',
       titularBoleto: isRespTitular ? 'Responsável' : 'Cliente',
       subtotal,
+      SUBTOTAL: subtotal,
       desconto: discount,
-      descontoTipo: discountType,
-      descontoPercentual: discountType === 'PORCENTAGEM' ? cleanVal(discountInput) : 0,
+      DESCONTO: discount,
+      descontoTipo: effectiveIsCortesia ? 'CORTESIA' : discountType,
+      TIPO_DESCONTO: effectiveIsCortesia ? 'CORTESIA' : discountType,
+      descontoPercentual: effectiveDiscountPct,
+      DESCONTO_PERCENTUAL: effectiveDiscountPct,
       descontoVoucher: voucherDiscount,
+      DESCONTO_VOUCHER: voucherDiscount,
+      isCortesia: effectiveIsCortesia,
+      CORTESIA: effectiveIsCortesia,
       voucher: appliedVouchers.map(v => v.sequentialCode || v.CODIGO || v.codigo).join(', '),
       vouchers: appliedVouchers,
-      valorTotal: totalFinal,
+      valorTotal: effectiveTotalFinal,
       formaPagamento: formaPagamentoTexto,
       formaPagamentoEntrada: derivedFormaEntrada,
       formaPagamentoRestante: derivedFormaRestante,
@@ -1891,6 +1960,7 @@ const POSRegister = ({
     setCurrentStage('entrada');
     setDiscountInput('');
     setDiscountType('VALOR');
+    setIsCortesia(false);
     setCashTendered('');
     setPaymentInputVal('');
     setAppliedVouchers([]);
@@ -2313,12 +2383,23 @@ const POSRegister = ({
         'LENTE': singleData.lente || '',
         'ARMAÇÃO': singleData.armacao || '',
         'LABORATORIO': singleData.laboratorio || '',
+        'SUBTOTAL': resolvedFin.subtotal ?? completedSale?.SUBTOTAL ?? completedSale?.subtotal ?? 0,
+        'subtotal': resolvedFin.subtotal ?? completedSale?.subtotal ?? completedSale?.SUBTOTAL ?? 0,
+        'DESCONTO': resolvedFin.desconto ?? singleData.desconto ?? completedSale?.DESCONTO ?? completedSale?.desconto ?? 0,
+        'desconto': resolvedFin.desconto ?? singleData.desconto ?? completedSale?.desconto ?? completedSale?.DESCONTO ?? 0,
+        'DESCONTO_VOUCHER': resolvedFin.descontoVoucher ?? singleData.descontoVoucher ?? completedSale?.DESCONTO_VOUCHER ?? completedSale?.descontoVoucher ?? 0,
+        'descontoVoucher': resolvedFin.descontoVoucher ?? singleData.descontoVoucher ?? completedSale?.descontoVoucher ?? completedSale?.DESCONTO_VOUCHER ?? 0,
+        'DESCONTO_PERCENTUAL': resolvedFin.descontoPercentual ?? singleData.descontoPercentual ?? completedSale?.DESCONTO_PERCENTUAL ?? completedSale?.descontoPercentual ?? 0,
+        'descontoPercentual': resolvedFin.descontoPercentual ?? singleData.descontoPercentual ?? completedSale?.descontoPercentual ?? completedSale?.DESCONTO_PERCENTUAL ?? 0,
+        'TIPO_DESCONTO': resolvedFin.isCortesia ? 'CORTESIA' : (singleData.TIPO_DESCONTO || completedSale?.TIPO_DESCONTO || completedSale?.descontoTipo || ''),
+        'isCortesia': Boolean(resolvedFin.isCortesia || singleData.isCortesia || singleData.CORTESIA || completedSale?.isCortesia || completedSale?.CORTESIA),
+        'CORTESIA': Boolean(resolvedFin.isCortesia || singleData.isCortesia || singleData.CORTESIA || completedSale?.isCortesia || completedSale?.CORTESIA),
         'VALOR TOTAL': resolvedFin.totalFmt,
         'VALOR DA VENDA': resolvedFin.totalFmt,
         'VALOR ENTRADA': resolvedFin.entradaFmt,
         'SINAL': resolvedFin.entradaFmt,
         'RESTANTE': resolvedFin.restanteFmt,
-        'FORMAS_PAGAMENTO': singleData.formasPagamento || completedSale?.['FORMA_PAGTO'] || '',
+        'FORMAS_PAGAMENTO': resolvedFin.isCortesia ? '🎁 Cortesia (100% Desconto)' : (singleData.formasPagamento || completedSale?.['FORMA_PAGTO'] || ''),
         'FORMA_ENTRADA': resolvedFormaEntrada,
         'formaPagamentoEntrada': resolvedFormaEntrada,
         'FORMA_RESTANTE': resolvedFormaRestante,
@@ -4353,18 +4434,21 @@ const POSRegister = ({
                 </div>
               </div>
 
-              {/* DESCONTO EXTRA (R$ OU %) */}
+              {/* DESCONTO EXTRA (R$, % OU CORTESIA 100%) */}
               <div className="pt-1 pb-1 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-slate-400 font-bold text-xs">Desconto Extra:</span>
                     {/* Seletor Tipo: R$ ou % */}
                     <div className="inline-flex p-0.5 bg-slate-950 border border-slate-800 rounded-lg">
                       <button
                         type="button"
-                        onClick={() => setDiscountType('VALOR')}
+                        onClick={() => {
+                          setIsCortesia(false);
+                          setDiscountType('VALOR');
+                        }}
                         className={`px-2 py-0.5 rounded-md text-[10px] font-black transition-all flex items-center gap-0.5 ${
-                          discountType === 'VALOR'
+                          !isCortesia && discountType === 'VALOR'
                             ? 'bg-emerald-500 text-slate-950 shadow-xs'
                             : 'text-slate-400 hover:text-white'
                         }`}
@@ -4374,9 +4458,12 @@ const POSRegister = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setDiscountType('PORCENTAGEM')}
+                        onClick={() => {
+                          setIsCortesia(false);
+                          setDiscountType('PORCENTAGEM');
+                        }}
                         className={`px-2 py-0.5 rounded-md text-[10px] font-black transition-all flex items-center gap-0.5 ${
-                          discountType === 'PORCENTAGEM'
+                          !isCortesia && discountType === 'PORCENTAGEM'
                             ? 'bg-fuchsia-500 text-white shadow-xs'
                             : 'text-slate-400 hover:text-white'
                         }`}
@@ -4385,6 +4472,21 @@ const POSRegister = ({
                         <Percent size={10} /> %
                       </button>
                     </div>
+                    {/* Botão Cortesia (100% de Desconto) */}
+                    <button
+                      type="button"
+                      onClick={handleToggleCortesia}
+                      disabled={cart.length === 0}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wide transition-all flex items-center gap-1 border disabled:opacity-40 disabled:cursor-not-allowed ${
+                        isCortesia
+                          ? 'bg-pink-500 text-white border-pink-400 shadow-md shadow-pink-500/30'
+                          : 'bg-pink-500/15 hover:bg-pink-500/25 text-pink-300 border-pink-500/40'
+                      }`}
+                      title="Aplicar 100% de desconto como Cortesia (zera todos os valores na OS)"
+                    >
+                      <Gift size={11} />
+                      <span>{isCortesia ? 'Cortesia (100%) ✓' : 'Cortesia'}</span>
+                    </button>
                   </div>
 
                   <div className="relative flex items-center">
@@ -4395,8 +4497,10 @@ const POSRegister = ({
                       type="text"
                       inputMode="decimal"
                       value={discountInput}
+                      disabled={isCortesia}
                       onChange={(e) => {
                         const val = e.target.value;
+                        if (isCortesia) setIsCortesia(false);
                         if (val.includes('%')) {
                           setDiscountType('PORCENTAGEM');
                           setDiscountInput(val.replace('%', '').trim());
@@ -4417,13 +4521,24 @@ const POSRegister = ({
                         }
                       }}
                       placeholder={discountType === 'PORCENTAGEM' ? '0' : '0,00'}
-                      className="w-28 bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-2.5 py-1 text-right text-xs font-bold text-white focus:outline-none focus:border-emerald-500/50"
+                      className="w-28 bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-2.5 py-1 text-right text-xs font-bold text-white focus:outline-none focus:border-emerald-500/50 disabled:opacity-60"
                     />
                   </div>
                 </div>
 
+                {/* Banner de Confirmação do Modo Cortesia (100% de Desconto) */}
+                {isCortesia && subtotal > 0 && (
+                  <div className="flex justify-between items-center text-[11px] font-bold text-pink-300 px-2.5 py-1.5 bg-pink-950/40 rounded-xl border border-pink-500/40">
+                    <span className="flex items-center gap-1.5">
+                      <Gift size={12} className="text-pink-400 shrink-0" />
+                      Cortesia (100% de desconto — OS zerada):
+                    </span>
+                    <span className="font-black text-pink-200">-{fmtMoeda(discount)}</span>
+                  </div>
+                )}
+
                 {/* Feedback do valor calculado em R$ quando porcentagem estiver selecionada */}
-                {discountType === 'PORCENTAGEM' && discount > 0 && subtotal > 0 && (
+                {!isCortesia && discountType === 'PORCENTAGEM' && discount > 0 && subtotal > 0 && (
                   <div className="flex justify-between items-center text-[11px] font-bold text-fuchsia-400 px-2 py-1 bg-fuchsia-950/20 rounded-lg border border-fuchsia-500/20">
                     <span className="flex items-center gap-1">
                       <Percent size={10} /> Desconto de {cleanVal(discountInput)}%:
@@ -4433,14 +4548,42 @@ const POSRegister = ({
                 )}
               </div>
 
-              <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 flex justify-between items-center">
-                <span className="text-xs font-black uppercase text-slate-300">TOTAL DA COMPRA:</span>
-                <span className="text-lg font-black text-emerald-400">{fmtMoeda(totalFinal)}</span>
+              <div className={`p-3 bg-slate-950 rounded-2xl border flex justify-between items-center ${isCortesia ? 'border-pink-500/50' : 'border-slate-800'}`}>
+                <span className="text-xs font-black uppercase text-slate-300 flex items-center gap-2">
+                  <span>TOTAL DA COMPRA:</span>
+                  {isCortesia && (
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-pink-500/20 text-pink-300 border border-pink-500/40">
+                      🎁 CORTESIA
+                    </span>
+                  )}
+                </span>
+                <span className={`text-lg font-black ${isCortesia ? 'text-pink-400' : 'text-emerald-400'}`}>{fmtMoeda(totalFinal)}</span>
               </div>
             </div>
 
             {/* ─── FORMA DE PAGAMENTO & FECHAMENTO ──────────────────── */}
             <div className="space-y-3 border-t border-slate-800 pt-4">
+              {isCortesia ? (
+                <div className="p-3.5 rounded-2xl bg-pink-950/30 border border-pink-500/40 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black uppercase text-pink-300 flex items-center gap-1.5">
+                      <Gift size={14} className="text-pink-400" />
+                      Modo Cortesia (100% de Desconto)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleToggleCortesia}
+                      className="text-[10px] font-bold text-slate-300 hover:text-white underline"
+                    >
+                      Remover Cortesia
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    Valor dos produtos: <strong className="text-white">{fmtMoeda(subtotal)}</strong> • Desconto Cortesia (100%): <strong className="text-pink-300">-{fmtMoeda(discount)}</strong> • Total na OS: <strong className="text-emerald-400">R$ 0,00</strong>. Não gera cobrança no caixa nem parcelas em Contas a Receber.
+                  </p>
+                </div>
+              ) : (
+                <>
               <div className="flex items-center justify-between">
                 <label className="text-[10px] font-black uppercase text-slate-400 flex items-center gap-1.5">
                   <CreditCard size={13} className="text-emerald-400" />
@@ -4905,6 +5048,8 @@ const POSRegister = ({
                   )}
                 </div>
               )}
+                </>
+              )}
 
               {/* CAMPO DE DATA E HORÁRIO DA VENDA (OPÇÃO RETROATIVA/CUSTOMIZADA) */}
               <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-2">
@@ -4995,7 +5140,9 @@ const POSRegister = ({
                         ? 'Clique para Selecionar o Cliente' 
                         : payments.length > 0 && !isFullyCovered
                           ? `Falta Cobrir ${fmtMoeda(remaining)} (Adicione o Restante)`
-                          : `Finalizar Venda no Caixa (${fmtMoeda(totalFinal)})`
+                          : isCortesia
+                            ? '🎁 Finalizar Cortesia (R$ 0,00)'
+                            : `Finalizar Venda no Caixa (${fmtMoeda(totalFinal)})`
                     }
                   </>
                 )}

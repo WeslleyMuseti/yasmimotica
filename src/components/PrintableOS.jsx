@@ -176,6 +176,12 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
   const displayTotal = resolvedFin.totalFmt;
   const displayEntrada = resolvedFin.entradaFmt;
   const displayRestante = resolvedFin.restanteFmt;
+  const isCortesiaOS = Boolean(resolvedFin.isCortesia);
+  const displaySubtotalNum = resolvedFin.subtotal || 0;
+  const displayDescontoNum = resolvedFin.desconto || 0;
+  const displayDescontoVoucherNum = resolvedFin.descontoVoucher || 0;
+  const displayDescontoTotalNum = resolvedFin.descontoTotal || 0;
+  const displayDescontoPct = resolvedFin.descontoPercentual || 0;
   const rawDisplayOSNumber = String(osData.numeroOS || osData['OS DA VENDA'] || osData['OS'] || osData['VENDA_OS'] || safeClient['OS DA VENDA'] || safeClient['OS'] || '---').replace(/^#+/, '').trim();
   const displayOSNumber = (rawDisplayOSNumber && rawDisplayOSNumber !== '---')
     ? enforceCityOSPrefix(rawDisplayOSNumber, osUnit, [], { preserveExistingValidFormat: true })
@@ -759,7 +765,9 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
                     {item.qtd}
                   </td>
                   <td className="border border-slate-300 py-0.5 px-1 text-right text-slate-800 font-mono">
-                    {item.precoUnit && item.precoUnit > 0
+                    {isCortesiaOS
+                      ? 'R$ 0,00'
+                      : item.precoUnit && item.precoUnit > 0
                       ? formatCurrencyPrint(item.precoUnit)
                       : item.isPacoteIncluso
                       ? 'Incluso no Combo'
@@ -768,7 +776,9 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
                       : (item.precoUnit === 0 ? 'R$ 0,00' : '—')}
                   </td>
                   <td className="border border-slate-300 py-0.5 px-1.5 text-right font-black text-slate-900 font-mono">
-                    {item.total && item.total > 0
+                    {isCortesiaOS
+                      ? 'R$ 0,00'
+                      : item.total && item.total > 0
                       ? `R$ ${formatCurrencyPrint(item.total)}`
                       : item.isPacoteIncluso
                       ? 'R$ 0,00 (Incluso)'
@@ -780,12 +790,31 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
               ))}
             </tbody>
             <tfoot>
+              {!isSecondary && (displayDescontoTotalNum > 0 || isCortesiaOS) && (
+                <tr className="bg-slate-50 text-slate-800 border-t border-slate-300">
+                  <td colSpan={3} className="text-right py-0.5 px-2 border border-slate-300 text-[8px] font-bold">
+                    {displaySubtotalNum > 0 && (
+                      <span className="mr-2 text-slate-600">
+                        Subtotal: <strong className="font-mono text-slate-900">R$ {formatCurrencyPrint(displaySubtotalNum)}</strong>
+                      </span>
+                    )}
+                    <span className="uppercase tracking-wider text-emerald-900 font-black">
+                      {isCortesiaOS
+                        ? '🎁 Desconto do Produto (Cortesia 100%):'
+                        : `Desconto do Produto${displayDescontoPct > 0 ? ` (${displayDescontoPct}%)` : ''}:`}
+                    </span>
+                  </td>
+                  <td colSpan={2} className="text-right py-0.5 px-2 border border-slate-300 text-[8.5px] font-black text-emerald-800 font-mono">
+                    - R$ {formatCurrencyPrint(displayDescontoTotalNum > 0 ? displayDescontoTotalNum : displaySubtotalNum)}
+                  </td>
+                </tr>
+              )}
               <tr className="bg-slate-100/90 font-black text-slate-950 border-t-2 border-slate-300">
                 <td colSpan={3} className="text-right py-1 px-2 border border-slate-300 uppercase text-[8.5px] tracking-wider text-slate-800">
-                  Valor do Produto / Total da Venda:
+                  {isCortesiaOS ? 'Valor Final da OS (Cortesia):' : 'Valor do Produto / Total da Venda:'}
                 </td>
                 <td colSpan={2} className="text-right py-1 px-2 border border-slate-300 text-[10px] font-black text-slate-950 font-mono">
-                  R$ {formatCurrencyPrint(displayTotal)}
+                  R$ {formatCurrencyPrint(displayTotal)}{isCortesiaOS ? ' (CORTESIA)' : ''}
                 </td>
               </tr>
             </tfoot>
@@ -819,7 +848,13 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
                 R$ {formatCurrencyPrint(displayTotal)}
               </p>
               <span className="text-[6.5px] text-slate-500 font-bold block uppercase mt-0.5">
-                {isSecondary ? '(Cobrança Unificada na OS 1)' : 'Valor Total da Venda'}
+                {isSecondary
+                  ? '(Cobrança Unificada na OS 1)'
+                  : isCortesiaOS
+                  ? `🎁 CORTESIA 100% (-R$ ${formatCurrencyPrint(displayDescontoTotalNum || displaySubtotalNum)})`
+                  : displayDescontoTotalNum > 0
+                  ? `Desconto: -R$ ${formatCurrencyPrint(displayDescontoTotalNum)}${displayDescontoPct > 0 ? ` (${displayDescontoPct}%)` : ''}`
+                  : 'Valor Total da Venda'}
               </span>
             </div>
             <div className="border border-emerald-700 p-1 text-center rounded bg-emerald-50/50">
@@ -852,26 +887,44 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
 
           {/* Formas de Pagamento Organizadas e Estruturadas */}
           <div className="bg-slate-50 p-1.5 rounded border border-slate-200 text-[8.5px] space-y-1">
-            <div className="flex justify-between items-center">
+            <div className="flex justify-between items-center flex-wrap gap-1">
               <strong className="text-[7.5px] uppercase text-slate-700 font-black">
                 {isSecondary ? 'Vínculo de Cobrança:' : 'Forma(s) de Pagamento Lançadas:'}
               </strong>
-              {(osData.voucher || safeClient['VOUCHER']) && (
-                <span className="text-[7.5px] font-black text-emerald-800 bg-emerald-100/90 border border-emerald-400 px-2 py-0.5 rounded shadow-xs flex items-center gap-1">
-                  <span>🎟️ Voucher: {osData.voucher || safeClient['VOUCHER']}</span>
-                  {(parseCurrencyPrint(osData.descontoVoucher ?? osData.valorDesconto ?? osData.DESCONTO_VOUCHER ?? safeClient['DESCONTO_VOUCHER'] ?? safeClient.descontoVoucher) > 0) && (
-                    <span className="text-emerald-950 font-bold">
-                      (-R$ {formatCurrencyPrint(osData.descontoVoucher ?? osData.valorDesconto ?? osData.DESCONTO_VOUCHER ?? safeClient['DESCONTO_VOUCHER'] ?? safeClient.descontoVoucher)})
+              <div className="flex items-center gap-1 flex-wrap">
+                {!isSecondary && (displayDescontoNum > 0 || isCortesiaOS) && (
+                  <span className="text-[7.5px] font-black text-pink-900 bg-pink-100/90 border border-pink-400 px-2 py-0.5 rounded shadow-xs flex items-center gap-1">
+                    <span>
+                      {isCortesiaOS
+                        ? '🎁 Cortesia (100% Desconto)'
+                        : `🏷️ Desconto Produto${displayDescontoPct > 0 ? ` (${displayDescontoPct}%)` : ''}`}
                     </span>
-                  )}
-                </span>
-              )}
+                    <span className="font-bold">
+                      (-R$ {formatCurrencyPrint(isCortesiaOS ? (displayDescontoTotalNum || displaySubtotalNum) : displayDescontoNum)})
+                    </span>
+                  </span>
+                )}
+                {(osData.voucher || safeClient['VOUCHER']) && (
+                  <span className="text-[7.5px] font-black text-emerald-800 bg-emerald-100/90 border border-emerald-400 px-2 py-0.5 rounded shadow-xs flex items-center gap-1">
+                    <span>🎟️ Voucher: {osData.voucher || safeClient['VOUCHER']}</span>
+                    {(displayDescontoVoucherNum > 0 || parseCurrencyPrint(osData.descontoVoucher ?? osData.valorDesconto ?? osData.DESCONTO_VOUCHER ?? safeClient['DESCONTO_VOUCHER'] ?? safeClient.descontoVoucher) > 0) && (
+                      <span className="text-emerald-950 font-bold">
+                        (-R$ {formatCurrencyPrint(displayDescontoVoucherNum > 0 ? displayDescontoVoucherNum : (osData.descontoVoucher ?? osData.valorDesconto ?? osData.DESCONTO_VOUCHER ?? safeClient['DESCONTO_VOUCHER'] ?? safeClient.descontoVoucher))})
+                      </span>
+                    )}
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-1">
               {isSecondary ? (
                 <div className="bg-white border border-indigo-300 rounded px-2 py-0.5 text-indigo-900 font-bold text-[8px] flex items-center gap-1 shadow-xs">
                   <span>🔗 Cobrança Unificada vinculada à Venda / OS Principal (Não duplica débitos no cliente)</span>
+                </div>
+              ) : isCortesiaOS ? (
+                <div className="bg-white border border-pink-400 rounded px-2 py-0.5 text-pink-900 font-black text-[8px] flex items-center gap-1 shadow-xs">
+                  <span>🎁 Cortesia (100% de Desconto) — Valor Total: R$ 0,00 | Sem cobrança</span>
                 </div>
               ) : (
                 paymentMethodsList.map((methodStr, idx) => (

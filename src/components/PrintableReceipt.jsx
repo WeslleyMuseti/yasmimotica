@@ -35,16 +35,25 @@ const PrintableReceipt = ({ saleData, clientData }) => {
       .replace(/(^|[^\p{L}])Carn[eê]s?(?!\p{L})/gui, '$1Boleto');
   };
 
-  const totalVendaNum = cleanVal(
-    saleData.valorTotal ||
-    saleData['VALOR TOTAL'] ||
-    saleData['VALOR DA VENDA'] ||
-    saleData['VALOR_TOTAL'] ||
-    saleData.valor ||
-    saleData['VALOR'] ||
-    saleData.subtotal ||
-    0
+  const isCortesiaSale = Boolean(
+    saleData.isCortesia === true ||
+    saleData.CORTESIA === true ||
+    String(saleData.TIPO_DESCONTO || saleData.descontoTipo || '').toUpperCase() === 'CORTESIA' ||
+    String(saleData.formaPagamento || saleData.FORMAS_PAGAMENTO || saleData['FORMA_PAGTO'] || '').toLowerCase().includes('cortesia')
   );
+
+  const totalVendaNum = isCortesiaSale
+    ? 0
+    : cleanVal(
+        saleData.valorTotal ??
+        saleData['VALOR TOTAL'] ??
+        saleData['VALOR DA VENDA'] ??
+        saleData['VALOR_TOTAL'] ??
+        saleData.valor ??
+        saleData['VALOR'] ??
+        saleData.subtotal ??
+        0
+      );
 
   const subtotalNum = cleanVal(
     saleData.subtotal ||
@@ -321,12 +330,14 @@ const PrintableReceipt = ({ saleData, clientData }) => {
                 <span>- {fmtMoeda(saleData.descontoVoucher || saleData['DESCONTO_VOUCHER'])}</span>
               </div>
             )}
-            {(saleData.desconto > 0 || saleData['DESCONTO'] > 0) && (
-              <div className="flex justify-between text-gray-700">
+            {(saleData.desconto > 0 || saleData['DESCONTO'] > 0 || saleData.isCortesia || saleData.CORTESIA) && (
+              <div className="flex justify-between text-gray-700 font-bold">
                 <span>
-                  Desconto Extra{saleData.descontoTipo === 'PORCENTAGEM' || saleData.TIPO_DESCONTO === 'PORCENTAGEM' ? ` (${saleData.descontoPercentual || saleData.DESCONTO_PERCENTUAL}%)` : ''}:
+                  {saleData.isCortesia || saleData.CORTESIA || saleData.TIPO_DESCONTO === 'CORTESIA'
+                    ? '🎁 Cortesia (100% Desconto):'
+                    : `Desconto do Produto${saleData.descontoTipo === 'PORCENTAGEM' || saleData.TIPO_DESCONTO === 'PORCENTAGEM' || (saleData.descontoPercentual || saleData.DESCONTO_PERCENTUAL) > 0 ? ` (${saleData.descontoPercentual || saleData.DESCONTO_PERCENTUAL}%)` : ''}:`}
                 </span>
-                <span>- {fmtMoeda(saleData.desconto || saleData['DESCONTO'])}</span>
+                <span>- {fmtMoeda(saleData.desconto || saleData['DESCONTO'] || subtotalNum)}</span>
               </div>
             )}
             <div className="flex justify-between font-black text-sm pt-1 border-t border-dashed border-gray-400">

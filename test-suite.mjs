@@ -12527,7 +12527,93 @@ async function runTests() {
     console.log('  ✅ Test 132 Passed: Consolidação anti-duplicidade no Histórico, Impressão A4 e Catálogo do PDV 100% validada!\n');
   }
 
-  console.log('🎉 ALL 132 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // =========================================================================
+  // TEST 133: Botão Cortesia (100% Desconto) no PDV, OS Zerada e Exibição de Desconto do Produto na OS
+  // =========================================================================
+  console.log('▶ Test 133: Botão Cortesia (100% Desconto) no PDV, OS Zerada e Exibição de Desconto do Produto na OS');
+  {
+    const { resolveOSFinancials } = await import('./src/reparcelamentoUtils.js');
+    const { prepareCashMovementRows } = await import('./src/cashMovementUtils.js');
+
+    // 1. Cortesia 100% com itens de R$ 500,00 no carrinho -> OS deve ficar 100% zerada (R$ 0,00) preservando subtotal e desconto
+    const cortesiaFin = resolveOSFinancials({
+      valorTotal: '0,00',
+      valorEntrada: '0,00',
+      restante: '0,00',
+      subtotal: 500,
+      desconto: 500,
+      descontoPercentual: 100,
+      isCortesia: true,
+      CORTESIA: true,
+      formasPagamento: '🎁 Cortesia (100% Desconto)',
+      itens: [
+        { nome: 'Armação Sophis', qtd: 1, preco: 350 },
+        { nome: 'Lente CR39', qtd: 1, preco: 150 }
+      ]
+    });
+
+    if (cortesiaFin.total !== 0 || cortesiaFin.entrada !== 0 || cortesiaFin.restante !== 0) {
+      throw new Error(`Cortesia deve zerar total/entrada/restante, obteve ${JSON.stringify(cortesiaFin)}`);
+    }
+    if (cortesiaFin.totalFmt !== '0,00' || cortesiaFin.entradaFmt !== '0,00' || cortesiaFin.restanteFmt !== '0,00') {
+      throw new Error('Formatação monetária da Cortesia deve ser 0,00');
+    }
+    if (!cortesiaFin.isCortesia || !cortesiaFin.isFreeOrder) {
+      throw new Error('Cortesia deve marcar isCortesia=true e isFreeOrder=true');
+    }
+    if (cortesiaFin.subtotal !== 500 || cortesiaFin.descontoTotal !== 500 || cortesiaFin.descontoPercentual !== 100) {
+      throw new Error(`Cortesia deve preservar subtotal=500 e descontoTotal=500 (100%), obteve subtotal=${cortesiaFin.subtotal}, desc=${cortesiaFin.descontoTotal}, pct=${cortesiaFin.descontoPercentual}`);
+    }
+
+    // 2. Venda com desconto parcial do produto (R$ 500 - R$ 100 = R$ 400; Entrada 150 + Restante 250)
+    const partialDescFin = resolveOSFinancials({
+      subtotal: 500,
+      desconto: 100,
+      valorTotal: '400,00',
+      valorEntrada: '150,00',
+      restante: '250,00',
+      formasPagamento: 'Dinheiro: R$ 150,00 + Boleto: R$ 250,00'
+    });
+    if (partialDescFin.isCortesia) throw new Error('Desconto parcial não deve ser marcado como Cortesia');
+    if (partialDescFin.total !== 400 || partialDescFin.entrada !== 150 || partialDescFin.restante !== 250) {
+      throw new Error('Desconto parcial deve manter Total=400, Entrada=150, Restante=250');
+    }
+    if (partialDescFin.subtotal !== 500 || partialDescFin.descontoTotal !== 100 || partialDescFin.descontoPercentual !== 20) {
+      throw new Error(`Desconto parcial esperado subtotal=500, desc=100, pct=20%, obteve ${JSON.stringify(partialDescFin)}`);
+    }
+
+    // 3. Ficha A4 de Movimento de Caixa com venda Cortesia R$ 0,00 não pode inflar faturamento nem caixa
+    const sheetCortesia = prepareCashMovementRows({ unidade: 'Cajati', fundoInicial: 100 }, [
+      { id: 'ab_c', tipo: 'ABERTURA', valor: 100, formaPagamento: 'DINHEIRO' },
+      { id: 'v_c', tipo: 'VENDA', osNumero: 'CAJ-099', valor: 0, valorTotalOS: 0, valorEntradaOS: 0, valorRestanteBoleto: 0, formaPagamento: 'Cortesia (100% Desconto)', cliente: 'Cliente Cortesia' }
+    ], 16);
+    if (sheetCortesia.totalVendasFinal !== 0 || sheetCortesia.totalEntradasFinal !== 0 || sheetCortesia.totalDinheiroDetalhes !== 0) {
+      throw new Error(`Cortesia na Ficha A4 deve permanecer R$ 0,00 sem inflar caixa: ${JSON.stringify(sheetCortesia)}`);
+    }
+
+    // 4. Verificações estruturais nos componentes
+    const posSrc133 = fs.readFileSync(path.join(__dirname, 'src/components/POSRegister.jsx'), 'utf-8');
+    const osGenSrc133 = fs.readFileSync(path.join(__dirname, 'src/components/OSGeneratorModal.jsx'), 'utf-8');
+    const printOsSrc133 = fs.readFileSync(path.join(__dirname, 'src/components/PrintableOS.jsx'), 'utf-8');
+    const printRecSrc133 = fs.readFileSync(path.join(__dirname, 'src/components/PrintableReceipt.jsx'), 'utf-8');
+
+    if (!posSrc133.includes('handleToggleCortesia') || !posSrc133.includes('Cortesia (100% Desconto)')) {
+      throw new Error('POSRegister.jsx deve conter botão e fluxo completo de Cortesia (100% Desconto)');
+    }
+    if (!osGenSrc133.includes('initialIsCortesia')) {
+      throw new Error('OSGeneratorModal.jsx deve herdar initialIsCortesia e manter OS zerada');
+    }
+    if (!printOsSrc133.includes('Desconto do Produto') || !printOsSrc133.includes('isCortesiaOS')) {
+      throw new Error('PrintableOS.jsx deve exibir o Desconto do Produto e valores zerados em Cortesia');
+    }
+    if (!printRecSrc133.includes('isCortesiaSale')) {
+      throw new Error('PrintableReceipt.jsx deve tratar corretamente vendas Cortesia R$ 0,00');
+    }
+
+    console.log('  ✅ Test 133 Passed: Botão Cortesia (100%), OS zerada e exibição de Desconto do Produto 100% validados!\n');
+  }
+
+  console.log('🎉 ALL 133 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

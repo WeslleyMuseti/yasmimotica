@@ -178,71 +178,147 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
     !formasPgto.includes('entrada') &&
     !formasPgto.includes('sinal');
 
-  // ─── REGRAS MATEMÁTICAS INQUEBRÁVEIS ─────────────────────────────
-  // A. Se o total está zerado ou menor que a soma de Entrada + Restante:
-  const entradaPlusRestante = entradaNum + restanteNum;
-  if (totalNum <= 0) {
-    if (entradaPlusRestante > 0) {
-      totalNum = entradaPlusRestante;
-    } else if (itensSum > 0) {
-      totalNum = itensSum;
-    } else if (parcelasSum > 0) {
-      totalNum = parcelasSum;
-    }
-  } else if (entradaPlusRestante > totalNum + 0.01) {
-    // Se entrada + restante superam o total digitado, o total real é a soma de ambos
-    totalNum = entradaPlusRestante;
-  }
+  // 6.1 Detecção de Cortesia (100% de desconto) e Descontos do Produto / Voucher
+  const rawSubtotal =
+    p.subtotal ?? p['SUBTOTAL'] ?? p['Subtotal'] ??
+    pRaw.subtotal ?? pRaw['SUBTOTAL'] ??
+    s.subtotal ?? s['SUBTOTAL'] ??
+    sRaw.subtotal ?? sRaw['SUBTOTAL'] ?? null;
+  const rawDescontoManual =
+    p.desconto ?? p['DESCONTO'] ?? p['valorDesconto'] ?? p['VALOR_DESCONTO'] ??
+    pRaw.desconto ?? pRaw['DESCONTO'] ?? pRaw['valorDesconto'] ??
+    s.desconto ?? s['DESCONTO'] ?? s['valorDesconto'] ??
+    sRaw.desconto ?? sRaw['DESCONTO'] ?? null;
+  const rawDescontoVoucher =
+    p.descontoVoucher ?? p['DESCONTO_VOUCHER'] ??
+    pRaw.descontoVoucher ?? pRaw['DESCONTO_VOUCHER'] ??
+    s.descontoVoucher ?? s['DESCONTO_VOUCHER'] ??
+    sRaw.descontoVoucher ?? sRaw['DESCONTO_VOUCHER'] ?? null;
+  const rawDescontoPercentual =
+    p.descontoPercentual ?? p['DESCONTO_PERCENTUAL'] ??
+    pRaw.descontoPercentual ?? pRaw['DESCONTO_PERCENTUAL'] ??
+    s.descontoPercentual ?? s['DESCONTO_PERCENTUAL'] ??
+    sRaw.descontoPercentual ?? sRaw['DESCONTO_PERCENTUAL'] ?? 0;
 
-  // B. Se temos Total positivo:
-  if (totalNum > 0) {
-    // Se não há restante nem entrada especificados:
-    if (entradaNum <= 0 && restanteNum <= 0) {
-      if (isApenasBoleto || parcelasSum >= totalNum - 0.05) {
-        restanteNum = totalNum;
-        entradaNum = 0;
-      } else {
-        // Venda à vista padrão: tudo é entrada/pago
-        entradaNum = totalNum;
-        restanteNum = 0;
+  const subtotalDeclared = parseCurrencyValue(rawSubtotal);
+  let descontoManualNum = parseCurrencyValue(rawDescontoManual);
+  const descontoVoucherNum = parseCurrencyValue(rawDescontoVoucher);
+  const descontoPercentualNum = parseCurrencyValue(rawDescontoPercentual);
+  let descontoTotalNum = +(descontoManualNum + descontoVoucherNum).toFixed(2);
+
+  const explicitCortesiaFlag = Boolean(
+    p.isCortesia === true || p.CORTESIA === true || String(p.CORTESIA || '').toLowerCase() === 'sim' ||
+    pRaw.isCortesia === true || pRaw.CORTESIA === true || String(pRaw.CORTESIA || '').toLowerCase() === 'sim' ||
+    s.isCortesia === true || s.CORTESIA === true || String(s.CORTESIA || '').toLowerCase() === 'sim' ||
+    sRaw.isCortesia === true || sRaw.CORTESIA === true || String(sRaw.CORTESIA || '').toLowerCase() === 'sim' ||
+    formasPgto.includes('cortesia')
+  );
+
+  const baseGrossForCortesia = Math.max(subtotalDeclared, itensSum);
+  const isFullDiscountZero =
+    totalNum <= 0 &&
+    entradaNum <= 0 &&
+    restanteNum <= 0 &&
+    (
+      descontoPercentualNum >= 100 ||
+      (descontoTotalNum > 0 && baseGrossForCortesia > 0 && descontoTotalNum >= baseGrossForCortesia - 0.05)
+    );
+
+  const isCortesia = explicitCortesiaFlag || isFullDiscountZero;
+
+  // ─── REGRAS MATEMÁTICAS INQUEBRÁVEIS ─────────────────────────────
+  // 0. Se for Cortesia (100% de desconto), TODOS os valores financeiros da OS ficam rigorosamente R$ 0,00
+  if (isCortesia) {
+    totalNum = 0;
+    entradaNum = 0;
+    restanteNum = 0;
+    if (descontoTotalNum <= 0 && baseGrossForCortesia > 0) {
+      descontoManualNum = baseGrossForCortesia;
+      descontoTotalNum = baseGrossForCortesia;
+    }
+  } else {
+    // A. Se o total está zerado ou menor que a soma de Entrada + Restante:
+    const entradaPlusRestante = entradaNum + restanteNum;
+    if (totalNum <= 0) {
+      if (entradaPlusRestante > 0) {
+        totalNum = entradaPlusRestante;
+      } else if (itensSum > 0) {
+        totalNum = itensSum;
+      } else if (parcelasSum > 0) {
+        totalNum = parcelasSum;
       }
-    } else if (entradaNum > 0 && restanteNum <= 0) {
-      // Se há entrada e não há restante:
-      if (totalNum > entradaNum + 0.01) {
-        // Se há parcelas ou é a prazo, o restante é a diferença
-        if (parcelasSum > 0 || formasPgto.includes('boleto') || formasPgto.includes('restante') || formasPgto.includes('prazo')) {
-          restanteNum = Math.max(0, +(totalNum - entradaNum).toFixed(2));
-        } else if (Math.abs(itensSum - entradaNum) < 0.05) {
-          // Os itens somam o mesmo que a entrada: total é a entrada
+    } else if (entradaPlusRestante > totalNum + 0.01) {
+      // Se entrada + restante superam o total digitado, o total real é a soma de ambos
+      totalNum = entradaPlusRestante;
+    }
+
+    // B. Se temos Total positivo:
+    if (totalNum > 0) {
+      // Se não há restante nem entrada especificados:
+      if (entradaNum <= 0 && restanteNum <= 0) {
+        if (isApenasBoleto || parcelasSum >= totalNum - 0.05) {
+          restanteNum = totalNum;
+          entradaNum = 0;
+        } else {
+          // Venda à vista padrão: tudo é entrada/pago
+          entradaNum = totalNum;
+          restanteNum = 0;
+        }
+      } else if (entradaNum > 0 && restanteNum <= 0) {
+        // Se há entrada e não há restante:
+        if (totalNum > entradaNum + 0.01) {
+          // Se há parcelas ou é a prazo, o restante é a diferença
+          if (parcelasSum > 0 || formasPgto.includes('boleto') || formasPgto.includes('restante') || formasPgto.includes('prazo')) {
+            restanteNum = Math.max(0, +(totalNum - entradaNum).toFixed(2));
+          } else if (Math.abs(itensSum - entradaNum) < 0.05) {
+            // Os itens somam o mesmo que a entrada: total é a entrada
+            totalNum = entradaNum;
+            restanteNum = 0;
+          } else {
+            restanteNum = Math.max(0, +(totalNum - entradaNum).toFixed(2));
+          }
+        } else if (totalNum < entradaNum) {
           totalNum = entradaNum;
           restanteNum = 0;
-        } else {
-          restanteNum = Math.max(0, +(totalNum - entradaNum).toFixed(2));
         }
-      } else if (totalNum < entradaNum) {
-        totalNum = entradaNum;
-        restanteNum = 0;
+      } else if (restanteNum > 0 && entradaNum <= 0) {
+        // Se há restante e entrada não foi informada:
+        if (totalNum > restanteNum + 0.01) {
+          entradaNum = Math.max(0, +(totalNum - restanteNum).toFixed(2));
+        } else {
+          // Restante cobre o total todo
+          entradaNum = 0;
+        }
+      } else if (entradaNum > 0 && restanteNum > 0) {
+        // Ambos informados: garantir consistência
+        if (Math.abs(totalNum - (entradaNum + restanteNum)) > 0.01) {
+          totalNum = +(entradaNum + restanteNum).toFixed(2);
+        }
       }
-    } else if (restanteNum > 0 && entradaNum <= 0) {
-      // Se há restante e entrada não foi informada:
-      if (totalNum > restanteNum + 0.01) {
-        entradaNum = Math.max(0, +(totalNum - restanteNum).toFixed(2));
-      } else {
-        // Restante cobre o total todo
-        entradaNum = 0;
-      }
-    } else if (entradaNum > 0 && restanteNum > 0) {
-      // Ambos informados: garantir consistência
-      if (Math.abs(totalNum - (entradaNum + restanteNum)) > 0.01) {
-        totalNum = +(entradaNum + restanteNum).toFixed(2);
-      }
+    }
+
+    // C. Invariante final absoluta: Total = Entrada + Restante
+    if (totalNum <= 0 && (entradaNum > 0 || restanteNum > 0)) {
+      totalNum = +(entradaNum + restanteNum).toFixed(2);
     }
   }
 
-  // C. Invariante final absoluta: Total = Entrada + Restante
-  if (totalNum <= 0 && (entradaNum > 0 || restanteNum > 0)) {
-    totalNum = +(entradaNum + restanteNum).toFixed(2);
+  // Se não houve desconto explícito, mas a soma dos itens é maior que o total cobrado e há subtotal declarado:
+  if (descontoTotalNum <= 0 && subtotalDeclared > totalNum + 0.01) {
+    descontoManualNum = +(subtotalDeclared - totalNum).toFixed(2);
+    descontoTotalNum = descontoManualNum;
   }
+
+  const effectiveSubtotal = descontoTotalNum > 0
+    ? Math.max(subtotalDeclared, itensSum, +(totalNum + descontoTotalNum).toFixed(2))
+    : (subtotalDeclared > 0 ? subtotalDeclared : (itensSum > 0 ? itensSum : totalNum));
+  const effectiveDescontoPercentual = isCortesia
+    ? 100
+    : (descontoPercentualNum > 0
+        ? descontoPercentualNum
+        : (effectiveSubtotal > 0 && descontoTotalNum > 0
+            ? Math.round((descontoTotalNum / effectiveSubtotal) * 10000) / 100
+            : 0));
 
   return {
     total: totalNum,
@@ -254,7 +330,17 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
     totalCurrency: formatCurrencyBr(totalNum),
     entradaCurrency: formatCurrencyBr(entradaNum),
     restanteCurrency: formatCurrencyBr(restanteNum),
-    isFreeOrder: totalNum <= 0 && entradaNum <= 0 && restanteNum <= 0,
+    subtotal: effectiveSubtotal,
+    subtotalFmt: formatMoneyBr(effectiveSubtotal),
+    desconto: descontoManualNum,
+    descontoFmt: formatMoneyBr(descontoManualNum),
+    descontoVoucher: descontoVoucherNum,
+    descontoVoucherFmt: formatMoneyBr(descontoVoucherNum),
+    descontoTotal: descontoTotalNum,
+    descontoTotalFmt: formatMoneyBr(descontoTotalNum),
+    descontoPercentual: effectiveDescontoPercentual,
+    isCortesia,
+    isFreeOrder: isCortesia || (totalNum <= 0 && entradaNum <= 0 && restanteNum <= 0),
     hasEntrada: entradaNum > 0,
     hasRestante: restanteNum > 0
   };

@@ -1226,6 +1226,12 @@ const OSManagement = ({
         ),
         voucher: sale["VOUCHER"] || sale["voucher"] || sale.raw?.["VOUCHER"] || matchedClient?.["VOUCHER"] || "",
         descontoVoucher: sale["DESCONTO_VOUCHER"] || sale["descontoVoucher"] || sale.raw?.["DESCONTO_VOUCHER"] || matchedClient?.["DESCONTO_VOUCHER"] || "",
+        subtotal: sale["SUBTOTAL"] ?? sale["subtotal"] ?? sale.raw?.["SUBTOTAL"] ?? matchedClient?.["SUBTOTAL"] ?? 0,
+        desconto: sale["DESCONTO"] ?? sale["desconto"] ?? sale.raw?.["DESCONTO"] ?? matchedClient?.["DESCONTO"] ?? 0,
+        descontoPercentual: sale["DESCONTO_PERCENTUAL"] ?? sale["descontoPercentual"] ?? sale.raw?.["DESCONTO_PERCENTUAL"] ?? matchedClient?.["DESCONTO_PERCENTUAL"] ?? 0,
+        TIPO_DESCONTO: sale["TIPO_DESCONTO"] || sale["tipo_desconto"] || sale.raw?.["TIPO_DESCONTO"] || "",
+        isCortesia: Boolean(sale["isCortesia"] || sale["CORTESIA"] || sale.raw?.["isCortesia"] || sale.raw?.["CORTESIA"] || String(sale["FORMAS_PAGAMENTO"] || sale["FORMA_PAGTO"] || "").toLowerCase().includes("cortesia")),
+        CORTESIA: Boolean(sale["isCortesia"] || sale["CORTESIA"] || sale.raw?.["isCortesia"] || sale.raw?.["CORTESIA"] || String(sale["FORMAS_PAGAMENTO"] || sale["FORMA_PAGTO"] || "").toLowerCase().includes("cortesia")),
         itens: sale["itens"] || sale["ITENS"] || (typeof sale["ITENS_JSON"] === 'string' ? JSON.parse(sale["ITENS_JSON"]) : null) || matchedClient?.["itens"] || [],
         detalhes: sale["DETALHES"] || sale["detalhes"] || sale["DETALHE"] || sale["DETALHE DO PRODUTO"] || sale["DETALHES DO PRODUTO"] || sale["DETALHES_PRODUTO"] || sale["OBS_PRODUTO"] || matchedClient?.["DETALHES"] || "",
         cor: sale["COR"] || sale["Cor"] || matchedClient?.["Cor"] || "",
@@ -2114,7 +2120,14 @@ const OSManagement = ({
       odOpa: order.odOpa || order.raw["OD_OPA"] || "",
       oeDp: order.oeDp || order.raw["OE_DP"] || "",
       oeOpa: order.oeOpa || order.raw["OE_OPA"] || "",
-      adicao: order.adicao || order.raw["ADICAO"] || ""
+      adicao: order.adicao || order.raw["ADICAO"] || "",
+      subtotal: order.subtotal || order.raw?.["SUBTOTAL"] || order.raw?.subtotal || 0,
+      desconto: order.desconto || order.raw?.["DESCONTO"] || order.raw?.desconto || 0,
+      descontoVoucher: order.descontoVoucher || order.raw?.["DESCONTO_VOUCHER"] || order.raw?.descontoVoucher || 0,
+      descontoPercentual: order.descontoPercentual || order.raw?.["DESCONTO_PERCENTUAL"] || order.raw?.descontoPercentual || 0,
+      TIPO_DESCONTO: order.TIPO_DESCONTO || order.raw?.["TIPO_DESCONTO"] || "",
+      isCortesia: Boolean(order.isCortesia || order.CORTESIA || order.raw?.isCortesia || order.raw?.CORTESIA),
+      CORTESIA: Boolean(order.isCortesia || order.CORTESIA || order.raw?.isCortesia || order.raw?.CORTESIA)
     });
 
     setTimeout(() => {
