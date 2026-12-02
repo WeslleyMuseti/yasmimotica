@@ -347,6 +347,51 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
 };
 
 /**
+ * 🛡️ Blindagem contra erro de virada de ano no 1º Vencimento de boletos (ex.: venda em Dez/2026 com 1º vencimento digitado como Jan/2026 -> corrige automaticamente para Jan/2027).
+ * Só ajusta quando a data digitada cai no mesmo ano da venda porém em mês/data anterior (> 15 dias antes da venda).
+ */
+export const ensureFutureInstallmentDueDate = (dueDateInput, referenceSaleDateInput) => {
+  const dueIso = normalizeInstallmentDateIso(dueDateInput);
+  const saleIso = normalizeInstallmentDateIso(referenceSaleDateInput) || (() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  })();
+
+  if (!dueIso || !/^\d{4}-\d{2}-\d{2}$/.test(dueIso)) {
+    return { adjusted: false, dateIso: String(dueDateInput || ''), originalDateIso: String(dueDateInput || '') };
+  }
+  if (!saleIso || !/^\d{4}-\d{2}-\d{2}$/.test(saleIso)) {
+    return { adjusted: false, dateIso: dueIso, originalDateIso: dueIso };
+  }
+
+  const [dy, dm, dd] = dueIso.split('-').map(Number);
+  const [sy, sm, sd] = saleIso.split('-').map(Number);
+
+  const dueDt = new Date(dy, dm - 1, dd);
+  const saleDt = new Date(sy, sm - 1, sd);
+  const diffDays = Math.round((saleDt.getTime() - dueDt.getTime()) / 86400000);
+
+  // Se o operador digitou um vencimento no mesmo ano (ou anterior) mais de 15 dias ANTES da data da venda (ex: venda 01/12/2026, digitou 25/01/2026)
+  if (dy <= sy && diffDays > 15) {
+    let targetYear = sy;
+    if (dm < sm || (dm === sm && dd < sd)) {
+      targetYear = sy + 1;
+    }
+    const maxDayInMonth = new Date(targetYear, dm, 0).getDate();
+    const safeDay = Math.min(dd, maxDayInMonth);
+    const adjustedIso = `${targetYear}-${String(dm).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+    return {
+      adjusted: adjustedIso !== dueIso,
+      dateIso: adjustedIso,
+      originalDateIso: dueIso,
+      newYear: targetYear
+    };
+  }
+
+  return { adjusted: false, dateIso: dueIso, originalDateIso: dueIso, newYear: dy };
+};
+
+/**
  * Normaliza qualquer formato de data (YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY, Date, Serial Excel) para ISO YYYY-MM-DD
  */
 export const normalizeInstallmentDateIso = (raw) => {

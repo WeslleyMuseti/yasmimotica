@@ -25,7 +25,8 @@ import {
   normalizeStoreCity,
   enforceCityOSPrefix,
   resolveDistinctResponsible,
-  normalizeInstallmentDateIso
+  normalizeInstallmentDateIso,
+  ensureFutureInstallmentDueDate
 } from '../reparcelamentoUtils';
 import { InstagramIcon, WhatsAppIcon } from './SocialMediaButtons';
 
@@ -163,8 +164,9 @@ const POSRegister = ({
   const [payFirstDueDate, setPayFirstDueDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() + 30);
-    return d.toISOString().split('T')[0];
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   });
+  const [dueDateAutoFixNote, setDueDateAutoFixNote] = useState('');
   const [customDueDates, setCustomDueDates] = useState({});
   const [cashTendered, setCashTendered] = useState('');
   const [posSaleDate, setPosSaleDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -207,13 +209,19 @@ const POSRegister = ({
     if (!firstDateStr) {
       const d = new Date();
       d.setDate(d.getDate() + 30 * (offset + 1));
-      return d.toISOString().split('T')[0];
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     }
     const parts = firstDateStr.split('-');
     if (parts.length === 3) {
-      const d = new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-      d.setMonth(d.getMonth() + offset);
-      return d.toISOString().split('T')[0];
+      const baseYear = parseInt(parts[0], 10);
+      const baseMonthIdx = parseInt(parts[1], 10) - 1;
+      const baseDay = parseInt(parts[2], 10);
+      const totalMonths = baseMonthIdx + offset;
+      const targetYear = baseYear + Math.floor(totalMonths / 12);
+      const targetMonthIdx = ((totalMonths % 12) + 12) % 12;
+      const maxDayInMonth = new Date(targetYear, targetMonthIdx + 1, 0).getDate();
+      const safeDay = Math.min(baseDay, maxDayInMonth);
+      return `${targetYear}-${String(targetMonthIdx + 1).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
     }
     return firstDateStr;
   };
@@ -1407,8 +1415,10 @@ const POSRegister = ({
         ? (customRespCpf || selectedClient?.['Responsável CPF'] || selectedClient?.['RESPONSAVEL_CPF'] || selectedClient?.['responsavelCpf'] || '') 
         : (selectedClient?.['CPF / CNPJ'] || selectedClient?.['CPF'] || '');
 
+      const safeBaseDue = ensureFutureInstallmentDueDate(dueDate, posSaleDate).dateIso || dueDate;
       for (let i = 1; i <= n; i++) {
-        const rawDue = customDates[i] || getInstallmentDate(dueDate, i - 1);
+        const rawCandidate = customDates[i] || getInstallmentDate(safeBaseDue, i - 1);
+        const rawDue = ensureFutureInstallmentDueDate(rawCandidate, posSaleDate).dateIso || rawCandidate;
         const formattedDue = formatSafeDate(rawDue);
         parcelasDetalhe.push({
           numero: i,
@@ -4765,12 +4775,27 @@ const POSRegister = ({
                             type="date"
                             value={payFirstDueDate}
                             onChange={e => {
-                              setPayFirstDueDate(e.target.value);
+                              const rawVal = e.target.value;
+                              const check = ensureFutureInstallmentDueDate(rawVal, posSaleDate);
+                              if (check.adjusted) {
+                                setPayFirstDueDate(check.dateIso);
+                                const [y, m, d] = check.dateIso.split('-');
+                                setDueDateAutoFixNote(`Ano ajustado automaticamente para ${y} (${d}/${m}/${y}) — vencimento não pode ser anterior à data da venda.`);
+                              } else {
+                                setPayFirstDueDate(rawVal);
+                                setDueDateAutoFixNote('');
+                              }
                               setCustomDueDates({});
                             }}
                             className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1 text-xs text-white font-bold"
                           />
                         </div>
+                        {dueDateAutoFixNote && (
+                          <div className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 flex items-center gap-1.5 font-semibold">
+                            <Calendar size={12} className="shrink-0 text-amber-400" />
+                            <span>{dueDateAutoFixNote}</span>
+                          </div>
+                        )}
 
                         {/* TODAS AS DATAS DE VENCIMENTO DAS PARCELAS (BOLETO) */}
                         {payInstallments > 1 && (

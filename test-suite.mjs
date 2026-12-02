@@ -12613,7 +12613,47 @@ async function runTests() {
     console.log('  ✅ Test 133 Passed: Botão Cortesia (100%), OS zerada e exibição de Desconto do Produto 100% validados!\n');
   }
 
-  console.log('🎉 ALL 133 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // =========================================================================
+  // TEST 134: Blindagem Anti-Erro de Virada de Ano no 1º Vencimento de Boletos (Dez/2026 -> Jan/2027)
+  // =========================================================================
+  console.log('▶ Test 134: Blindagem Anti-Erro de Virada de Ano no 1º Vencimento de Boletos');
+  {
+    const { ensureFutureInstallmentDueDate } = await import('./src/reparcelamentoUtils.js');
+
+    // Caso real Maria Odete: venda em 01/12/2026 e operador digita 25/01/2026 -> deve corrigir para 25/01/2027
+    const rOdete = ensureFutureInstallmentDueDate('2026-01-25', '2026-12-01');
+    if (!rOdete.adjusted || rOdete.dateIso !== '2027-01-25') {
+      throw new Error(`Esperado ajuste automático para 2027-01-25, obteve ${JSON.stringify(rOdete)}`);
+    }
+
+    // Caso normal futuro (25/01/2027 em venda de 01/12/2026) -> não deve alterar
+    const rFuture = ensureFutureInstallmentDueDate('2027-01-25', '2026-12-01');
+    if (rFuture.adjusted || rFuture.dateIso !== '2027-01-25') {
+      throw new Error(`Data futura válida não deve ser alterada: ${JSON.stringify(rFuture)}`);
+    }
+
+    // Caso mesmo mês (20/12/2026 em venda de 01/12/2026) -> não deve alterar
+    const rSameMonth = ensureFutureInstallmentDueDate('2026-12-20', '2026-12-01');
+    if (rSameMonth.adjusted || rSameMonth.dateIso !== '2026-12-20') {
+      throw new Error(`Vencimento no mesmo mês futuro não deve ser alterado: ${JSON.stringify(rSameMonth)}`);
+    }
+
+    // Caso retroativo intencional recente (3 dias antes) -> tolerância de 15 dias preservada
+    const rRecent = ensureFutureInstallmentDueDate('2026-11-28', '2026-12-01');
+    if (rRecent.adjusted) {
+      throw new Error(`Tolerância de até 15 dias deve ser preservada: ${JSON.stringify(rRecent)}`);
+    }
+
+    // Verificação em POSRegister.jsx
+    const posSrc134 = fs.readFileSync(path.join(__dirname, 'src/components/POSRegister.jsx'), 'utf-8');
+    if (!posSrc134.includes('ensureFutureInstallmentDueDate') || !posSrc134.includes('dueDateAutoFixNote')) {
+      throw new Error('POSRegister.jsx deve aplicar ensureFutureInstallmentDueDate no 1º vencimento');
+    }
+
+    console.log('  ✅ Test 134 Passed: Blindagem contra virada de ano em boletos 100% validada!\n');
+  }
+
+  console.log('🎉 ALL 134 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 
