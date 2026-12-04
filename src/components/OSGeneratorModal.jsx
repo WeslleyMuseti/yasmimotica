@@ -637,8 +637,8 @@ const OSGeneratorModal = ({
     }
     if (clientData && isOpen) {
       const sessionIdentityKey = [
-        String(clientData.id || clientData._id || clientData.CLIENTE_ID || clientData['CPF / CNPJ'] || clientData['CPF'] || clientData['Nome Completo'] || clientData['NOME'] || ''),
-        String(saleData?.id || saleData?._id || clientData.saleId || ''),
+        String(clientData?.id || clientData?._id || clientData?.CLIENTE_ID || clientData?.['CPF / CNPJ'] || clientData?.['CPF'] || clientData?.['Nome Completo'] || clientData?.['NOME'] || ''),
+        String(saleData?.id || saleData?._id || clientData?.saleId || ''),
         String(forceNewOS ? 'new' : 'edit')
       ].join('|');
       if (initializedSessionKeyRef.current === sessionIdentityKey) {
