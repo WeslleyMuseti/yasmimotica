@@ -24,7 +24,6 @@ import {
   AdminBroadcastModal, 
   BroadcastHistoryModal 
 } from './components/BroadcastChatModal';
-import { collection, onSnapshot } from 'firebase/firestore';
 import { isConfigured, db } from './firebase';
 import { 
   subscribeToCollections, 
@@ -172,6 +171,7 @@ function App() {
   const [isOnline, setIsOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true);
   const [offlinePendingCount, setOfflinePendingCount] = useState(() => getOfflineQueue().length);
   const [showSyncSuccessToast, setShowSyncSuccessToast] = useState(false);
+  const [quotaSavingNotice, setQuotaSavingNotice] = useState(null);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
 
   // 🛡️ Travas de segurança para evitar loops de escrita automática e consumo excessivo
@@ -269,6 +269,13 @@ function App() {
       setShowSyncSuccessToast(true);
       setTimeout(() => setShowSyncSuccessToast(false), 5000);
     };
+    const handleQuotaWarning = (e) => {
+      const msg = e?.detail?.message || 'Modo economia do banco ativado temporariamente — operando via cache local.';
+      setQuotaSavingNotice(msg);
+      setTimeout(() => {
+        setQuotaSavingNotice(prev => (prev === msg ? null : prev));
+      }, 10000);
+    };
     const handleStorageChange = (e) => {
       if (!e || e.key === OFFLINE_QUEUE_KEY || e.key === null) {
         const count = getOfflineQueue().length;
@@ -280,6 +287,7 @@ function App() {
     window.addEventListener('offline', handleOffline);
     window.addEventListener('yasmin-sync-status', handleSyncStatus);
     window.addEventListener('yasmin-sync-finished', handleSyncFinished);
+    window.addEventListener('yasmin-firestore-quota-warning', handleQuotaWarning);
     window.addEventListener('storage', handleStorageChange);
 
     // Limpeza de emergência preventiva para desocupar a cota de 5MB do localStorage
@@ -307,6 +315,7 @@ function App() {
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('yasmin-sync-status', handleSyncStatus);
       window.removeEventListener('yasmin-sync-finished', handleSyncFinished);
+      window.removeEventListener('yasmin-firestore-quota-warning', handleQuotaWarning);
       window.removeEventListener('storage', handleStorageChange);
     };
   }, []);
@@ -881,49 +890,37 @@ function App() {
     return () => unsubscribe();
   }, [currentUser?.username, currentUser?.role]);
 
-  // 📢 Sincronização em Tempo Real de Comunicados ao Vivo (Transmissão no Meio da Tela para Todos)
+  // 📢 Monitoramento Reativo de Comunicados ao Vivo (via fluxo único de subscribeToCollections — sem listener duplicado no Firestore!)
   useEffect(() => {
-    if (!currentUser || !db || !isConfigured) return;
+    if (!currentUser) return;
+    const rawList = Array.isArray(data?.['COMUNICADOS_SISTEMA']) ? data['COMUNICADOS_SISTEMA'] : [];
+    if (rawList.length === 0) return;
 
-    let unsub = null;
-    try {
-      const colRef = collection(db, 'COMUNICADOS_SISTEMA');
-      unsub = onSnapshot(colRef, (snap) => {
-        const list = [];
-        snap.forEach(d => list.push({ id: d.id, ...d.data() }));
-        list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    const sortedActive = [...rawList]
+      .filter(m => m && m.ativo !== false)
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
-        setData(prev => ({
-          ...prev,
-          'COMUNICADOS_SISTEMA': list
-        }));
+    if (sortedActive.length > 0) {
+      const latest = sortedActive[0];
+      let seen = [];
+      try {
+        seen = JSON.parse(localStorage.getItem('YASMIN_SEEN_BROADCASTS') || '[]');
+      } catch (e) {}
 
-        const activeList = list.filter(m => m.ativo !== false);
-        if (activeList.length > 0) {
-          const latest = activeList[0];
-          let seen = [];
-          try {
-            seen = JSON.parse(localStorage.getItem('YASMIN_SEEN_BROADCASTS') || '[]');
-          } catch (e) {}
-
-          const isRecent = latest.timestamp && (Date.now() - latest.timestamp) < (24 * 60 * 60 * 1000);
-          if (!seen.includes(latest.id) && isRecent) {
-            setActiveCenterBroadcast(latest);
-          }
-        }
-      }, (err) => {
-        console.warn('[Broadcast] Aviso ao escutar comunicados:', err);
-      });
-    } catch (err) {
-      console.warn('[Broadcast] Erro ao iniciar listener:', err);
+      const isRecent = latest.timestamp && (Date.now() - latest.timestamp) < (24 * 60 * 60 * 1000);
+      if (!seen.includes(latest.id) && isRecent) {
+        setActiveCenterBroadcast(latest);
+      }
     }
-
-    return () => {
-      if (unsub) unsub();
-    };
-  }, [currentUser?.username, currentUser?.role]);
+  }, [data?.['COMUNICADOS_SISTEMA'], currentUser?.username]);
 
   const handleSendBroadcast = async (payload) => {
+    setData(prev => {
+      const list = [payload, ...(prev?.['COMUNICADOS_SISTEMA'] || []).filter(m => m?.id !== payload.id)]
+        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      saveCollectionToIndexedDb('COMUNICADOS_SISTEMA', list).catch(() => {});
+      return { ...prev, 'COMUNICADOS_SISTEMA': list };
+    });
     await saveDocument('COMUNICADOS_SISTEMA', payload, payload.id);
     try {
       const seen = JSON.parse(localStorage.getItem('YASMIN_SEEN_BROADCASTS') || '[]');
@@ -936,6 +933,11 @@ function App() {
   };
 
   const handleDeleteBroadcast = async (id) => {
+    setData(prev => {
+      const list = (prev?.['COMUNICADOS_SISTEMA'] || []).filter(m => m?.id !== id);
+      saveCollectionToIndexedDb('COMUNICADOS_SISTEMA', list).catch(() => {});
+      return { ...prev, 'COMUNICADOS_SISTEMA': list };
+    });
     if (deleteDocument) {
       await deleteDocument('COMUNICADOS_SISTEMA', id);
     }
@@ -951,6 +953,12 @@ function App() {
       timestamp: Date.now(),
       dataHora: now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
     };
+    setData(prev => {
+      const list = [updated, ...(prev?.['COMUNICADOS_SISTEMA'] || []).filter(m => m?.id !== item.id)]
+        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+      saveCollectionToIndexedDb('COMUNICADOS_SISTEMA', list).catch(() => {});
+      return { ...prev, 'COMUNICADOS_SISTEMA': list };
+    });
     try {
       let seen = JSON.parse(localStorage.getItem('YASMIN_SEEN_BROADCASTS') || '[]');
       seen = seen.filter(i => i !== item.id);
@@ -1084,7 +1092,6 @@ function App() {
         });
         saveCollectionToIndexedDb(s, nextData[s]).catch(() => {});
       });
-      saveMasterCache(nextData).catch(() => {});
       return nextData;
     });
 
@@ -1124,7 +1131,6 @@ function App() {
         [effectiveSheet]: [...(prev[effectiveSheet] || []), rowWithId]
       };
       saveCollectionToIndexedDb(effectiveSheet, nextData[effectiveSheet]).catch(() => {});
-      saveMasterCache(nextData).catch(() => {});
       return nextData;
     });
 
@@ -1162,7 +1168,6 @@ function App() {
         [effectiveSheet]: [...(prev[effectiveSheet] || []), ...rowsWithId]
       };
       saveCollectionToIndexedDb(effectiveSheet, nextData[effectiveSheet]).catch(() => {});
-      saveMasterCache(nextData).catch(() => {});
       return nextData;
     });
 
@@ -1207,7 +1212,6 @@ function App() {
         });
         saveCollectionToIndexedDb(s, nextData[s]).catch(() => {});
       });
-      saveMasterCache(nextData).catch(() => {});
       return nextData;
     });
 
@@ -1777,6 +1781,31 @@ function App() {
           </div>
         </div>
       ) : null}
+
+      {/* 🛡️ AVISO DISCRETO DE MODO ECONOMIA DO BANCO (CIRCUIT-BREAKER DE COTA) */}
+      {quotaSavingNotice && (
+        <div className="fixed bottom-6 left-6 z-[99999] bg-slate-900 border border-amber-500/50 text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 max-w-md backdrop-blur-xl">
+          <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0 text-sm font-black">
+            ⚡
+          </div>
+          <div className="flex-1 min-w-0">
+            <h4 className="font-black text-[11px] uppercase tracking-wider text-amber-400">
+              Modo Economia de Leituras Ativo
+            </h4>
+            <p className="text-[11px] text-slate-300 leading-snug mt-0.5">
+              {quotaSavingNotice}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setQuotaSavingNotice(null)}
+            className="text-slate-400 hover:text-white text-xs font-bold px-1.5 py-1"
+            title="Fechar aviso"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* ⚡ TOAST FLUTUANTE DE SINCRONIZAÇÃO BEM-SUCEDIDA */}
       {showSyncSuccessToast && (

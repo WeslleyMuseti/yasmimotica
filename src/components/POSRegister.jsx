@@ -2131,7 +2131,7 @@ const POSRegister = ({
             const targetDocId = item.rawProduct.id || item.rawProduct._id;
             if (targetDocId) {
               try {
-                await withTimeout(decrementStockAtomically(sheetName, targetDocId, item.qtd), 3000);
+                await withTimeout(decrementStockAtomically(sheetName, targetDocId, item.qtd, item.rawProduct), 3000);
               } catch (stockErr) {
                 console.warn('Aviso no decremento atômico de estoque:', stockErr);
               }

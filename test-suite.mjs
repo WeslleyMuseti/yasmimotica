@@ -12765,7 +12765,108 @@ async function runTests() {
     console.log('  ✅ Test 136 Passed: Todos os 10 arquivos de geração/edição/impressão de OS validados sem troca de campos!\n');
   }
 
-  console.log('🎉 ALL 136 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // =========================================================================
+  // TEST 137: Otimização Radical de Leituras Firestore (Delta Sync, Cache-First & Circuit-Breaker)
+  // =========================================================================
+  console.log('▶ Test 137: Otimização Radical de Leituras Firestore (Delta Sync, Cache-First & Circuit-Breaker)');
+  {
+    const syncMod = await import('./src/firebaseSync.js');
+    const {
+      mergeDeltaDocs,
+      isQuotaError,
+      handleFirestoreReadError,
+      isReadCircuitBreakerOpen,
+      resetReadCircuitBreaker,
+      getFirestoreReadMetrics,
+      resetFirestoreReadMetrics,
+      decrementStockAtomically
+    } = syncMod;
+
+    // 1. mergeDeltaDocs: upsert incremental + remoção via _recentDeletes
+    const baseDocs = [
+      { id: 'arm_1', MODELO: 'Modelo A', ESTOQUE: 5 },
+      { id: 'arm_2', MODELO: 'Modelo B', ESTOQUE: 3 },
+      { id: 'arm_3', MODELO: 'Modelo C', ESTOQUE: 1 }
+    ];
+    const deltaDocs = [
+      { id: 'arm_2', MODELO: 'Modelo B', ESTOQUE: 2, _updatedAtMs: Date.now() },
+      { id: 'arm_4', MODELO: 'Modelo D', ESTOQUE: 10, _updatedAtMs: Date.now() }
+    ];
+    const merged = mergeDeltaDocs(baseDocs, deltaDocs, ['arm_3']);
+    if (merged.length !== 3) {
+      throw new Error(`mergeDeltaDocs deveria retornar 3 itens (upsert + delete), retornou ${merged.length}`);
+    }
+    const arm2 = merged.find(d => d.id === 'arm_2');
+    const arm3 = merged.find(d => d.id === 'arm_3');
+    const arm4 = merged.find(d => d.id === 'arm_4');
+    if (!arm2 || arm2.ESTOQUE !== 2 || arm3 || !arm4) {
+      throw new Error('mergeDeltaDocs não aplicou upsert/delete corretamente');
+    }
+
+    // 2. Circuit-breaker em erro de cota (resource-exhausted)
+    resetReadCircuitBreaker();
+    resetFirestoreReadMetrics();
+    if (isReadCircuitBreakerOpen()) {
+      throw new Error('Circuit-breaker deve iniciar fechado');
+    }
+    if (!isQuotaError({ code: 'resource-exhausted', message: 'Quota exceeded' })) {
+      throw new Error('isQuotaError deve detectar resource-exhausted');
+    }
+    const errRes = handleFirestoreReadError({ code: 'resource-exhausted', message: 'Quota exceeded' }, 'test');
+    if (!errRes.isQuota || !isReadCircuitBreakerOpen()) {
+      throw new Error('handleFirestoreReadError deve abrir o circuit-breaker ao detectar cota excedida');
+    }
+    const metricsAfter = getFirestoreReadMetrics();
+    if (metricsAfter.readErrors < 1 || !metricsAfter.circuitBreakerOpen) {
+      throw new Error('Telemetria de leituras deve registrar readErrors e circuitBreakerOpen');
+    }
+    resetReadCircuitBreaker();
+
+    // 3. Lente digital com itemMeta não faz leitura remota (retorna infiniteStock instantaneamente)
+    const lensDecRes = await decrementStockAtomically('CAD_LENTES', 'lente_dig_01', 1, { TIPO_LENTE: 'Digital', ESTOQUE: 999999 });
+    if (!lensDecRes.success || !lensDecRes.infiniteStock) {
+      throw new Error('decrementStockAtomically para lente digital deve retornar infiniteStock sem leitura remota');
+    }
+
+    // 4. Verificações estruturais em firebaseSync.js e App.jsx (sem regressão de loops / 13 listeners / listener duplicado)
+    const fsSyncCode = fs.readFileSync(path.join(__dirname, 'src/firebaseSync.js'), 'utf-8');
+    const appCode = fs.readFileSync(path.join(__dirname, 'src/App.jsx'), 'utf-8');
+
+    if (!fsSyncCode.includes("where('_updatedAtMs', '>', sinceMs)")) {
+      throw new Error('firebaseSync.js deve executar query incremental por _updatedAtMs');
+    }
+    if (!fsSyncCode.includes('hasPendingWrites')) {
+      throw new Error('firebaseSync.js deve ignorar eventos locais pendentes do manifesto (hasPendingWrites)');
+    }
+    if (!fsSyncCode.includes('inFlightSyncs') || !fsSyncCode.includes('loadedCollections')) {
+      throw new Error('firebaseSync.js deve manter inFlightSyncs e loadedCollections');
+    }
+    if (fsSyncCode.includes('inMemoryLength === 100')) {
+      throw new Error('firebaseSync.js não deve mais ter a condição isTruncatedBug (inMemoryLength === 100)');
+    }
+    if (fsSyncCode.includes('ativando listeners diretos resilientes')) {
+      throw new Error('firebaseSync.js não deve abrir 13 listeners onSnapshot completos em caso de erro de manifesto');
+    }
+    if (!fsSyncCode.includes('_recentDeletes')) {
+      throw new Error('firebaseSync.js deve propagar exclusões via _recentDeletes sem full-scan');
+    }
+    if (appCode.includes("collection(db, 'COMUNICADOS_SISTEMA')")) {
+      throw new Error('App.jsx não deve abrir segundo listener onSnapshot duplicado para COMUNICADOS_SISTEMA');
+    }
+
+    const parserMod137 = await import('@babel/parser');
+    const parser137 = parserMod137.default || parserMod137;
+    for (const f of ['src/firebaseSync.js', 'src/App.jsx', 'src/components/POSRegister.jsx']) {
+      const ast = parser137.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${f}`);
+      }
+    }
+
+    console.log('  ✅ Test 137 Passed: Delta Sync incremental, Cache-First real, supressão de eco e Circuit-Breaker validados!\n');
+  }
+
+  console.log('🎉 ALL 137 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

@@ -5,6 +5,8 @@ import {
   setDoc, 
   deleteDoc, 
   getDocs, 
+  query,
+  where,
   runTransaction, 
   increment, 
   updateDoc, 
@@ -49,29 +51,195 @@ const COLLECTIONS = [
 ];
 
 // ──────────────────────────────────────────────────────────────────
-// SISTEMA DE CONTROLE DE VERSÃO / MANIFESTO (REDUÇÃO DE LEITURAS)
+// TELEMETRIA DE LEITURAS & CIRCUIT-BREAKER CONTRA ERROS/COTA FIRESTORE
+// ──────────────────────────────────────────────────────────────────
+const TAB_INSTANCE_ID = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+const FULL_RESYNC_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 dias
+const COLLECTION_SYNC_COOLDOWN_MS = 1500; // Evita bursts repetidos na mesma coleção
+const QUOTA_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutos em modo economia se atingir cota
+const RECENT_DELETES_TTL_MS = 24 * 60 * 60 * 1000; // 24h
+const RECENT_DELETES_MAX = 100;
+
+let quotaCircuitBreakerUntil = 0;
+let recentDeletesCache = [];
+let inMemoryLocalManifest = null;
+
+const firestoreReadMetrics = {
+  deltaReads: 0,
+  fullReads: 0,
+  manifestEvents: 0,
+  cacheHits: 0,
+  skippedSelfWrites: 0,
+  readErrors: 0,
+  lastErrorCode: null,
+  lastErrorAt: null
+};
+
+export const getFirestoreReadMetrics = () => ({
+  ...firestoreReadMetrics,
+  totalDocReads: firestoreReadMetrics.deltaReads + firestoreReadMetrics.fullReads,
+  quotaBlockedUntil: quotaCircuitBreakerUntil,
+  circuitBreakerOpen: Date.now() < quotaCircuitBreakerUntil,
+  tabId: TAB_INSTANCE_ID
+});
+
+export const resetFirestoreReadMetrics = () => {
+  firestoreReadMetrics.deltaReads = 0;
+  firestoreReadMetrics.fullReads = 0;
+  firestoreReadMetrics.manifestEvents = 0;
+  firestoreReadMetrics.cacheHits = 0;
+  firestoreReadMetrics.skippedSelfWrites = 0;
+  firestoreReadMetrics.readErrors = 0;
+  firestoreReadMetrics.lastErrorCode = null;
+  firestoreReadMetrics.lastErrorAt = null;
+};
+
+export const isReadCircuitBreakerOpen = () => Date.now() < quotaCircuitBreakerUntil;
+
+export const resetReadCircuitBreaker = () => {
+  quotaCircuitBreakerUntil = 0;
+};
+
+export const isQuotaError = (err) => {
+  const code = String(err?.code || '').toLowerCase();
+  const msg = String(err?.message || err || '').toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('quota')
+  );
+};
+
+export const handleFirestoreReadError = (err, context = 'sync') => {
+  firestoreReadMetrics.readErrors++;
+  const code = String(err?.code || err?.name || 'unknown');
+  firestoreReadMetrics.lastErrorCode = code;
+  firestoreReadMetrics.lastErrorAt = new Date().toISOString();
+
+  if (isQuotaError(err)) {
+    quotaCircuitBreakerUntil = Date.now() + QUOTA_COOLDOWN_MS;
+    console.warn(`[Firestore Quota] Cota de leituras atingida em ${context}. Ativando modo economia por 5 min (operando via cache local IndexedDB).`);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('yasmin-firestore-quota-warning', {
+        detail: {
+          code,
+          context,
+          blockedUntil: quotaCircuitBreakerUntil,
+          message: 'Modo economia do banco ativado temporariamente — sistema operando normalmente pelo cache local.'
+        }
+      }));
+    }
+    return { isQuota: true, code };
+  }
+
+  console.warn(`[Firestore Read] Aviso em ${context} (mantendo cache local):`, err?.message || err);
+  return { isQuota: false, code };
+};
+
+if (typeof window !== 'undefined') {
+  window.__YASMIN_FIRESTORE_METRICS__ = getFirestoreReadMetrics;
+}
+
+// ──────────────────────────────────────────────────────────────────
+// SISTEMA DE CONTROLE DE VERSÃO / MANIFESTO INCREMENTAL (DELTA SYNC)
 // ──────────────────────────────────────────────────────────────────
 let manifestDebounceTimer = null;
 const pendingManifestUpdates = new Set();
+let pendingDeletedEntries = [];
+
+/**
+ * Faz merge incremental (upsert por id) de documentos alterados no array em memória.
+ */
+export const mergeDeltaDocs = (existingDocs = [], deltaDocs = [], deletedIds = []) => {
+  const map = new Map();
+  const deletedSet = new Set((deletedIds || []).map(id => String(id)));
+
+  (existingDocs || []).forEach(docItem => {
+    if (!docItem) return;
+    const key = String(docItem.id || docItem._id || '');
+    if (key && !deletedSet.has(key)) {
+      map.set(key, docItem);
+    } else if (!key) {
+      map.set(`__anon_${map.size}`, docItem);
+    }
+  });
+
+  (deltaDocs || []).forEach(docItem => {
+    if (!docItem) return;
+    const key = String(docItem.id || docItem._id || '');
+    if (key && !deletedSet.has(key)) {
+      map.set(key, docItem);
+    }
+  });
+
+  return Array.from(map.values());
+};
 
 /**
  * Atualiza o carimbo de data/hora da coleção alterada no documento de manifesto.
- * Isso permite que outros terminais saibam com apenas 1 leitura se alguma tabela mudou,
- * evitando baixar 4.600 documentos repetidamente.
+ * Também atualiza imediatamente o manifesto local desta aba para evitar eco (self-read)
+ * e propaga exclusões recentes via `_recentDeletes` sem exigir full-scan em outros terminais.
  */
-export const touchCollectionManifest = (collectionName) => {
+export const touchCollectionManifest = (collectionName, options = {}) => {
   if (!collectionName || collectionName === '_METADATA') return;
+  const nowImmediate = Date.now();
   pendingManifestUpdates.add(collectionName);
+
+  if (options?.deletedDocId) {
+    pendingDeletedEntries.push({
+      col: collectionName,
+      id: String(options.deletedDocId),
+      ts: nowImmediate
+    });
+  }
+
+  // Atualiza manifesto local imediatamente para evitar que a própria aba releia o que acabou de gravar
+  if (inMemoryLocalManifest && typeof inMemoryLocalManifest === 'object') {
+    inMemoryLocalManifest[collectionName] = Math.max(Number(inMemoryLocalManifest[collectionName] || 0), nowImmediate + 2000);
+    if (options?.deletedDocId) {
+      inMemoryLocalManifest._lastDeleteTs = Math.max(Number(inMemoryLocalManifest._lastDeleteTs || 0), nowImmediate + 2000);
+    }
+    setLocalManifest(inMemoryLocalManifest).catch(() => {});
+  }
 
   if (manifestDebounceTimer) clearTimeout(manifestDebounceTimer);
   manifestDebounceTimer = setTimeout(async () => {
     if (!db || pendingManifestUpdates.size === 0) return;
     const now = Date.now();
-    const updateObj = { _lastUpdated: now };
-    pendingManifestUpdates.forEach(col => {
+    const updateObj = {
+      _lastUpdated: now,
+      _lastOriginTab: TAB_INSTANCE_ID
+    };
+    const colsToFlush = Array.from(pendingManifestUpdates);
+    colsToFlush.forEach(col => {
       updateObj[col] = now;
     });
     pendingManifestUpdates.clear();
+
+    if (pendingDeletedEntries.length > 0) {
+      const cutoff = now - RECENT_DELETES_TTL_MS;
+      const mergedDeletes = [...recentDeletesCache, ...pendingDeletedEntries]
+        .filter(entry => entry && entry.col && entry.id && Number(entry.ts || 0) >= cutoff)
+        .slice(-RECENT_DELETES_MAX);
+      recentDeletesCache = mergedDeletes;
+      pendingDeletedEntries = [];
+      updateObj._recentDeletes = mergedDeletes;
+    }
+
+    // Sincroniza timestamp exato no manifesto local desta aba para impedir self-echo
+    try {
+      const currentLocal = inMemoryLocalManifest || (await getLocalManifest());
+      const nextLocal = { ...(currentLocal || {}) };
+      colsToFlush.forEach(col => {
+        nextLocal[col] = Math.max(Number(nextLocal[col] || 0), now);
+      });
+      if (updateObj._recentDeletes) {
+        nextLocal._lastDeleteTs = Math.max(Number(nextLocal._lastDeleteTs || 0), now);
+      }
+      inMemoryLocalManifest = nextLocal;
+      setLocalManifest(nextLocal).catch(() => {});
+    } catch {}
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
@@ -112,18 +280,24 @@ export const normalizeLentesAllDigital = (lentes = []) => {
 };
 
 /**
- * Escuta todas as coleções do Firestore com otimização inteligente:
- * 1. Hidratação instantânea em 0.05s via IndexedDB local (0 leituras do Firebase).
+ * Escuta todas as coleções do Firestore com otimização máxima de leituras (Delta Sync + Cache-First):
+ * 1. Aguarda a hidratação completa do IndexedDB ANTES de abrir o manifesto (0 leituras no F5).
  * 2. Monitoramento de manifesto central (_METADATA/sync_manifest - apenas 1 leitura).
- * 3. Baixa apenas as coleções que realmente sofreram modificação.
- * 4. Filtragem por perfil (vendedor não sincroniza despesas de CONTAS_PAGAR).
+ * 3. Sincronização INCREMENTAL por `_updatedAtMs` / `updatedAt` (baixa apenas os 1–5 docs alterados, nunca a coleção inteira).
+ * 4. Propaga exclusões via `_recentDeletes` sem full-scan e suprime eco da própria aba.
+ * 5. Trava de concorrência por coleção (`inFlightSyncs`) + circuit-breaker em erro de cota + backoff exponencial (sem abrir 13 listeners).
  */
 export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
   if (!db) return () => {};
 
   const unsubscribes = [];
   const state = {};
+  const loadedCollections = new Set();
+  const inFlightSyncs = new Set();
+  const lastSyncAttemptMs = {};
   let isSubscribed = true;
+  let retryTimer = null;
+  let retryAttempt = 0;
 
   // Filtragem inteligente por perfil:
   // Vendedores no PDV não precisam assinar CONTAS_PAGAR nem TRANSFERENCIAS_ESTOQUE
@@ -136,16 +310,239 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
     state[colName] = [];
   });
 
-  // 1. Carregamento Imediato do Cache Local (IndexedDB / localStorage) - 0 LEITURAS
+  // 🛡️ Versão do esquema de manifesto: invalida caches truncados por versões legadas
+  const MANIFEST_SCHEMA_VERSION = 'v3_unlimited_stock';
+
+  const fetchCollectionDeltaOrFull = async (colName, localTime, forceFull = false) => {
+    if (!isSubscribed || isReadCircuitBreakerOpen()) return { changed: false, skipped: true };
+    if (inFlightSyncs.has(colName)) return { changed: false, skipped: true };
+
+    const nowMs = Date.now();
+    if (!forceFull && lastSyncAttemptMs[colName] && (nowMs - lastSyncAttemptMs[colName]) < COLLECTION_SYNC_COOLDOWN_MS) {
+      return { changed: false, skipped: true };
+    }
+
+    inFlightSyncs.add(colName);
+    lastSyncAttemptMs[colName] = nowMs;
+
+    try {
+      const canUseDelta = !forceFull && loadedCollections.has(colName) && localTime > 0 && (nowMs - localTime) < FULL_RESYNC_MAX_AGE_MS;
+
+      if (canUseDelta) {
+        const sinceMs = Math.max(0, localTime - 10000); // 10s de margem contra drift de relógio
+        const deltaDocsMap = new Map();
+
+        // Query 1: documentos gravados com carimbo numérico `_updatedAtMs` (padrão rápido)
+        const qMs = query(collection(db, colName), where('_updatedAtMs', '>', sinceMs));
+        const snapMs = await withTimeout(getDocs(qMs), 6000, `Timeout delta sync (_updatedAtMs) em ${colName}`);
+        snapMs.forEach(d => deltaDocsMap.set(d.id, { id: d.id, ...d.data() }));
+        firestoreReadMetrics.deltaReads += snapMs.size;
+
+        // Query 2 (compatibilidade com abas antigas): se nada veio em `_updatedAtMs`, checa `updatedAt` ISO
+        if (deltaDocsMap.size === 0) {
+          try {
+            const sinceIso = new Date(sinceMs).toISOString();
+            const qIso = query(collection(db, colName), where('updatedAt', '>', sinceIso));
+            const snapIso = await withTimeout(getDocs(qIso), 5000, `Timeout delta sync (updatedAt) em ${colName}`);
+            snapIso.forEach(d => deltaDocsMap.set(d.id, { id: d.id, ...d.data() }));
+            firestoreReadMetrics.deltaReads += snapIso.size;
+          } catch {}
+        }
+
+        if (deltaDocsMap.size > 0) {
+          let deltaDocs = Array.from(deltaDocsMap.values());
+          if (colName === 'CAD_LENTES') deltaDocs = normalizeLentesAllDigital(deltaDocs);
+          const merged = mergeDeltaDocs(state[colName], deltaDocs);
+          state[colName] = merged;
+          loadedCollections.add(colName);
+          saveCollectionToIndexedDb(colName, merged).catch(() => {});
+          if (isSubscribed) onDataUpdate({ ...state }, colName);
+          return { changed: true, mode: 'delta', count: deltaDocs.length };
+        }
+
+        return { changed: false, mode: 'delta_empty', count: 0 };
+      }
+
+      // Carga completa inicial (apenas quando navegador ainda não tem cache local da coleção ou expirou > 7 dias)
+      const snap = await withTimeout(getDocs(collection(db, colName)), 10000, `Timeout carga inicial em ${colName}`);
+      let docs = [];
+      snap.forEach(d => docs.push({ id: d.id, ...d.data() }));
+      firestoreReadMetrics.fullReads += docs.length;
+      if (colName === 'CAD_LENTES') docs = normalizeLentesAllDigital(docs);
+      state[colName] = docs;
+      loadedCollections.add(colName);
+      saveCollectionToIndexedDb(colName, docs).catch(() => {});
+      if (isSubscribed) onDataUpdate({ ...state }, colName);
+      return { changed: true, mode: 'full', count: docs.length };
+    } catch (fetchErr) {
+      handleFirestoreReadError(fetchErr, `sync:${colName}`);
+      return { changed: false, error: fetchErr };
+    } finally {
+      inFlightSyncs.delete(colName);
+    }
+  };
+
+  const attachManifestListener = () => {
+    if (!isSubscribed || !db) return;
+
+    try {
+      const manifestRef = doc(db, '_METADATA', 'sync_manifest');
+      const manifestUnsub = onSnapshot(manifestRef, async (manifestSnap) => {
+        if (!isSubscribed) return;
+        // Ignora eco otimista local antes da confirmação do servidor
+        if (manifestSnap.metadata?.hasPendingWrites) return;
+
+        retryAttempt = 0;
+        firestoreReadMetrics.manifestEvents++;
+
+        if (isReadCircuitBreakerOpen()) return;
+
+        if (!manifestSnap.exists()) {
+          const initManifest = { _lastUpdated: Date.now(), _schemaVersion: MANIFEST_SCHEMA_VERSION };
+          for (const colName of targetCollections) {
+            if (!isSubscribed || isReadCircuitBreakerOpen()) break;
+            const res = await fetchCollectionDeltaOrFull(colName, 0, true);
+            if (!res.error) {
+              initManifest[colName] = Date.now();
+            }
+          }
+          inMemoryLocalManifest = initManifest;
+          setLocalManifest(initManifest).catch(() => {});
+          setDoc(manifestRef, initManifest, { merge: true }).catch(() => {});
+          return;
+        }
+
+        const cloudManifest = manifestSnap.data() || {};
+        if (Array.isArray(cloudManifest._recentDeletes)) {
+          recentDeletesCache = cloudManifest._recentDeletes;
+        }
+
+        const localManifest = inMemoryLocalManifest || (await getLocalManifest()) || {};
+        const updatedLocalManifest = { ...localManifest };
+        const isSchemaOutdated = localManifest._schemaVersion !== MANIFEST_SCHEMA_VERSION;
+        let manifestModified = false;
+
+        // 1. Propagar exclusões recentes via `_recentDeletes` sem precisar baixar coleções inteiras (0 leituras!)
+        const lastDeleteTs = Number(localManifest._lastDeleteTs || 0);
+        let maxDeleteTs = lastDeleteTs;
+        if (Array.isArray(cloudManifest._recentDeletes) && cloudManifest._recentDeletes.length > 0) {
+          const deletesByCol = {};
+          cloudManifest._recentDeletes.forEach(entry => {
+            if (!entry || !entry.col || !entry.id) return;
+            const ts = Number(entry.ts || 0);
+            if (ts > lastDeleteTs) {
+              if (!deletesByCol[entry.col]) deletesByCol[entry.col] = [];
+              deletesByCol[entry.col].push(String(entry.id));
+              if (ts > maxDeleteTs) maxDeleteTs = ts;
+            }
+          });
+
+          Object.keys(deletesByCol).forEach(colName => {
+            if (!targetCollections.includes(colName) || !Array.isArray(state[colName])) return;
+            const beforeLen = state[colName].length;
+            const nextList = mergeDeltaDocs(state[colName], [], deletesByCol[colName]);
+            if (nextList.length !== beforeLen) {
+              state[colName] = nextList;
+              saveCollectionToIndexedDb(colName, nextList).catch(() => {});
+              if (isSubscribed) onDataUpdate({ ...state }, colName);
+            }
+          });
+
+          if (maxDeleteTs > lastDeleteTs) {
+            updatedLocalManifest._lastDeleteTs = maxDeleteTs;
+            manifestModified = true;
+          }
+        }
+
+        // 2. Verificar apenas coleções que realmente precisam de atualização
+        const isSelfOrigin = cloudManifest._lastOriginTab && cloudManifest._lastOriginTab === TAB_INSTANCE_ID;
+
+        for (const colName of targetCollections) {
+          if (!isSubscribed || isReadCircuitBreakerOpen()) break;
+
+          const cloudTime = Number(cloudManifest[colName] || 0);
+          const localTime = Number(localManifest[colName] || 0);
+          const isLoaded = loadedCollections.has(colName);
+
+          const needsFull = !isLoaded || localTime === 0 || isSchemaOutdated || (Date.now() - localTime > FULL_RESYNC_MAX_AGE_MS);
+          const needsDelta = !needsFull && cloudTime > localTime;
+
+          if (!needsFull && !needsDelta) {
+            firestoreReadMetrics.cacheHits++;
+            continue;
+          }
+
+          if (needsDelta && isSelfOrigin && cloudTime <= Number(inMemoryLocalManifest?.[colName] || 0)) {
+            firestoreReadMetrics.skippedSelfWrites++;
+            continue;
+          }
+
+          const res = await fetchCollectionDeltaOrFull(colName, localTime, needsFull);
+          if (!res.error && !res.skipped) {
+            // Se era delta e não encontrou nenhum doc (ex: outro terminal antigo escreveu sem _updatedAtMs),
+            // para coleções pequenas (<= 250 itens) faz um único refresh de segurança; para catálogos grandes mantém o cache sem explodir cota.
+            if (res.mode === 'delta_empty' && !isSelfOrigin && (state[colName]?.length || 0) <= 250 && (!updatedLocalManifest._lastDeleteTs || cloudTime > updatedLocalManifest._lastDeleteTs)) {
+              const fallbackRes = await fetchCollectionDeltaOrFull(colName, 0, true);
+              if (!fallbackRes.error) {
+                updatedLocalManifest[colName] = Math.max(cloudTime, Date.now());
+                manifestModified = true;
+              }
+            } else {
+              updatedLocalManifest[colName] = Math.max(cloudTime, localTime, Date.now());
+              manifestModified = true;
+            }
+          }
+        }
+
+        if (manifestModified || isSchemaOutdated) {
+          updatedLocalManifest._schemaVersion = MANIFEST_SCHEMA_VERSION;
+          inMemoryLocalManifest = updatedLocalManifest;
+          setLocalManifest(updatedLocalManifest).catch(() => {});
+        }
+      }, (manifestErr) => {
+        // 🛡️ NÃO abre 13 listeners completos em caso de erro! Usa backoff exponencial e preserva o cache local IndexedDB.
+        const errInfo = handleFirestoreReadError(manifestErr, '_METADATA/sync_manifest');
+        if (!isSubscribed) return;
+
+        retryAttempt = Math.min(retryAttempt + 1, 5);
+        const backoffMs = errInfo.isQuota
+          ? QUOTA_COOLDOWN_MS
+          : Math.min(300000, 5000 * Math.pow(3, retryAttempt - 1)); // 5s, 15s, 45s, 135s, 300s
+
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => {
+          if (isSubscribed) {
+            try { manifestUnsub(); } catch {}
+            attachManifestListener();
+          }
+        }, backoffMs);
+      });
+
+      if (manifestUnsub) unsubscribes.push(manifestUnsub);
+    } catch (err) {
+      handleFirestoreReadError(err, 'setup_manifest');
+    }
+  };
+
+  // 1. Aguarda carregamento completo do Cache Local (IndexedDB / localStorage) ANTES de abrir o manifesto -> 0 LEITURAS no F5!
   (async () => {
     try {
-      const cachedData = await loadMasterCache();
-      if (cachedData && typeof cachedData === 'object' && Object.keys(cachedData).length > 0) {
+      const [cachedData, localManifest] = await Promise.all([
+        loadMasterCache().catch(() => ({})),
+        getLocalManifest().catch(() => ({}))
+      ]);
+
+      inMemoryLocalManifest = localManifest || {};
+
+      if (cachedData && typeof cachedData === 'object') {
         let hasAnyItem = false;
         targetCollections.forEach(colName => {
-          if (Array.isArray(cachedData[colName]) && cachedData[colName].length > 0) {
-            state[colName] = colName === 'CAD_LENTES' ? normalizeLentesAllDigital(cachedData[colName]) : cachedData[colName];
-            hasAnyItem = true;
+          const cachedList = cachedData[colName];
+          const hasSavedTimestamp = Number(inMemoryLocalManifest?.[colName] || 0) > 0;
+          if (Array.isArray(cachedList) && (cachedList.length > 0 || hasSavedTimestamp)) {
+            state[colName] = colName === 'CAD_LENTES' ? normalizeLentesAllDigital(cachedList) : cachedList;
+            loadedCollections.add(colName);
+            if (cachedList.length > 0) hasAnyItem = true;
           }
         });
         if (hasAnyItem && isSubscribed) {
@@ -154,99 +551,22 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
       }
     } catch (cacheErr) {
       console.warn('[Sync] Aviso ao carregar cache local inicial:', cacheErr);
+    } finally {
+      if (isSubscribed) {
+        attachManifestListener();
+      }
     }
   })();
 
-  // 2. Sincronização Inteligente por Manifesto (_METADATA/sync_manifest)
-  try {
-    const manifestRef = doc(db, '_METADATA', 'sync_manifest');
-    const manifestUnsub = onSnapshot(manifestRef, async (manifestSnap) => {
-      if (!isSubscribed) return;
-
-      if (!manifestSnap.exists()) {
-        // Primeira inicialização do manifesto no Firestore
-        const initManifest = { _lastUpdated: Date.now() };
-        for (const colName of targetCollections) {
-          try {
-            const snap = await getDocs(collection(db, colName));
-            let docs = [];
-            snap.forEach(d => docs.push({ id: d.id, ...d.data() }));
-            if (colName === 'CAD_LENTES') docs = normalizeLentesAllDigital(docs);
-            state[colName] = docs;
-            saveCollectionToIndexedDb(colName, docs).catch(() => {});
-            initManifest[colName] = Date.now();
-          } catch (e) {}
-        }
-        setLocalManifest(initManifest).catch(() => {});
-        setDoc(manifestRef, initManifest, { merge: true }).catch(() => {});
-        if (isSubscribed) onDataUpdate({ ...state }, null);
-        return;
-      }
-
-      const cloudManifest = manifestSnap.data() || {};
-      const localManifest = await getLocalManifest();
-      const updatedLocalManifest = { ...localManifest };
-      let anyChanged = false;
-
-      // 🛡️ Versão do esquema de manifesto: invalida caches truncados por versões legadas
-      const MANIFEST_SCHEMA_VERSION = 'v3_unlimited_stock';
-      const isSchemaOutdated = localManifest._schemaVersion !== MANIFEST_SCHEMA_VERSION;
-
-      for (const colName of targetCollections) {
-        const cloudTime = cloudManifest[colName] || 0;
-        const localTime = localManifest[colName] || 0;
-        const inMemoryLength = state[colName]?.length || 0;
-
-        // Se a coleção foi modificada na nuvem, ou ainda não está na memória,
-        // ou se o schema local está desatualizado, ou se está suspeita de truncamento (100 itens)
-        const isTruncatedBug = inMemoryLength === 100;
-        if (cloudTime > localTime || inMemoryLength === 0 || isSchemaOutdated || isTruncatedBug) {
-          try {
-            const snap = await getDocs(collection(db, colName));
-            let docs = [];
-            snap.forEach(d => docs.push({ id: d.id, ...d.data() }));
-            if (colName === 'CAD_LENTES') docs = normalizeLentesAllDigital(docs);
-            state[colName] = docs;
-            saveCollectionToIndexedDb(colName, docs).catch(() => {});
-            updatedLocalManifest[colName] = cloudTime || Date.now();
-            anyChanged = true;
-            if (isSubscribed) onDataUpdate({ ...state }, colName);
-          } catch (fetchErr) {
-            console.warn(`[Sync] Aviso ao sincronizar coleção ${colName}:`, fetchErr);
-          }
-        }
-      }
-
-      if (anyChanged || isSchemaOutdated) {
-        updatedLocalManifest._schemaVersion = MANIFEST_SCHEMA_VERSION;
-        setLocalManifest(updatedLocalManifest).catch(() => {});
-      }
-    }, (manifestErr) => {
-      console.warn('[Sync] Aviso ao escutar manifesto, ativando listeners diretos resilientes:', manifestErr);
-      // Fallback gracioso: ativa listeners diretos caso o documento de metadados não esteja acessível
-      targetCollections.forEach(colName => {
-        const colRef = collection(db, colName);
-        const unsub = onSnapshot(colRef, (snapshot) => {
-          if (!isSubscribed) return;
-          let docs = [];
-          snapshot.forEach(docSnap => docs.push({ id: docSnap.id, ...docSnap.data() }));
-          if (colName === 'CAD_LENTES') docs = normalizeLentesAllDigital(docs);
-          state[colName] = docs;
-          saveCollectionToIndexedDb(colName, docs).catch(() => {});
-          onDataUpdate({ ...state }, colName);
-        }, () => {});
-        unsubscribes.push(unsub);
-      });
-    });
-
-    if (manifestUnsub) unsubscribes.push(manifestUnsub);
-  } catch (err) {
-    console.warn('[Sync] Falha ao configurar sincronização inteligente:', err);
-  }
-
   return () => {
     isSubscribed = false;
-    unsubscribes.forEach(unsub => unsub());
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    unsubscribes.forEach(unsub => {
+      try { unsub(); } catch {}
+    });
   };
 };
 
@@ -368,11 +688,17 @@ export const processOfflineQueue = async (options = {}) => {
             processed++;
           } else if (op.type === 'save') {
             const docRef = doc(db, op.collectionName, op.docId);
+            const savePayload = {
+              ...(op.data || {}),
+              _updatedAtMs: Date.now(),
+              updatedAt: op.data?.updatedAt || new Date().toISOString()
+            };
             await withTimeout(
-              setDoc(docRef, op.data, { merge: true }),
+              setDoc(docRef, savePayload, { merge: true }),
               timeoutMs,
               `Timeout ao salvar ${op.collectionName}/${op.docId}`
             );
+            touchCollectionManifest(op.collectionName);
             processed++;
           } else if (op.type === 'delete') {
             const docRef = doc(db, op.collectionName, op.docId);
@@ -381,28 +707,33 @@ export const processOfflineQueue = async (options = {}) => {
               timeoutMs,
               `Timeout ao excluir ${op.collectionName}/${op.docId}`
             );
+            touchCollectionManifest(op.collectionName, { deletedDocId: op.docId });
             processed++;
           } else if (op.type === 'decrement_stock') {
             const docRef = doc(db, op.collectionName, op.docId);
             await withTimeout(
               updateDoc(docRef, {
                 ESTOQUE: increment(-op.data.quantity),
-                updatedAt: new Date().toISOString()
+                updatedAt: new Date().toISOString(),
+                _updatedAtMs: Date.now()
               }),
               timeoutMs,
               `Timeout ao atualizar estoque ${op.collectionName}/${op.docId}`
             );
+            touchCollectionManifest(op.collectionName);
             processed++;
           } else if (op.type === 'increment_stock') {
             const docRef = doc(db, op.collectionName, op.docId);
             await withTimeout(
               updateDoc(docRef, {
                 ESTOQUE: increment(op.data.quantity),
-                updatedAt: new Date().toISOString()
+                updatedAt: new Date().toISOString(),
+                _updatedAtMs: Date.now()
               }),
               timeoutMs,
               `Timeout ao incrementar estoque ${op.collectionName}/${op.docId}`
             );
+            touchCollectionManifest(op.collectionName);
             processed++;
           } else {
             console.warn(`[Sync Offline] Tipo de operação não reconhecido descartado com segurança:`, op.type);
@@ -540,7 +871,12 @@ export const saveDocument = async (collectionName, dataObj, customId = null) => 
   if (!dataObj) return;
   const id = String(customId || dataObj.id || dataObj['_id'] || (Date.now().toString() + Math.random().toString(36).substring(2, 9)));
   
-  const cleanData = { ...dataObj };
+  const nowMs = Date.now();
+  const cleanData = {
+    ...dataObj,
+    updatedAt: dataObj.updatedAt || new Date(nowMs).toISOString(),
+    _updatedAtMs: nowMs
+  };
   delete cleanData._id;
   Object.keys(cleanData).forEach(key => {
     if (cleanData[key] === undefined) cleanData[key] = null;
@@ -569,10 +905,16 @@ export const saveDocument = async (collectionName, dataObj, customId = null) => 
 export const saveBatch = async (items = []) => {
   if (!Array.isArray(items) || items.length === 0) return [];
 
+  const batchNowMs = Date.now();
+  const batchNowIso = new Date(batchNowMs).toISOString();
   const preparedItems = items.map(item => {
     const { collectionName, dataObj, customId } = item;
     const id = String(customId || dataObj?.id || dataObj?.['_id'] || (Date.now().toString() + Math.random().toString(36).substring(2, 9)));
-    const cleanData = { ...dataObj };
+    const cleanData = {
+      ...dataObj,
+      updatedAt: dataObj?.updatedAt || batchNowIso,
+      _updatedAtMs: batchNowMs
+    };
     delete cleanData._id;
     Object.keys(cleanData).forEach(key => {
       if (cleanData[key] === undefined) cleanData[key] = null;
@@ -620,7 +962,7 @@ export const deleteDocument = async (collectionName, id) => {
     try {
       const docRef = doc(db, collectionName, docId);
       await withTimeout(deleteDoc(docRef), 3000, 'Timeout de exclusão Firestore');
-      touchCollectionManifest(collectionName);
+      touchCollectionManifest(collectionName, { deletedDocId: docId });
     } catch (err) {
       console.warn(`[Modo Offline] Exclusão de ${collectionName}/${docId} registrada na fila offline:`, err);
       enqueueOfflineOp('delete', collectionName, docId, null);
@@ -674,7 +1016,8 @@ export const syncUserPasswordToFirestore = async (username, newHashedPassword, a
     city: effectiveCity,
     assignedStore: effectiveCity,
     authorized: additionalUserData.authorized !== false,
-    updatedAt: nowIso
+    updatedAt: nowIso,
+    _updatedAtMs: Date.now()
   };
 
   let savedInCloud = false;
@@ -684,6 +1027,7 @@ export const syncUserPasswordToFirestore = async (username, newHashedPassword, a
     try {
       const docRef = doc(db, 'USUARIOS', cleanUser);
       await withTimeout(setDoc(docRef, userDoc, { merge: true }), 3500, 'Timeout ao sincronizar credenciais');
+      touchCollectionManifest('USUARIOS');
       savedInCloud = true;
       console.log(`[Firestore] ✅ Senha do usuário "${cleanUser}" gravada com sucesso no Firestore!`);
     } catch (err) {
@@ -865,7 +1209,7 @@ export const reconcileUsers = (remoteUsers = [], prevUsers = [], offlineQueue = 
  * Baixa atômica de estoque no Firestore utilizando runTransaction
  * Evita concorrência e venda duplicada do mesmo produto por duas lojas/abas.
  */
-export const decrementStockAtomically = async (collectionName, docId, quantity = 1) => {
+export const decrementStockAtomically = async (collectionName, docId, quantity = 1, itemMeta = null) => {
   if (!db || !docId) {
     return { success: false, reason: 'db_or_id_missing' };
   }
@@ -874,27 +1218,40 @@ export const decrementStockAtomically = async (collectionName, docId, quantity =
   const docRef = doc(db, collectionName, id);
   const qtyToSubtract = Math.max(1, parseInt(quantity, 10) || 1);
 
-  // 🛡️ LENTES NO ERP (Suporte Híbrido: Estoque Infinito OU Quantidade Finita)
-  // Lentes configuradas como infinito não sofrem baixa e nunca bloqueiam vendas
+  // 🛡️ LENTES NO ERP (Suporte Híbrido sem leituras remotas desnecessárias):
+  // Verifica primeiro em memória (itemMeta) e no cache IndexedDB antes de consultar o Firestore (0 leituras para lentes digitais!).
   if (collectionName === 'CAD_LENTES') {
+    const checkIsInfiniteLens = (d) => {
+      if (!d || typeof d !== 'object') return true;
+      const tipo = String(d.TIPO_LENTE || d.tipo_lente || d.FORMATO || d.formato || '').trim().toLowerCase();
+      const isFisica = tipo.includes('físic') || tipo.includes('fisic');
+      if (!isFisica) return true;
+      const st = d.ESTOQUE !== undefined ? d.ESTOQUE : (d['EM ESTOQUE'] !== undefined ? d['EM ESTOQUE'] : d.estoque);
+      return st === 'infinito' || st === 'Infinito' || st === 999999 || st === '999999' || st === '♾️' || String(st || '').toLowerCase().includes('infinito');
+    };
+
+    if (itemMeta && checkIsInfiniteLens(itemMeta)) {
+      return { success: true, infiniteStock: true, previousStock: 'infinito', newStock: 'infinito' };
+    }
+
     try {
-      const snap = await getDoc(docRef);
-      if (snap.exists()) {
-        const d = snap.data() || {};
-        const st = d.ESTOQUE !== undefined ? d.ESTOQUE : (d['EM ESTOQUE'] !== undefined ? d['EM ESTOQUE'] : d.estoque);
-        const tipo = String(d.TIPO_LENTE || d.tipo_lente || d.FORMATO || d.formato || '').trim().toLowerCase();
-        const isFisica = tipo.includes('físic') || tipo.includes('fisic');
-        // Todas as lentes não explicitamente físicas são digitais (estoque infinito)
-        if (!isFisica) {
+      const cachedLenses = await loadCollectionFromIndexedDb('CAD_LENTES');
+      const localMatch = Array.isArray(cachedLenses)
+        ? cachedLenses.find(l => l && String(l.id || l._id) === id)
+        : null;
+      if (localMatch) {
+        if (checkIsInfiniteLens(localMatch)) {
           return { success: true, infiniteStock: true, previousStock: 'infinito', newStock: 'infinito' };
         }
-        const isInf = st === 'infinito' || st === 'Infinito' || st === 999999 || st === '999999' || st === '♾️' || String(st || '').toLowerCase().includes('infinito');
-        if (isInf) {
+      } else if (!itemMeta) {
+        // Sem metadados locais e sem flag de física: só consulta remoto se não estiver em modo economia
+        if (isReadCircuitBreakerOpen()) {
           return { success: true, infiniteStock: true, previousStock: 'infinito', newStock: 'infinito' };
         }
-      } else {
-        // Se a lente não existir explicitamente como estoque físico cadastrado, ela é tratada como digital/sob demanda (estoque infinito)
-        return { success: true, infiniteStock: true, previousStock: 'infinito', newStock: 'infinito' };
+        const snap = await withTimeout(getDoc(docRef), 2500, 'Timeout ao verificar lente');
+        if (!snap.exists() || checkIsInfiniteLens(snap.data())) {
+          return { success: true, infiniteStock: true, previousStock: 'infinito', newStock: 'infinito' };
+        }
       }
     } catch {
       return { success: true, infiniteStock: true, previousStock: 'infinito', newStock: 'infinito' };
@@ -926,7 +1283,8 @@ export const decrementStockAtomically = async (collectionName, docId, quantity =
           const newStock = 0;
           const updateData = {
             ESTOQUE: newStock,
-            updatedAt: new Date().toISOString()
+            updatedAt: new Date().toISOString(),
+            _updatedAtMs: Date.now()
           };
           if (data['EM ESTOQUE'] !== undefined) updateData['EM ESTOQUE'] = newStock;
           if (data['estoque'] !== undefined) updateData['estoque'] = newStock;
@@ -939,7 +1297,8 @@ export const decrementStockAtomically = async (collectionName, docId, quantity =
           const newStock = 0;
           const updateData = {
             ESTOQUE: newStock,
-            updatedAt: new Date().toISOString()
+            updatedAt: new Date().toISOString(),
+            _updatedAtMs: Date.now()
           };
           if (data['EM ESTOQUE'] !== undefined) updateData['EM ESTOQUE'] = newStock;
           if (data['estoque'] !== undefined) updateData['estoque'] = newStock;
@@ -957,7 +1316,8 @@ export const decrementStockAtomically = async (collectionName, docId, quantity =
 
       const updateData = {
         ESTOQUE: newStock,
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
+        _updatedAtMs: Date.now()
       };
 
       if (data['EM ESTOQUE'] !== undefined) {
@@ -985,11 +1345,13 @@ export const decrementStockAtomically = async (collectionName, docId, quantity =
       await withTimeout(
         updateDoc(docRef, {
           ESTOQUE: increment(-qtyToSubtract),
-          updatedAt: new Date().toISOString()
+          updatedAt: new Date().toISOString(),
+          _updatedAtMs: Date.now()
         }),
         2500,
         'Timeout no fallback de decremento de estoque Firestore'
       );
+      touchCollectionManifest(collectionName);
       return { success: true, fallback: true };
     } catch (fallbackErr) {
       console.warn(`[Modo Offline] Fallback no Firestore falhou para ${collectionName}/${id}, registrando decremento na fila offline:`, fallbackErr);
@@ -1020,7 +1382,8 @@ export const incrementStockAtomically = async (collectionName, docId, quantity =
 
       const updateData = {
         ESTOQUE: newStock,
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
+        _updatedAtMs: Date.now()
       };
       if (data['EM ESTOQUE'] !== undefined) updateData['EM ESTOQUE'] = newStock;
       if (data['estoque'] !== undefined) updateData['estoque'] = newStock;
@@ -1035,7 +1398,8 @@ export const incrementStockAtomically = async (collectionName, docId, quantity =
       await withTimeout(
         updateDoc(docRef, {
           ESTOQUE: increment(qtyToAdd),
-          updatedAt: new Date().toISOString()
+          updatedAt: new Date().toISOString(),
+          _updatedAtMs: Date.now()
         }),
         2500,
         'Timeout no fallback de incremento de estoque Firestore'
@@ -1075,7 +1439,8 @@ export const transferStockAtomically = async (collectionName, originDocId, destD
         ESTOQUE: newOrigStock,
         ...(originData['EM ESTOQUE'] !== undefined ? { 'EM ESTOQUE': newOrigStock } : {}),
         ...(originData.estoque !== undefined ? { estoque: newOrigStock } : {}),
-        updatedAt: new Date().toISOString()
+        updatedAt: new Date().toISOString(),
+        _updatedAtMs: Date.now()
       });
 
       if (destRef) {
@@ -1089,7 +1454,8 @@ export const transferStockAtomically = async (collectionName, originDocId, destD
             ESTOQUE: newDestStock,
             ...(destData['EM ESTOQUE'] !== undefined ? { 'EM ESTOQUE': newDestStock } : {}),
             ...(destData.estoque !== undefined ? { estoque: newDestStock } : {}),
-            updatedAt: new Date().toISOString()
+            updatedAt: new Date().toISOString(),
+            _updatedAtMs: Date.now()
           });
         }
       }
