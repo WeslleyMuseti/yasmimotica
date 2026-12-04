@@ -235,21 +235,29 @@ const EditOSModal = ({
     odEixo: '',
     odDnp: '',
     odAlt: '',
+    odDp: '',
+    odOpa: '',
     oeEsf: '',
     oeCil: '',
     oeEixo: '',
     oeDnp: '',
     oeAlt: '',
+    oeDp: '',
+    oeOpa: '',
     odPertoEsf: '',
     odPertoCil: '',
     odPertoEixo: '',
     odPertoDnp: '',
     odPertoAlt: '',
+    odPertoDp: '',
+    odPertoOpa: '',
     oePertoEsf: '',
     oePertoCil: '',
     oePertoEixo: '',
     oePertoDnp: '',
     oePertoAlt: '',
+    oePertoDp: '',
+    oePertoOpa: '',
     adicao: '',
     cor: '',
     material: '',
@@ -334,7 +342,7 @@ const EditOSModal = ({
         unidade: resolvedUnit,
         status: osData['STATUS_OS'] || osData['SITUAÇÃO'] || 'No Laboratório',
         pacienteNome: rawPaciente,
-        armacao: osData['ARMAÇÃO'] || osData['Armação'] || osData['PRODUTO'] || '',
+        armacao: osData['ARMAÇÃO'] || osData['Armação'] || ((!osData['LENTE'] && !osData['Lente'] && !/lente/i.test(String(osData['PRODUTO'] || ''))) ? (osData['PRODUTO'] || '') : ''),
         lente: osData['LENTE'] || osData['Lente'] || '',
         cor: osData['COR'] || osData['Cor'] || '',
         material: osData['MATERIAL'] || osData['Material'] || '',
@@ -364,24 +372,32 @@ const EditOSModal = ({
         odEixo: osData['OD_EIXO'] || osData['odEixo'] || osData['OD EIXO'] || '',
         odDnp: osData['OD_DNP'] || osData['odDnp'] || osData['OD DNP'] || '',
         odAlt: osData['OD_ALT'] || osData['odAlt'] || osData['OD ALT'] || '',
+        odDp: osData['OD_DP'] || osData['odDp'] || osData['OD DP'] || '',
+        odOpa: osData['OD_OPA'] || osData['odOpa'] || osData['OD OPA'] || '',
         // Prescrição OE
         oeEsf: osData['OE_ESF'] || osData['oeEsf'] || osData['OE ESF'] || '',
         oeCil: osData['OE_CIL'] || osData['oeCil'] || osData['OE CIL'] || '',
         oeEixo: osData['OE_EIXO'] || osData['oeEixo'] || osData['OE EIXO'] || '',
         oeDnp: osData['OE_DNP'] || osData['oeDnp'] || osData['OE DNP'] || '',
         oeAlt: osData['OE_ALT'] || osData['oeAlt'] || osData['OE ALT'] || '',
+        oeDp: osData['OE_DP'] || osData['oeDp'] || osData['OE DP'] || '',
+        oeOpa: osData['OE_OPA'] || osData['oeOpa'] || osData['OE OPA'] || '',
         // Perto OD
         odPertoEsf: osData['OD_PERTO_ESF'] || osData['odPertoEsf'] || '',
         odPertoCil: osData['OD_PERTO_CIL'] || osData['odPertoCil'] || '',
         odPertoEixo: osData['OD_PERTO_EIXO'] || osData['odPertoEixo'] || '',
         odPertoDnp: osData['OD_PERTO_DNP'] || osData['odPertoDnp'] || '',
         odPertoAlt: osData['OD_PERTO_ALT'] || osData['odPertoAlt'] || '',
+        odPertoDp: osData['OD_PERTO_DP'] || osData['odPertoDp'] || '',
+        odPertoOpa: osData['OD_PERTO_OPA'] || osData['odPertoOpa'] || '',
         // Perto OE
         oePertoEsf: osData['OE_PERTO_ESF'] || osData['oePertoEsf'] || '',
         oePertoCil: osData['OE_PERTO_CIL'] || osData['oePertoCil'] || '',
         oePertoEixo: osData['OE_PERTO_EIXO'] || osData['oePertoEixo'] || '',
         oePertoDnp: osData['OE_PERTO_DNP'] || osData['oePertoDnp'] || '',
         oePertoAlt: osData['OE_PERTO_ALT'] || osData['oePertoAlt'] || '',
+        oePertoDp: osData['OE_PERTO_DP'] || osData['oePertoDp'] || '',
+        oePertoOpa: osData['OE_PERTO_OPA'] || osData['oePertoOpa'] || '',
         // Adição
         adicao: osData['ADICAO'] || osData['adicao'] || osData['ADIÇÃO'] || '',
         // Medidas da Armação (Laboratório)
@@ -587,9 +603,12 @@ const EditOSModal = ({
   const handleSubmit = (e) => {
     e.preventDefault();
 
-    const isSecondary = Boolean(
+    const osNumSubmitStr = String(formData.numeroOS || osData?.['OS DA VENDA'] || osData?.['OS'] || osData?.numeroOS || '').trim();
+    const isPrimaryOSByNum = Number(osData?.osIndex) === 1 || /-1$/.test(osNumSubmitStr);
+    const isCortesiaEdit = Boolean(osData?.isCortesia || osData?.CORTESIA || String(osData?.['FORMAS_PAGAMENTO'] || osData?.['FORMA_PAGTO'] || '').toLowerCase().includes('cortesia'));
+    const isSecondary = !isPrimaryOSByNum && Boolean(
       osData?.isSecondaryOS || 
-      (osData?.FINANCEIRO_UNIFICADO && (cleanVal(osData?.['VALOR TOTAL']) === 0 || osData?.['VALOR TOTAL'] === '0,00'))
+      (!isCortesiaEdit && osData?.FINANCEIRO_UNIFICADO && (cleanVal(osData?.['VALOR TOTAL']) === 0 || osData?.['VALOR TOTAL'] === '0,00'))
     );
 
     const resolvedSubmitUnit = normalizeStoreCity(formData.unidade || resolveOSUnit(osData, clientData), 'Cajati');
@@ -719,16 +738,16 @@ const EditOSModal = ({
         'loja': resolvedSubmitUnit,
         'unidade': resolvedSubmitUnit,
         'selectedCity': resolvedSubmitUnit,
-        'PONTE_ARO': formData.ponteAro || osData['PONTE_ARO'] || osData['ponteAro'] || '',
-        'DIAGONAL_MAIOR': formData.diagonalMaior || osData['DIAGONAL_MAIOR'] || osData['diagonalMaior'] || '',
-        'ALTURA_VERTICAL': formData.alturaVertical || osData['ALTURA_VERTICAL'] || osData['alturaVertical'] || '',
-        'PONTE': formData.ponte || osData['PONTE'] || osData['ponte'] || '',
-        'ARO': formData.aro || osData['ARO'] || osData['aro'] || '',
-        'ponteAro': formData.ponteAro || osData['PONTE_ARO'] || osData['ponteAro'] || '',
-        'diagonalMaior': formData.diagonalMaior || osData['DIAGONAL_MAIOR'] || osData['diagonalMaior'] || '',
-        'alturaVertical': formData.alturaVertical || osData['ALTURA_VERTICAL'] || osData['alturaVertical'] || '',
-        'ponte': formData.ponte || osData['PONTE'] || osData['ponte'] || '',
-        'aro': formData.aro || osData['ARO'] || osData['aro'] || '',
+        'PONTE_ARO': formData.ponteAro ?? '',
+        'DIAGONAL_MAIOR': formData.diagonalMaior ?? '',
+        'ALTURA_VERTICAL': formData.alturaVertical ?? '',
+        'PONTE': formData.ponte ?? '',
+        'ARO': formData.aro ?? '',
+        'ponteAro': formData.ponteAro ?? '',
+        'diagonalMaior': formData.diagonalMaior ?? '',
+        'alturaVertical': formData.alturaVertical ?? '',
+        'ponte': formData.ponte ?? '',
+        'aro': formData.aro ?? '',
         'Instagram': formData.instagram || '',
         'instagram': formData.instagram || '',
         'INSTAGRAM': formData.instagram || '',
@@ -777,21 +796,29 @@ const EditOSModal = ({
         'OD_EIXO': formData.odEixo,
         'OD_DNP': formData.odDnp,
         'OD_ALT': formData.odAlt,
+        'OD_DP': formData.odDp || '',
+        'OD_OPA': formData.odOpa || '',
         'OE_ESF': formData.oeEsf,
         'OE_CIL': formData.oeCil,
         'OE_EIXO': formData.oeEixo,
         'OE_DNP': formData.oeDnp,
         'OE_ALT': formData.oeAlt,
+        'OE_DP': formData.oeDp || '',
+        'OE_OPA': formData.oeOpa || '',
         'OD_PERTO_ESF': formData.odPertoEsf,
         'OD_PERTO_CIL': formData.odPertoCil,
         'OD_PERTO_EIXO': formData.odPertoEixo,
         'OD_PERTO_DNP': formData.odPertoDnp,
         'OD_PERTO_ALT': formData.odPertoAlt,
+        'OD_PERTO_DP': formData.odPertoDp || '',
+        'OD_PERTO_OPA': formData.odPertoOpa || '',
         'OE_PERTO_ESF': formData.oePertoEsf,
         'OE_PERTO_CIL': formData.oePertoCil,
         'OE_PERTO_EIXO': formData.oePertoEixo,
         'OE_PERTO_DNP': formData.oePertoDnp,
         'OE_PERTO_ALT': formData.oePertoAlt,
+        'OE_PERTO_DP': formData.oePertoDp || '',
+        'OE_PERTO_OPA': formData.oePertoOpa || '',
         'ADICAO': formData.adicao,
         'OBSERVACOES': formData.observacoes,
         'DATA_EDICAO': new Date().toISOString(),
@@ -805,7 +832,7 @@ const EditOSModal = ({
     }
 
     const totalVal = cleanVal(formData.valorTotal);
-    if (totalVal <= 0) {
+    if (totalVal <= 0 && !isCortesiaEdit) {
       alert('Por favor, informe um Valor Total válido para a OS.');
       setActiveTab('financeiro');
       return;
@@ -813,7 +840,9 @@ const EditOSModal = ({
 
     // Se nenhum pagamento adicionado, tenta auto-gerar cobrindo 100%
     let effectivePayments = [...payments];
-    if (effectivePayments.length === 0) {
+    if (isCortesiaEdit && totalVal === 0) {
+      effectivePayments = [];
+    } else if (effectivePayments.length === 0) {
       const valDigitado = cleanVal(paymentInputVal);
       if (valDigitado > 0 && valDigitado < totalVal - 0.01) {
         alert(`O valor digitado (${fmtMoeda(valDigitado)}) é menor que o total da OS (${fmtMoeda(totalVal)}). Clique em "+ Dividir / Adicionar Pagamento" para lançar e adicione a forma de pagamento do restante.`);
@@ -905,12 +934,12 @@ const EditOSModal = ({
       'ITENS_AJUSTE': [],
       'PAGAMENTO_CONFERIDO': wasAwaitingConfirmation ? (osData['PAGAMENTO_CONFERIDO'] === 'Sim' || osData['PAGAMENTO_CONFERIDO'] === true ? 'Sim' : 'Pendente') : (osData['PAGAMENTO_CONFERIDO'] ?? 'Sim'),
       'DUPLICATAS_GERADAS': osData['DUPLICATAS_GERADAS'] !== undefined ? osData['DUPLICATAS_GERADAS'] : (wasAwaitingConfirmation ? false : true),
-      'isSecondaryOS': Boolean(osData.isSecondaryOS),
+      'isSecondaryOS': Boolean(!isPrimaryOSByNum && osData.isSecondaryOS),
       'isMultiOS': Boolean(osData.isMultiOS),
       'saleId': osData.saleId || osData.parentSaleId || '',
       'parentSaleId': osData.parentSaleId || osData.saleId || '',
-      'FINANCEIRO_UNIFICADO': Boolean(osData.FINANCEIRO_UNIFICADO || osData.isSecondaryOS),
-      'COBRANCA_UNICA': Boolean(osData.COBRANCA_UNICA || osData.isSecondaryOS),
+      'FINANCEIRO_UNIFICADO': Boolean(osData.FINANCEIRO_UNIFICADO || (!isPrimaryOSByNum && osData.isSecondaryOS)),
+      'COBRANCA_UNICA': Boolean(osData.COBRANCA_UNICA || (!isPrimaryOSByNum && osData.isSecondaryOS)),
       'PACIENTE': formData.pacienteNome || '',
       'NOME_BENEFICIARIO': formData.pacienteNome || '',
       'CLIENTE_BENEFICIARIO': formData.pacienteNome || '',
@@ -955,16 +984,16 @@ const EditOSModal = ({
       'loja': resolvedSubmitUnit,
       'unidade': resolvedSubmitUnit,
       'selectedCity': resolvedSubmitUnit,
-      'PONTE_ARO': formData.ponteAro || osData['PONTE_ARO'] || osData['ponteAro'] || '',
-      'DIAGONAL_MAIOR': formData.diagonalMaior || osData['DIAGONAL_MAIOR'] || osData['diagonalMaior'] || '',
-      'ALTURA_VERTICAL': formData.alturaVertical || osData['ALTURA_VERTICAL'] || osData['alturaVertical'] || '',
-      'PONTE': formData.ponte || osData['PONTE'] || osData['ponte'] || '',
-      'ARO': formData.aro || osData['ARO'] || osData['aro'] || '',
-      'ponteAro': formData.ponteAro || osData['PONTE_ARO'] || osData['ponteAro'] || '',
-      'diagonalMaior': formData.diagonalMaior || osData['DIAGONAL_MAIOR'] || osData['diagonalMaior'] || '',
-      'alturaVertical': formData.alturaVertical || osData['ALTURA_VERTICAL'] || osData['alturaVertical'] || '',
-      'ponte': formData.ponte || osData['PONTE'] || osData['ponte'] || '',
-      'aro': formData.aro || osData['ARO'] || osData['aro'] || '',
+      'PONTE_ARO': formData.ponteAro ?? '',
+      'DIAGONAL_MAIOR': formData.diagonalMaior ?? '',
+      'ALTURA_VERTICAL': formData.alturaVertical ?? '',
+      'PONTE': formData.ponte ?? '',
+      'ARO': formData.aro ?? '',
+      'ponteAro': formData.ponteAro ?? '',
+      'diagonalMaior': formData.diagonalMaior ?? '',
+      'alturaVertical': formData.alturaVertical ?? '',
+      'ponte': formData.ponte ?? '',
+      'aro': formData.aro ?? '',
       'Instagram': formData.instagram || '',
       'instagram': formData.instagram || '',
       'INSTAGRAM': formData.instagram || '',
@@ -1023,21 +1052,29 @@ const EditOSModal = ({
       'OD_EIXO': formData.odEixo,
       'OD_DNP': formData.odDnp,
       'OD_ALT': formData.odAlt,
+      'OD_DP': formData.odDp || '',
+      'OD_OPA': formData.odOpa || '',
       'OE_ESF': formData.oeEsf,
       'OE_CIL': formData.oeCil,
       'OE_EIXO': formData.oeEixo,
       'OE_DNP': formData.oeDnp,
       'OE_ALT': formData.oeAlt,
+      'OE_DP': formData.oeDp || '',
+      'OE_OPA': formData.oeOpa || '',
       'OD_PERTO_ESF': formData.odPertoEsf,
       'OD_PERTO_CIL': formData.odPertoCil,
       'OD_PERTO_EIXO': formData.odPertoEixo,
       'OD_PERTO_DNP': formData.odPertoDnp,
       'OD_PERTO_ALT': formData.odPertoAlt,
+      'OD_PERTO_DP': formData.odPertoDp || '',
+      'OD_PERTO_OPA': formData.odPertoOpa || '',
       'OE_PERTO_ESF': formData.oePertoEsf,
       'OE_PERTO_CIL': formData.oePertoCil,
       'OE_PERTO_EIXO': formData.oePertoEixo,
       'OE_PERTO_DNP': formData.oePertoDnp,
       'OE_PERTO_ALT': formData.oePertoAlt,
+      'OE_PERTO_DP': formData.oePertoDp || '',
+      'OE_PERTO_OPA': formData.oePertoOpa || '',
       'ADICAO': formData.adicao,
       'OBSERVACOES': formData.observacoes,
       'DATA_EDICAO': new Date().toISOString(),
@@ -1051,13 +1088,18 @@ const EditOSModal = ({
 
   const clientName = clientData?.['Nome Completo'] || clientData?.['NOME'] || osData?.['NOME CLIENTE'] || osData?.['CLIENTE'] || 'Cliente';
   const clientCPF = clientData?.['CPF / CNPJ'] || clientData?.['CPF'] || osData?.['CPF'] || '';
-  const isSecondaryOS = Boolean(
+  const renderOsNumStr = String(formData.numeroOS || osData?.['OS DA VENDA'] || osData?.['OS'] || osData?.numeroOS || '').trim();
+  const isPrimaryRenderOS = Number(osData?.osIndex) === 1 || /-1$/.test(renderOsNumStr);
+  const isCortesiaRender = Boolean(osData?.isCortesia || osData?.CORTESIA || String(osData?.['FORMAS_PAGAMENTO'] || osData?.['FORMA_PAGTO'] || '').toLowerCase().includes('cortesia'));
+  const isSecondaryOS = !isPrimaryRenderOS && Boolean(
     osData?.isSecondaryOS || 
-    osData?.FINANCEIRO_UNIFICADO || 
-    osData?.financeiroUnificado ||
-    osData?.cobrançaUnica ||
-    osData?.COBRANCA_UNICA ||
-    (cleanVal(osData?.['VALOR TOTAL']) === 0 && cleanVal(osData?.['VALOR DA VENDA']) === 0 && (osData?.parentSaleId || osData?.saleId))
+    (!isCortesiaRender && (
+      osData?.FINANCEIRO_UNIFICADO || 
+      osData?.financeiroUnificado ||
+      osData?.cobrançaUnica ||
+      osData?.COBRANCA_UNICA ||
+      (cleanVal(osData?.['VALOR TOTAL']) === 0 && cleanVal(osData?.['VALOR DA VENDA']) === 0 && (osData?.parentSaleId || osData?.saleId))
+    ))
   );
 
   return (
@@ -1565,7 +1607,7 @@ const EditOSModal = ({
                     <span className="w-2 h-2 rounded-full bg-sky-400" />
                     1. Visão de Longe — Olho Direito (OD)
                   </h4>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5 sm:gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5 sm:gap-3">
                     <div>
                       <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">Esférico</label>
                       <input
@@ -1616,6 +1658,26 @@ const EditOSModal = ({
                         placeholder="18"
                       />
                     </div>
+                    <div>
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">DP (mm)</label>
+                      <input
+                        type="text"
+                        value={formData.odDp}
+                        onChange={e => handleChange('odDp', e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono text-center focus:outline-none focus:border-sky-500"
+                        placeholder="mm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">OPA</label>
+                      <input
+                        type="text"
+                        value={formData.odOpa}
+                        onChange={e => handleChange('odOpa', e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono text-center focus:outline-none focus:border-sky-500"
+                        placeholder="---"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1625,7 +1687,7 @@ const EditOSModal = ({
                     <span className="w-2 h-2 rounded-full bg-indigo-400" />
                     1. Visão de Longe — Olho Esquerdo (OE)
                   </h4>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5 sm:gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5 sm:gap-3">
                     <div>
                       <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">Esférico</label>
                       <input
@@ -1676,6 +1738,26 @@ const EditOSModal = ({
                         placeholder="18"
                       />
                     </div>
+                    <div>
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">DP (mm)</label>
+                      <input
+                        type="text"
+                        value={formData.oeDp}
+                        onChange={e => handleChange('oeDp', e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono text-center focus:outline-none focus:border-indigo-500"
+                        placeholder="mm"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">OPA</label>
+                      <input
+                        type="text"
+                        value={formData.oeOpa}
+                        onChange={e => handleChange('oeOpa', e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono text-center focus:outline-none focus:border-indigo-500"
+                        placeholder="---"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1703,7 +1785,7 @@ const EditOSModal = ({
                   {/* OD Perto */}
                   <div className="space-y-2">
                     <h5 className="text-[11px] font-bold text-amber-400 uppercase">Olho Direito (OD - Perto)</h5>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5 sm:gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5 sm:gap-3">
                       <div>
                         <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">Esférico</label>
                         <input
@@ -1754,13 +1836,33 @@ const EditOSModal = ({
                           placeholder="18"
                         />
                       </div>
+                      <div>
+                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">DP (mm)</label>
+                        <input
+                          type="text"
+                          value={formData.odPertoDp}
+                          onChange={e => handleChange('odPertoDp', e.target.value)}
+                          className="w-full bg-slate-900 border border-amber-500/30 rounded-xl px-3 py-2 text-xs text-white font-mono text-center focus:outline-none focus:border-amber-400"
+                          placeholder="mm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">OPA</label>
+                        <input
+                          type="text"
+                          value={formData.odPertoOpa}
+                          onChange={e => handleChange('odPertoOpa', e.target.value)}
+                          className="w-full bg-slate-900 border border-amber-500/30 rounded-xl px-3 py-2 text-xs text-white font-mono text-center focus:outline-none focus:border-amber-400"
+                          placeholder="---"
+                        />
+                      </div>
                     </div>
                   </div>
 
                   {/* OE Perto */}
                   <div className="space-y-2 pt-2 border-t border-white/5">
                     <h5 className="text-[11px] font-bold text-orange-400 uppercase">Olho Esquerdo (OE - Perto)</h5>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5 sm:gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5 sm:gap-3">
                       <div>
                         <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">Esférico</label>
                         <input
@@ -1809,6 +1911,26 @@ const EditOSModal = ({
                           onChange={e => handleChange('oePertoAlt', e.target.value)}
                           className="w-full bg-slate-900 border border-orange-500/30 rounded-xl px-3 py-2 text-xs text-white font-mono text-center focus:outline-none focus:border-orange-400"
                           placeholder="18"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">DP (mm)</label>
+                        <input
+                          type="text"
+                          value={formData.oePertoDp}
+                          onChange={e => handleChange('oePertoDp', e.target.value)}
+                          className="w-full bg-slate-900 border border-orange-500/30 rounded-xl px-3 py-2 text-xs text-white font-mono text-center focus:outline-none focus:border-orange-400"
+                          placeholder="mm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider block mb-1">OPA</label>
+                        <input
+                          type="text"
+                          value={formData.oePertoOpa}
+                          onChange={e => handleChange('oePertoOpa', e.target.value)}
+                          className="w-full bg-slate-900 border border-orange-500/30 rounded-xl px-3 py-2 text-xs text-white font-mono text-center focus:outline-none focus:border-orange-400"
+                          placeholder="---"
                         />
                       </div>
                     </div>

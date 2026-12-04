@@ -1062,20 +1062,33 @@ const OSManagement = ({
       const dioptria = sale["DIOPTRIA"] || "";
       const medico = sale["MEDICO"] || "";
 
-      // Dados de Prescrição Óptica Detalhada (OD e OE)
-      const odEsf = sale["OD_ESF"] || sale["odEsf"] || sale["OD ESF"] || matchedClient?.["OD_ESF"] || matchedClient?.["odEsf"] || "";
-      const odCil = sale["OD_CIL"] || sale["odCil"] || sale["OD CIL"] || matchedClient?.["OD_CIL"] || matchedClient?.["odCil"] || "";
-      const odEixo = sale["OD_EIXO"] || sale["odEixo"] || sale["OD EIXO"] || matchedClient?.["OD_EIXO"] || matchedClient?.["odEixo"] || "";
-      const odDnp = sale["OD_DNP"] || sale["odDnp"] || sale["OD DNP"] || matchedClient?.["OD_DNP"] || matchedClient?.["odDnp"] || "";
-      const odAlt = sale["OD_ALT"] || sale["odAlt"] || sale["OD ALT"] || matchedClient?.["OD_ALT"] || matchedClient?.["odAlt"] || "";
+      // Dados de Prescrição Óptica Detalhada (OD e OE) — não vaza receita antiga do cliente para OS nova só de armação ou que já tem receita própria
+      const hasOwnSaleRx = Boolean(
+        sale["OD_ESF"] || sale["odEsf"] || sale["OE_ESF"] || sale["oeEsf"] ||
+        sale["OD_CIL"] || sale["odCil"] || sale["OE_CIL"] || sale["oeCil"] ||
+        sale["OD_PERTO_ESF"] || sale["odPertoEsf"] || sale["OE_PERTO_ESF"] || sale["oePertoEsf"] ||
+        sale["ADICAO"] || sale["adicao"]
+      );
+      const hasOnlyFrameSale = Boolean((sale["ARMAÇÃO"] || sale["Armação"]) && !(sale["LENTE"] || sale["Lente"]));
+      const allowCliRxFb = !hasOwnSaleRx && !hasOnlyFrameSale;
 
-      const oeEsf = sale["OE_ESF"] || sale["oeEsf"] || sale["OE ESF"] || matchedClient?.["OE_ESF"] || matchedClient?.["oeEsf"] || "";
-      const oeCil = sale["OE_CIL"] || sale["oeCil"] || sale["OE CIL"] || matchedClient?.["OE_CIL"] || matchedClient?.["oeCil"] || "";
-      const oeEixo = sale["OE_EIXO"] || sale["oeEixo"] || sale["OE EIXO"] || matchedClient?.["OE_EIXO"] || matchedClient?.["oeEixo"] || "";
-      const oeDnp = sale["OE_DNP"] || sale["oeDnp"] || sale["OE DNP"] || matchedClient?.["OE_DNP"] || matchedClient?.["oeDnp"] || "";
-      const oeAlt = sale["OE_ALT"] || sale["oeAlt"] || sale["OE ALT"] || matchedClient?.["OE_ALT"] || matchedClient?.["oeAlt"] || "";
+      const odEsf = sale["OD_ESF"] || sale["odEsf"] || sale["OD ESF"] || (allowCliRxFb ? (matchedClient?.["OD_ESF"] || matchedClient?.["odEsf"] || "") : "");
+      const odCil = sale["OD_CIL"] || sale["odCil"] || sale["OD CIL"] || (allowCliRxFb ? (matchedClient?.["OD_CIL"] || matchedClient?.["odCil"] || "") : "");
+      const odEixo = sale["OD_EIXO"] || sale["odEixo"] || sale["OD EIXO"] || (allowCliRxFb ? (matchedClient?.["OD_EIXO"] || matchedClient?.["odEixo"] || "") : "");
+      const odDnp = sale["OD_DNP"] || sale["odDnp"] || sale["OD DNP"] || (allowCliRxFb ? (matchedClient?.["OD_DNP"] || matchedClient?.["odDnp"] || "") : "");
+      const odAlt = sale["OD_ALT"] || sale["odAlt"] || sale["OD ALT"] || (allowCliRxFb ? (matchedClient?.["OD_ALT"] || matchedClient?.["odAlt"] || "") : "");
+      const odDp = sale["OD_DP"] || sale["odDp"] || "";
+      const odOpa = sale["OD_OPA"] || sale["odOpa"] || "";
 
-      const adicao = sale["ADICAO"] || sale["adicao"] || sale["ADIÇÃO"] || matchedClient?.["ADICAO"] || matchedClient?.["adicao"] || "";
+      const oeEsf = sale["OE_ESF"] || sale["oeEsf"] || sale["OE ESF"] || (allowCliRxFb ? (matchedClient?.["OE_ESF"] || matchedClient?.["oeEsf"] || "") : "");
+      const oeCil = sale["OE_CIL"] || sale["oeCil"] || sale["OE CIL"] || (allowCliRxFb ? (matchedClient?.["OE_CIL"] || matchedClient?.["oeCil"] || "") : "");
+      const oeEixo = sale["OE_EIXO"] || sale["oeEixo"] || sale["OE EIXO"] || (allowCliRxFb ? (matchedClient?.["OE_EIXO"] || matchedClient?.["oeEixo"] || "") : "");
+      const oeDnp = sale["OE_DNP"] || sale["oeDnp"] || sale["OE DNP"] || (allowCliRxFb ? (matchedClient?.["OE_DNP"] || matchedClient?.["oeDnp"] || "") : "");
+      const oeAlt = sale["OE_ALT"] || sale["oeAlt"] || sale["OE ALT"] || (allowCliRxFb ? (matchedClient?.["OE_ALT"] || matchedClient?.["oeAlt"] || "") : "");
+      const oeDp = sale["OE_DP"] || sale["oeDp"] || "";
+      const oeOpa = sale["OE_OPA"] || sale["oeOpa"] || "";
+
+      const adicao = sale["ADICAO"] || sale["adicao"] || sale["ADIÇÃO"] || (allowCliRxFb ? (matchedClient?.["ADICAO"] || matchedClient?.["adicao"] || "") : "");
       const laboratorio = sale["LABORATORIO"] || sale["Laboratório"] || sale["LAB"] || "";
       const deadlineInfo = getDeadlineInfo(dtEntrega, status);
 
@@ -1088,9 +1101,14 @@ const OSManagement = ({
         (sale["totalOS"] && Number(sale["totalOS"]) > 1) ||
         /-\d+$/.test(osNumber)
       );
-      const isSecondaryOS = Boolean(
+      const isPrimaryOSByNum = Number(sale["osIndex"]) === 1 || /-1$/.test(osNumber);
+      const isCortesiaSaleRow = Boolean(
+        sale["isCortesia"] || sale["CORTESIA"] ||
+        String(sale["FORMAS_PAGAMENTO"] || sale["FORMA_PAGTO"] || "").toLowerCase().includes("cortesia")
+      );
+      const isSecondaryOS = !isPrimaryOSByNum && Boolean(
         sale["isSecondaryOS"] === true || 
-        (sale["FINANCEIRO_UNIFICADO"] === true && sale["VALOR TOTAL"] === '0,00')
+        (!isCortesiaSaleRow && sale["FINANCEIRO_UNIFICADO"] === true && (sale["VALOR TOTAL"] === '0,00' || parseCurrency(sale["VALOR TOTAL"]) === 0))
       );
       const parentSaleId = sale["parentSaleId"] || (isSecondaryOS ? saleId : "");
       
@@ -1119,22 +1137,27 @@ const OSManagement = ({
         isSecondaryOS
       );
 
-      const pacienteNome = String(sale["PACIENTE"] || sale["NOME_BENEFICIARIO"] || sale["CLIENTE_BENEFICIARIO"] || sale["nomePessoa"] || sale["beneficiario"] || "").trim();
+      const rawPacienteRaw = String(sale["PACIENTE"] || sale["NOME_BENEFICIARIO"] || sale["CLIENTE_BENEFICIARIO"] || sale["nomePessoa"] || sale["beneficiario"] || "").trim();
+      const pacienteNome = /^benefici[aá]rio\s+[oó]culos/i.test(rawPacienteRaw) ? "" : rawPacienteRaw;
       const isAdditionalOS = Boolean(
         isSecondaryOS ||
         (osIndex > 1) ||
         (isMultiSuffix && !/-1$/.test(osNumber))
       );
 
+      const safeTitularName = /^benefici[aá]rio\s+[oó]culos/i.test(String(rawTitularName || "").trim())
+        ? (sale["TITULAR_NOME"] || sale["TITULAR_COMPRA"] || sale["COMPRADOR_NOME"] || matchedClient?.["Nome Completo"] || matchedClient?.["NOME"] || "Cliente")
+        : rawTitularName;
+
       // 🛡️ Se tiver paciente especificada (diferente do titular), adota a paciente como cliente principal da OS na Gestão
       const hasSpecificPatient = Boolean(
         pacienteNome && 
         pacienteNome !== '---' && 
         !/^benefici[aá]rio\s+[oó]culos/i.test(pacienteNome) &&
-        pacienteNome.trim().toLowerCase() !== rawTitularName.trim().toLowerCase()
+        pacienteNome.trim().toLowerCase() !== String(safeTitularName || "").trim().toLowerCase()
       );
-      const effectiveClientName = hasSpecificPatient ? pacienteNome : rawTitularName;
-      const titularClientName = rawTitularName;
+      const effectiveClientName = hasSpecificPatient ? pacienteNome : safeTitularName;
+      const titularClientName = safeTitularName;
 
       list.push({
         raw: sale,
@@ -1157,9 +1180,9 @@ const OSManagement = ({
         clientCPF,
         clientCity: matchedClient?.["Cidade"] || unit,
         unit,
-        product: sale["PRODUTO"] || (sale["LENTE"] || "") + " " + (sale["ARMAÇÃO"] || "").trim() || "Óculos Completo",
-        lente: sale["LENTE"] || matchedClient?.["Marca de Lente"] || "",
-        armacao: sale["ARMAÇÃO"] || matchedClient?.["Modelo de Armação"] || "",
+        product: sale["PRODUTO"] || [sale["ARMAÇÃO"], sale["LENTE"]].filter(Boolean).join(" + ") || "Óculos Completo",
+        lente: sale["LENTE"] || (!(sale["ARMAÇÃO"] || sale["PRODUTO"]) ? (matchedClient?.["Marca de Lente"] || "") : ""),
+        armacao: sale["ARMAÇÃO"] || (!(sale["LENTE"] || sale["PRODUTO"]) ? (matchedClient?.["Modelo de Armação"] || "") : ""),
         valorTotal,
         valorEntrada,
         restante,
@@ -1181,11 +1204,15 @@ const OSManagement = ({
         odEixo,
         odDnp,
         odAlt,
+        odDp,
+        odOpa,
         oeEsf,
         oeCil,
         oeEixo,
         oeDnp,
         oeAlt,
+        oeDp,
+        oeOpa,
         adicao,
         laboratorio,
         deadlineInfo,
@@ -2070,7 +2097,7 @@ const OSManagement = ({
       boletoPagadorNome: order.boletoPagadorNome || order.raw?.["BOLETO_PAGADOR_NOME"] || "",
       boletoPagadorCpf: order.boletoPagadorCpf || order.raw?.["BOLETO_PAGADOR_CPF"] || "",
       medico: order.raw["MEDICO"] || order.medico || "",
-      lente: order.lente || order.raw["LENTE"] || order.product,
+      lente: order.lente || order.raw["LENTE"] || "",
       armacao: order.armacao || order.raw["ARMAÇÃO"] || "",
       itens: order.itens || order.raw?.itens || targetClient?.itens || [],
       detalhes: order.detalhes || order.raw?.["DETALHES"] || order.raw?.["detalhes"] || order.raw?.["DETALHE DO PRODUTO"] || targetClient?.["DETALHES"] || "",
@@ -2120,6 +2147,15 @@ const OSManagement = ({
       odOpa: order.odOpa || order.raw["OD_OPA"] || "",
       oeDp: order.oeDp || order.raw["OE_DP"] || "",
       oeOpa: order.oeOpa || order.raw["OE_OPA"] || "",
+      odPertoDp: order.odPertoDp || order.raw["OD_PERTO_DP"] || "",
+      odPertoOpa: order.odPertoOpa || order.raw["OD_PERTO_OPA"] || "",
+      oePertoDp: order.oePertoDp || order.raw["OE_PERTO_DP"] || "",
+      oePertoOpa: order.oePertoOpa || order.raw["OE_PERTO_OPA"] || "",
+      ponteAro: order.raw?.["PONTE_ARO"] || order.ponteAro || "",
+      diagonalMaior: order.raw?.["DIAGONAL_MAIOR"] || order.diagonalMaior || "",
+      alturaVertical: order.raw?.["ALTURA_VERTICAL"] || order.alturaVertical || "",
+      ponte: order.raw?.["PONTE"] || order.ponte || "",
+      aro: order.raw?.["ARO"] || order.aro || "",
       adicao: order.adicao || order.raw["ADICAO"] || "",
       subtotal: order.subtotal || order.raw?.["SUBTOTAL"] || order.raw?.subtotal || 0,
       desconto: order.desconto || order.raw?.["DESCONTO"] || order.raw?.desconto || 0,
@@ -2205,7 +2241,7 @@ const OSManagement = ({
       PACIENTE: labPacienteNome,
       laboratorio: updatedRaw["LABORATORIO"] || "",
       medico: updatedRaw["MEDICO"] || "",
-      lente: order.lente || updatedRaw["LENTE"] || order.product,
+      lente: order.lente || updatedRaw["LENTE"] || "",
       armacao: order.armacao || updatedRaw["ARMAÇÃO"] || "",
       valorTotal: order.valorTotal,
       valorEntrada: updatedRaw["VALOR ENTRADA"] || "0,00",
@@ -2375,7 +2411,7 @@ const OSManagement = ({
         responsavelNome: respName,
         responsavelCpf: respCpf,
         medico: o.medico || o.raw?.["MEDICO"] || "",
-        lente: o.lente || o.raw?.["LENTE"] || o.product,
+        lente: o.lente || o.raw?.["LENTE"] || "",
         armacao: o.armacao || o.raw?.["ARMAÇÃO"] || "",
         itens: o.itens || o.raw?.itens || orderTargetClient?.itens || [],
         detalhes: o.detalhes || o.raw?.["DETALHES"] || o.raw?.["detalhes"] || o.raw?.["DETALHE DO PRODUTO"] || orderTargetClient?.["DETALHES"] || "",
@@ -2425,7 +2461,18 @@ const OSManagement = ({
         odOpa: o.odOpa || o.raw?.["OD_OPA"] || "",
         oeDp: o.oeDp || o.raw?.["OE_DP"] || "",
         oeOpa: o.oeOpa || o.raw?.["OE_OPA"] || "",
+        odPertoDp: o.odPertoDp || o.raw?.["OD_PERTO_DP"] || "",
+        odPertoOpa: o.odPertoOpa || o.raw?.["OD_PERTO_OPA"] || "",
+        oePertoDp: o.oePertoDp || o.raw?.["OE_PERTO_DP"] || "",
+        oePertoOpa: o.oePertoOpa || o.raw?.["OE_PERTO_OPA"] || "",
         adicao: o.adicao || o.raw?.["ADICAO"] || "",
+        subtotal: o.subtotal || o.raw?.["SUBTOTAL"] || o.raw?.subtotal || 0,
+        desconto: o.desconto || o.raw?.["DESCONTO"] || o.raw?.desconto || 0,
+        descontoVoucher: o.descontoVoucher || o.raw?.["DESCONTO_VOUCHER"] || o.raw?.descontoVoucher || 0,
+        descontoPercentual: o.descontoPercentual || o.raw?.["DESCONTO_PERCENTUAL"] || o.raw?.descontoPercentual || 0,
+        TIPO_DESCONTO: o.TIPO_DESCONTO || o.raw?.["TIPO_DESCONTO"] || "",
+        isCortesia: Boolean(o.isCortesia || o.CORTESIA || o.raw?.isCortesia || o.raw?.CORTESIA),
+        CORTESIA: Boolean(o.isCortesia || o.CORTESIA || o.raw?.isCortesia || o.raw?.CORTESIA),
         ponteAro: o.raw?.["PONTE_ARO"] || o.ponteAro || "",
         diagonalMaior: o.raw?.["DIAGONAL_MAIOR"] || o.diagonalMaior || "",
         alturaVertical: o.raw?.["ALTURA_VERTICAL"] || o.alturaVertical || "",
@@ -2538,7 +2585,7 @@ const OSManagement = ({
         responsavelCpf: respCpf,
         laboratorio: o.laboratorio || o.raw?.["LABORATORIO"] || "",
         medico: o.medico || o.raw?.["MEDICO"] || "",
-        lente: o.lente || o.raw?.["LENTE"] || o.product,
+        lente: o.lente || o.raw?.["LENTE"] || "",
         armacao: o.armacao || o.raw?.["ARMAÇÃO"] || "",
         itens: o.itens || o.raw?.itens || orderTargetClient?.itens || [],
         detalhes: o.detalhes || o.raw?.["DETALHES"] || o.raw?.["detalhes"] || o.raw?.["DETALHE DO PRODUTO"] || orderTargetClient?.["DETALHES"] || "",
@@ -2639,7 +2686,7 @@ const OSManagement = ({
         PACIENTE: o.pacienteNome || o.raw?.["PACIENTE"] || o.raw?.["NOME_BENEFICIARIO"] || o.raw?.["nomePessoa"] || "",
         laboratorio: o.laboratorio || o.raw?.["LABORATORIO"] || "",
         armacao: o.armacao || o.raw?.["ARMAÇÃO"] || "",
-        lente: o.lente || o.raw?.["LENTE"] || o.product || "",
+        lente: o.lente || o.raw?.["LENTE"] || "",
         unidade: o.unit || o.raw?.["UNIDADE"] || "",
         dtEntrega: formatDate(o.dtEntrega || o.raw?.["PREVISAO_ENTREGA"] || o.raw?.["DATA_ENTREGA"] || o.raw?.["Previsão Entrega"]),
         dataEntrega: formatDate(o.dtEntrega || o.raw?.["PREVISAO_ENTREGA"] || o.raw?.["DATA_ENTREGA"] || o.raw?.["Previsão Entrega"]),
@@ -3921,7 +3968,7 @@ const OSManagement = ({
                               Lente
                             </span>
                             <p className="text-indigo-200 font-bold leading-snug">
-                              {order.lente || order.product || "Lente oftálmica"}
+                              {order.lente || (!order.armacao ? order.product : "") || "Não informada"}
                             </p>
                             {(order.material || order.tratamento) && (
                               <p className="text-[10px] text-indigo-300/80 mt-0.5">
@@ -4774,7 +4821,7 @@ const OSManagement = ({
                                     </div>
                                     <div>
                                       <span className="text-[10px] font-black uppercase tracking-wider text-indigo-400/80 block">Lente</span>
-                                      <p className="text-indigo-200 font-bold">{order.lente || order.product || "Lente oftálmica"}</p>
+                                      <p className="text-indigo-200 font-bold">{order.lente || (!order.armacao ? order.product : "") || "Não informada"}</p>
                                       {(order.tratamento || order.material) && (
                                         <p className="text-[10px] text-indigo-300/80 mt-0.5">
                                           {order.tratamento && <span className="mr-1.5 font-medium">Trat: {order.tratamento}</span>}

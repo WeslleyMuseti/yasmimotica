@@ -44,6 +44,8 @@ const formatDatePrint = (dStr) => {
   return str;
 };
 
+const isPlaceholderBeneficiary = (val) => /^benefici[aá]rio\s+[oó]culos/i.test(String(val || '').trim());
+
 const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total = 1 }) => {
   const safeClient = {
     ...(osData?.raw || {}),
@@ -51,8 +53,18 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
     ...(osData?.matchedClient || {}),
     ...(clientData || {})
   };
+  const osSource = {
+    ...(osData?.raw || {}),
+    ...(osData || {})
+  };
 
-  const isSecondary = Boolean(osData.isSecondaryOS || (isMulti && index > 1 && (osData.financeiroUnificado || parseCurrencyPrint(osData.valorTotal) === 0)));
+  const rawOsNumberCheck = String(osData.numeroOS || osData['OS DA VENDA'] || osData['OS'] || osData['VENDA_OS'] || safeClient['OS DA VENDA'] || safeClient['OS'] || '').trim();
+  const isPrimaryOSNumber = Number(osData.osIndex) === 1 || /-1$/.test(rawOsNumberCheck) || (isMulti && index === 1);
+  const isCortesiaRaw = Boolean(osData.isCortesia || osData.CORTESIA || osData.raw?.isCortesia || osData.raw?.CORTESIA || String(osData.formasPagamento || osData.FORMAS_PAGAMENTO || '').toLowerCase().includes('cortesia'));
+  const isSecondary = !isPrimaryOSNumber && Boolean(
+    osData.isSecondaryOS ||
+    (isMulti && index > 1 && (osData.financeiroUnificado || (!isCortesiaRaw && parseCurrencyPrint(osData.valorTotal) === 0)))
+  );
   const saleDate = osData.dataVenda || osData['DATA  DA VENDA'] || osData['DATA DA VENDA'] || osData['DATA_VENDA'] || osData['Data da Venda'] || osData['DATA'] || osData['Data'] || safeClient['DATA  DA VENDA'] || safeClient['DATA'] || '';
   const saleTime = osData.hora || osData.HORA || safeClient.hora || safeClient.HORA || (typeof saleDate === 'string' && saleDate.includes(':') ? saleDate.split(/\s+/)[1] : (osData.DATA_HORA && typeof osData.DATA_HORA === 'string' && osData.DATA_HORA.includes(':') ? osData.DATA_HORA.split(/\s+/)[1] : ''));
 
@@ -60,7 +72,26 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
   const osUnit = resolveOSUnit(osData, safeClient);
 
   // ─── DADOS COMPLETOS DO CLIENTE TITULAR ─────────────────────────
-  const clientName = safeClient['Nome Completo'] || safeClient['NOME'] || safeClient['CLIENTE'] || safeClient['Nome'] || osData['nomeCliente'] || osData['CLIENTE'] || osData.clientName || 'Cliente';
+  const pickRealName = (...candidates) => {
+    for (const c of candidates) {
+      const s = String(c || '').trim();
+      if (s && !isPlaceholderBeneficiary(s)) return s;
+    }
+    return 'Cliente';
+  };
+  const clientName = pickRealName(
+    safeClient['TITULAR_NOME'],
+    safeClient['TITULAR_COMPRA'],
+    safeClient['COMPRADOR_NOME'],
+    safeClient['Nome Completo'],
+    safeClient['NOME'],
+    safeClient['CLIENTE'],
+    safeClient['Nome'],
+    osData['TITULAR_NOME'],
+    osData['nomeCliente'],
+    osData['CLIENTE'],
+    osData.clientName
+  );
   const clientZap = safeClient['WhatsApp'] || safeClient['TELEFONE'] || safeClient['Telefone'] || safeClient['Celular'] || safeClient['FONE'] || safeClient['Telefone Cliente'] || 'Não informado';
   const clientCpf = safeClient['CPF / CNPJ'] || safeClient['CPF'] || safeClient['CNPJ'] || safeClient['CLIENTE_CPF'] || safeClient['Cpf'] || osData.clientCPF || 'Não informado';
   const clientRg = safeClient['RG'] || safeClient['rg'] || safeClient['Rg'] || osData.rg || '';
@@ -69,7 +100,7 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
   const clientEmail = safeClient['E-mail'] || safeClient['Email'] || safeClient['EMAIL'] || safeClient['email'] || '';
   const clientCep = safeClient['CEP'] || safeClient['Cep'] || safeClient['cep'] || '';
   
-  const rua = safeClient['Rua'] || safeClient['ENDERECO'] || safeClient['Endereço'] || safeClient['LOGRADOURO'] || safeClient['rua'] || '';
+  const rua = safeClient['Rua'] || safeClient['RUA'] || safeClient['ENDEREÇO'] || safeClient['ENDERECO'] || safeClient['Endereço'] || safeClient['LOGRADOURO'] || safeClient['rua'] || '';
   const num = safeClient['Número'] || safeClient['NUMERO'] || safeClient['Numero'] || safeClient['numero'] || '';
   const bairro = safeClient['Bairro'] || safeClient['BAIRRO'] || safeClient['bairro'] || '';
   const rawClientCid = String(safeClient['Cidade'] || safeClient['CIDADE'] || safeClient['cidade'] || '').trim();
@@ -109,7 +140,7 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
   const clientTikTok = safeClient['TikTok'] || safeClient['TIKTOK'] || safeClient['tiktok'] || '';
 
   // Beneficiário / Paciente (declarado ANTES de hasDistinctResp para eliminar qualquer Temporal Dead Zone)
-  const beneficiaryName = String(
+  const rawBeneficiaryName = String(
     osData.nomePessoa || 
     osData.pacienteNome ||
     osData.PACIENTE || 
@@ -122,6 +153,7 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
     safeClient.nomePessoa ||
     ''
   ).trim();
+  const beneficiaryName = isPlaceholderBeneficiary(rawBeneficiaryName) ? '' : rawBeneficiaryName;
 
   // ─── DADOS COMPLETOS DO RESPONSÁVEL LEGAL ─────────────────────
   const resolvedResp = resolveDistinctResponsible(osData, safeClient);
@@ -193,15 +225,21 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
     const valArmacao = parseCurrencyPrint(osData.valorArmacao || osData.raw?.['VALOR ARMAÇÃO'] || osData.raw?.['VALOR_ARMACAO'] || osData.raw?.valorArmacao || safeClient['VALOR ARMAÇÃO'] || 0);
     const valLente = parseCurrencyPrint(osData.valorLente || osData.raw?.['VALOR LENTE'] || osData.raw?.['VALOR_LENTE'] || osData.raw?.valorLente || safeClient['VALOR LENTE'] || 0);
 
-    const generalDetails = osData.detalhes || osData.detalhesProduto || osData.raw?.['DETALHES'] || osData.raw?.['detalhes'] || osData.raw?.['DETALHE DO PRODUTO'] || osData.raw?.['DETALHES DO PRODUTO'] || osData.raw?.['DETALHES_PRODUTO'] || safeClient['DETALHES'] || safeClient['DETALHE DO PRODUTO'] || safeClient['DETALHES DO PRODUTO'] || safeClient['DETALHES_PRODUTO'] || '';
+    const rawGeneralDetails = String(osData.detalhes || osData.detalhesProduto || osData.raw?.['DETALHES'] || osData.raw?.['detalhes'] || osData.raw?.['DETALHE DO PRODUTO'] || osData.raw?.['DETALHES DO PRODUTO'] || osData.raw?.['DETALHES_PRODUTO'] || '').trim();
+    const rawOsObs = String(osData.observacoes || osData['OBSERVACOES'] || osData.raw?.['OBSERVACOES'] || '').trim();
+    const generalDetails = (
+      rawGeneralDetails &&
+      !/^venda\s+caixa\s+pdv\s*:/i.test(rawGeneralDetails) &&
+      (!rawOsObs || rawGeneralDetails.toLowerCase() !== rawOsObs.toLowerCase())
+    ) ? rawGeneralDetails : '';
 
-    // Medidas técnicas da armação para laboratório
+    // Medidas técnicas da armação para laboratório (apenas desta OS, sem puxar armação antiga do cliente)
     const frameSpecs = [];
-    const pAro = osData.ponteAro || osData.PONTE_ARO || osData.raw?.PONTE_ARO || safeClient['PONTE_ARO'] || safeClient['ponteAro'];
-    const dMaior = osData.diagonalMaior || osData.DIAGONAL_MAIOR || osData.raw?.DIAGONAL_MAIOR || safeClient['DIAGONAL_MAIOR'] || safeClient['diagonalMaior'];
-    const aVert = osData.alturaVertical || osData.ALTURA_VERTICAL || osData.raw?.ALTURA_VERTICAL || safeClient['ALTURA_VERTICAL'] || safeClient['alturaVertical'];
-    const pte = osData.ponte || osData.PONTE || osData.raw?.PONTE || safeClient['PONTE'] || safeClient['ponte'];
-    const ar = osData.aro || osData.ARO || osData.raw?.ARO || safeClient['ARO'] || safeClient['aro'];
+    const pAro = osSource.ponteAro || osSource.PONTE_ARO || '';
+    const dMaior = osSource.diagonalMaior || osSource.DIAGONAL_MAIOR || '';
+    const aVert = osSource.alturaVertical || osSource.ALTURA_VERTICAL || '';
+    const pte = osSource.ponte || osSource.PONTE || '';
+    const ar = osSource.aro || osSource.ARO || '';
     if (pAro) frameSpecs.push(`Ponte+Aro: ${pAro}`);
     if (dMaior) frameSpecs.push(`Diag. Maior: ${dMaior}`);
     if (aVert) frameSpecs.push(`Alt. Vert: ${aVert}`);
@@ -267,7 +305,7 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
             extraDetails.push(frameSpecsStr);
           }
         }
-        if (extraDetails.length === 0 && generalDetails) {
+        if (extraDetails.length === 0 && generalDetails && tipo !== 'Brinde / Cortesia' && tipo !== 'Serviço / Avulso' && rawItens.length === 1) {
           extraDetails.push(String(generalDetails));
         }
 
@@ -292,21 +330,33 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
       return mapped;
     }
 
-    // 2. Monta a partir dos campos estruturados de Armação e Lente
+    // 2. Monta a partir dos campos estruturados de Armação e Lente (sem puxar produto antigo do cliente nem duplicar lente na armação)
     const items = [];
-    const armacaoNome = osData.armacao || osData.raw?.['ARMAÇÃO'] || osData.raw?.['ARMACAO'] || safeClient['Armação'] || safeClient['Modelo de Armação'];
+    const hasOwnProductsOnOS = Boolean(
+      osSource.armacao || osSource['ARMAÇÃO'] || osSource['ARMACAO'] ||
+      osSource.lente || osSource['LENTE'] || osSource.produto || osSource['PRODUTO']
+    );
+    const rawArmacaoNome = String(osSource.armacao || osSource['ARMAÇÃO'] || osSource['ARMACAO'] || (!hasOwnProductsOnOS ? (safeClient['Armação'] || safeClient['Modelo de Armação'] || '') : '')).trim();
+    const rawLenteNome = String(osSource.lente || osSource['LENTE'] || (!hasOwnProductsOnOS ? (safeClient['Lente'] || safeClient['Marca de Lente'] || '') : '')).trim();
+    const isDuplicateLensInFrame = Boolean(
+      rawArmacaoNome && rawLenteNome &&
+      rawArmacaoNome.toLowerCase() === rawLenteNome.toLowerCase()
+    );
+    const armacaoNome = isDuplicateLensInFrame ? '' : rawArmacaoNome;
+    const lenteNome = rawLenteNome;
+
     if (armacaoNome && armacaoNome !== 'Não informada') {
       const extra = [];
-      const cor = osData.cor || osData.raw?.['COR'] || osData.raw?.['Cor'] || safeClient['Cor'] || safeClient['COR'];
+      const cor = osSource.cor || osSource['COR'] || osSource['Cor'] || '';
       if (cor) extra.push(`Cor: ${cor}`);
-      const mat = osData.materialArmacao || osData.material || osData.raw?.['MATERIAL_ARMACAO'] || osData.raw?.['MATERIAL'] || safeClient['Material'];
+      const mat = osSource.materialArmacao || osSource['MATERIAL_ARMACAO'] || (!lenteNome ? (osSource.material || osSource['MATERIAL'] || osSource['Material'] || '') : '');
       if (mat) extra.push(`Material: ${mat}`);
-      const ref = osData.referenciaSku || osData.raw?.['REFERENCIA_SKU'] || osData.raw?.['CODIGO'] || safeClient['REFERENCIA_SKU'] || safeClient['CODIGO'];
+      const ref = osSource.referenciaSku || osSource['REFERENCIA_SKU'] || osSource['CODIGO'] || '';
       if (ref) extra.push(`Ref: ${ref}`);
-      const detArm = osData.detalhesArmacao || osData.raw?.['DETALHES_ARMACAO'];
+      const detArm = osSource.detalhesArmacao || osSource['DETALHES_ARMACAO'];
       if (detArm) extra.push(detArm);
       if (frameSpecsStr) extra.push(frameSpecsStr);
-      if (generalDetails && (!osData.lente && !safeClient['Lente'] && !safeClient['Marca de Lente'])) {
+      if (generalDetails && !lenteNome) {
         extra.push(generalDetails);
       }
       items.push({
@@ -319,17 +369,17 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
       });
     }
 
-    const lenteNome = osData.lente || osData.raw?.['LENTE'] || safeClient['Lente'] || safeClient['Marca de Lente'];
     if (lenteNome && lenteNome !== 'Não informada') {
       const extra = [];
-      const trat = osData.tratamento || osData.raw?.['TRATAMENTO'] || osData.raw?.['Tratamento'] || safeClient['Tratamento'] || safeClient['TRATAMENTO'];
+      const trat = osSource.tratamento || osSource['TRATAMENTO'] || osSource['Tratamento'] || '';
       if (trat) extra.push(`Tratamento: ${trat}`);
-      const mat = osData.material || osData.raw?.['MATERIAL'] || osData.raw?.['Material'] || safeClient['MATERIAL'] || safeClient['Material'];
+      const mat = osSource.materialLente || osSource.material || osSource['MATERIAL'] || osSource['Material'] || '';
       if (mat) extra.push(`Material: ${mat}`);
-      const tipoL = osData.tipoLente || osData.raw?.['TIPO_LENTE'] || safeClient['TIPO_LENTE'];
+      const tipoL = osSource.tipoLente || osSource['TIPO_LENTE'] || '';
       if (tipoL) extra.push(`Tipo: ${tipoL}`);
-      const detLente = osData.detalhesLente || osData.raw?.['DETALHES_LENTE'];
+      const detLente = osSource.detalhesLente || osSource['DETALHES_LENTE'];
       if (detLente) extra.push(detLente);
+      if (!armacaoNome && frameSpecsStr) extra.push(frameSpecsStr);
       if (generalDetails && !extra.includes(generalDetails)) {
         extra.push(generalDetails);
       }
@@ -649,15 +699,64 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
         </div>
 
         {/* ─── 2. RECEITA OFTALMOLÓGICA (DIOPTRIA) ───────────────────── */}
+        {(() => {
+          const hasOwnRx = Boolean(
+            osSource.odEsf || osSource['OD_ESF'] || osSource.oeEsf || osSource['OE_ESF'] ||
+            osSource.odCil || osSource['OD_CIL'] || osSource.oeCil || osSource['OE_CIL'] ||
+            osSource.odPertoEsf || osSource['OD_PERTO_ESF'] || osSource.oePertoEsf || osSource['OE_PERTO_ESF'] ||
+            osSource.adicao || osSource['ADICAO'] || osSource['Adição']
+          );
+          const hasOnlyFrameOnOS = Boolean(
+            (osSource.armacao || osSource['ARMAÇÃO'] || osSource['ARMACAO']) &&
+            !(osSource.lente || osSource['LENTE'])
+          );
+          const allowClientRxFallback = !hasOwnRx && !hasOnlyFrameOnOS;
+          const rx = (camel, upper, altUpper) =>
+            osSource[camel] || osSource[upper] || (altUpper ? osSource[altUpper] : '') ||
+            (allowClientRxFallback ? (safeClient[upper] || safeClient[camel] || (altUpper ? safeClient[altUpper] : '') || '') : '');
+
+          const rxMedico = osSource.medico || osSource['MEDICO'] || osSource['Médico'] || (allowClientRxFallback ? (safeClient['Médico'] || safeClient['MEDICO'] || '') : '');
+          const rxAdicao = rx('adicao', 'ADICAO', 'Adição');
+          const rxOdEsf = rx('odEsf', 'OD_ESF');
+          const rxOdCil = rx('odCil', 'OD_CIL');
+          const rxOdEixo = rx('odEixo', 'OD_EIXO');
+          const rxOdDnp = rx('odDnp', 'OD_DNP');
+          const rxOdAlt = rx('odAlt', 'OD_ALT');
+          const rxOdDp = rx('odDp', 'OD_DP');
+          const rxOdOpa = rx('odOpa', 'OD_OPA');
+          const rxOeEsf = rx('oeEsf', 'OE_ESF');
+          const rxOeCil = rx('oeCil', 'OE_CIL');
+          const rxOeEixo = rx('oeEixo', 'OE_EIXO');
+          const rxOeDnp = rx('oeDnp', 'OE_DNP');
+          const rxOeAlt = rx('oeAlt', 'OE_ALT');
+          const rxOeDp = rx('oeDp', 'OE_DP');
+          const rxOeOpa = rx('oeOpa', 'OE_OPA');
+          const rxOdPertoEsf = rx('odPertoEsf', 'OD_PERTO_ESF');
+          const rxOdPertoCil = rx('odPertoCil', 'OD_PERTO_CIL');
+          const rxOdPertoEixo = rx('odPertoEixo', 'OD_PERTO_EIXO');
+          const rxOdPertoDnp = rx('odPertoDnp', 'OD_PERTO_DNP');
+          const rxOdPertoAlt = rx('odPertoAlt', 'OD_PERTO_ALT');
+          const rxOdPertoDp = rx('odPertoDp', 'OD_PERTO_DP');
+          const rxOdPertoOpa = rx('odPertoOpa', 'OD_PERTO_OPA');
+          const rxOePertoEsf = rx('oePertoEsf', 'OE_PERTO_ESF');
+          const rxOePertoCil = rx('oePertoCil', 'OE_PERTO_CIL');
+          const rxOePertoEixo = rx('oePertoEixo', 'OE_PERTO_EIXO');
+          const rxOePertoDnp = rx('oePertoDnp', 'OE_PERTO_DNP');
+          const rxOePertoAlt = rx('oePertoAlt', 'OE_PERTO_ALT');
+          const rxOePertoDp = rx('oePertoDp', 'OE_PERTO_DP');
+          const rxOePertoOpa = rx('oePertoOpa', 'OE_PERTO_OPA');
+          const showPertoRows = Boolean(rxOdPertoEsf || rxOePertoEsf || rxAdicao || rxOdPertoCil || rxOePertoCil);
+
+          return (
         <div className="mb-1.5 border border-slate-300 rounded p-1.5">
           <div className="flex justify-between items-center border-b border-slate-200 pb-0.5 mb-1">
             <h3 className="text-[8.5px] font-black uppercase tracking-wider text-slate-900">
               2. Prescrição Oftalmológica (Dioptria)
             </h3>
             <div className="flex items-center gap-3 text-[8.5px]">
-              <p><strong>Médico / Prescritor:</strong> <span className="font-bold text-slate-900">{osData.medico || osData['MEDICO'] || safeClient['Médico'] || safeClient['MEDICO'] || 'Não informado'}</span></p>
+              <p><strong>Médico / Prescritor:</strong> <span className="font-bold text-slate-900">{rxMedico || 'Não informado'}</span></p>
               <p>
-                <strong>Adição (Perto):</strong> <span className="font-black text-slate-950 bg-slate-100 px-1 py-0.5 rounded border border-slate-300">{osData.adicao || osData['ADICAO'] || osData['Adição'] || safeClient['Adição'] || '---'}</span>
+                <strong>Adição (Perto):</strong> <span className="font-black text-slate-950 bg-slate-100 px-1 py-0.5 rounded border border-slate-300">{rxAdicao || '---'}</span>
               </p>
             </div>
           </div>
@@ -679,52 +778,54 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
               {/* Longe */}
               <tr className="bg-white">
                 <td className="border border-slate-400 py-0.5 px-1 font-black text-left text-slate-900">OD (Longe)</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odEsf || osData['OD_ESF'] || safeClient['OD_ESF'] || safeClient['odEsf'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odCil || osData['OD_CIL'] || safeClient['OD_CIL'] || safeClient['odCil'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odEixo || osData['OD_EIXO'] || safeClient['OD_EIXO'] || safeClient['odEixo'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odDnp || osData['OD_DNP'] || safeClient['OD_DNP'] || safeClient['odDnp'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odAlt || osData['OD_ALT'] || safeClient['OD_ALT'] || safeClient['odAlt'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odDp || osData['OD_DP'] || safeClient['OD_DP'] || safeClient['odDp'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odOpa || osData['OD_OPA'] || safeClient['OD_OPA'] || safeClient['odOpa'] || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdEsf || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdCil || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdEixo || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdDnp || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdAlt || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdDp || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdOpa || '---'}</td>
               </tr>
               <tr className="bg-slate-50/70">
                 <td className="border border-slate-400 py-0.5 px-1 font-black text-left text-slate-900">OE (Longe)</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oeEsf || osData['OE_ESF'] || safeClient['OE_ESF'] || safeClient['oeEsf'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oeCil || osData['OE_CIL'] || safeClient['OE_CIL'] || safeClient['oeCil'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oeEixo || osData['OE_EIXO'] || safeClient['OE_EIXO'] || safeClient['oeEixo'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oeDnp || osData['OE_DNP'] || safeClient['OE_DNP'] || safeClient['oeDnp'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oeAlt || osData['OE_ALT'] || safeClient['OE_ALT'] || safeClient['oeAlt'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oeDp || osData['OE_DP'] || safeClient['OE_DP'] || safeClient['oeDp'] || '---'}</td>
-                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oeOpa || osData['OE_OPA'] || safeClient['OE_OPA'] || safeClient['oeOpa'] || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOeEsf || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOeCil || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOeEixo || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOeDnp || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOeAlt || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOeDp || '---'}</td>
+                <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOeOpa || '---'}</td>
               </tr>
               {/* Perto */}
-              {(osData.odPertoEsf || osData['OD_PERTO_ESF'] || safeClient['OD_PERTO_ESF'] || osData.oePertoEsf || osData['OE_PERTO_ESF'] || safeClient['OE_PERTO_ESF'] || osData.adicao || osData['ADICAO'] || safeClient['ADICAO'] || osData.odPertoCil || osData['OD_PERTO_CIL'] || osData.oePertoCil || osData['OE_PERTO_CIL']) && (
+              {showPertoRows && (
                 <>
                   <tr className="bg-amber-50/40">
                     <td className="border border-slate-400 py-0.5 px-1 font-black text-left text-amber-950">OD (Perto)</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odPertoEsf || osData['OD_PERTO_ESF'] || safeClient['OD_PERTO_ESF'] || safeClient['odPertoEsf'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odPertoCil || osData['OD_PERTO_CIL'] || safeClient['OD_PERTO_CIL'] || safeClient['odPertoCil'] || osData.odCil || osData['OD_CIL'] || safeClient['OD_CIL'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odPertoEixo || osData['OD_PERTO_EIXO'] || safeClient['OD_PERTO_EIXO'] || safeClient['odPertoEixo'] || osData.odEixo || osData['OD_EIXO'] || safeClient['OD_EIXO'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odPertoDnp || osData['OD_PERTO_DNP'] || safeClient['OD_PERTO_DNP'] || safeClient['odPertoDnp'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odPertoAlt || osData['OD_PERTO_ALT'] || safeClient['OD_PERTO_ALT'] || safeClient['odPertoAlt'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odPertoDp || osData['OD_PERTO_DP'] || safeClient['OD_PERTO_DP'] || safeClient['odPertoDp'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.odPertoOpa || osData['OD_PERTO_OPA'] || safeClient['OD_PERTO_OPA'] || safeClient['odPertoOpa'] || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdPertoEsf || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdPertoCil || rxOdCil || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdPertoEixo || rxOdEixo || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdPertoDnp || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdPertoAlt || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdPertoDp || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOdPertoOpa || '---'}</td>
                   </tr>
                   <tr className="bg-amber-50/60">
                     <td className="border border-slate-400 py-0.5 px-1 font-black text-left text-amber-950">OE (Perto)</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oePertoEsf || osData['OE_PERTO_ESF'] || safeClient['OE_PERTO_ESF'] || safeClient['oePertoEsf'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oePertoCil || osData['OE_PERTO_CIL'] || safeClient['OE_PERTO_CIL'] || safeClient['oePertoCil'] || osData.oeCil || osData['OE_CIL'] || safeClient['OE_CIL'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oePertoEixo || osData['OE_PERTO_EIXO'] || safeClient['OE_PERTO_EIXO'] || safeClient['oePertoEixo'] || osData.oeEixo || osData['OE_EIXO'] || safeClient['OE_EIXO'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oePertoDnp || osData['OE_PERTO_DNP'] || safeClient['OE_PERTO_DNP'] || safeClient['oePertoDnp'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oePertoAlt || osData['OE_PERTO_ALT'] || safeClient['OE_PERTO_ALT'] || safeClient['oePertoAlt'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oePertoDp || osData['OE_PERTO_DP'] || safeClient['OE_PERTO_DP'] || safeClient['oePertoDp'] || '---'}</td>
-                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{osData.oePertoOpa || osData['OE_PERTO_OPA'] || safeClient['OE_PERTO_OPA'] || safeClient['oePertoOpa'] || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOePertoEsf || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOePertoCil || rxOeCil || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOePertoEixo || rxOeEixo || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOePertoDnp || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOePertoAlt || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOePertoDp || '---'}</td>
+                    <td className="border border-slate-400 py-0.5 px-1 font-bold text-slate-900">{rxOePertoOpa || '---'}</td>
                   </tr>
                 </>
               )}
             </tbody>
           </table>
         </div>
+          );
+        })()}
 
         {/* ─── 3. PADRÃO DE ITENS DO PEDIDO (PRODUTOS & SERVIÇOS) ────── */}
         <div className="mb-1.5 border border-slate-300 rounded p-1.5">

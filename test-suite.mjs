@@ -12696,7 +12696,76 @@ async function runTests() {
     console.log('  ✅ Test 135 Passed: Todos os 8 formulários/modais blindados contra reset por re-render e sincronização em segundo plano!\n');
   }
 
-  console.log('🎉 ALL 135 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // =========================================================================
+  // TEST 136: Auditoria & Blindagem de Mapeamento de Campos na Impressão de OS (Oficial + Laboratório)
+  // =========================================================================
+  console.log('▶ Test 136: Mapeamento Exato de Campos na Impressão de OS (Oficial + Laboratório)');
+  {
+    const parserMod136 = await import('@babel/parser');
+    const parser136 = parserMod136.default || parserMod136;
+
+    const files136 = [
+      'src/components/PrintableOS.jsx',
+      'src/components/PrintableLabOS.jsx',
+      'src/components/POSRegister.jsx',
+      'src/components/OSGeneratorModal.jsx',
+      'src/components/EditOSModal.jsx',
+      'src/components/OSManagement.jsx',
+      'src/components/ClientRegistration.jsx',
+      'src/components/ClientProfileModal.jsx',
+      'src/components/DataTable.jsx',
+      'src/components/RowDetailsModal.jsx'
+    ];
+    const srcs = {};
+    for (const f of files136) {
+      const code = fs.readFileSync(path.join(__dirname, f), 'utf-8');
+      srcs[f] = code;
+      const ast = parser136.parse(code, { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${f}`);
+      }
+    }
+
+    // 1. POSRegister não pode confundir lente com armação
+    if (!srcs['src/components/POSRegister.jsx'].includes('isLensCartItem') || !srcs['src/components/POSRegister.jsx'].includes('isFrameCartItem')) {
+      throw new Error('POSRegister.jsx deve separar isLensCartItem e isFrameCartItem sem confundir lente com armação');
+    }
+    // 2. POSRegister & ClientRegistration salvam os 8 campos DP/OPA (Longe + Perto)
+    for (const key of ['OD_DP', 'OD_OPA', 'OE_DP', 'OE_OPA', 'OD_PERTO_DP', 'OD_PERTO_OPA', 'OE_PERTO_DP', 'OE_PERTO_OPA']) {
+      if (!srcs['src/components/POSRegister.jsx'].includes(`'${key}'`)) {
+        throw new Error(`POSRegister.jsx deve salvar o campo ${key}`);
+      }
+      if (!srcs['src/components/ClientRegistration.jsx'].includes(`'${key}'`)) {
+        throw new Error(`ClientRegistration.jsx deve salvar o campo ${key}`);
+      }
+      if (!srcs['src/components/EditOSModal.jsx'].includes(`'${key}'`)) {
+        throw new Error(`EditOSModal.jsx deve preservar e salvar o campo ${key}`);
+      }
+    }
+    // 3. PrintableOS lê ENDEREÇO/RUA maiúsculos, protege OS 1 de isSecondary, filtra placeholder "Beneficiário Óculos" e evita duplicar lente como armação
+    const pOS = srcs['src/components/PrintableOS.jsx'];
+    if (!pOS.includes("safeClient['ENDEREÇO']") || !pOS.includes("safeClient['RUA']")) {
+      throw new Error('PrintableOS.jsx deve ler safeClient["ENDEREÇO"] e safeClient["RUA"]');
+    }
+    if (!pOS.includes('isPlaceholderBeneficiary') || !pOS.includes('isPrimaryOSNumber') || !pOS.includes('isDuplicateLensInFrame') || !pOS.includes('allowClientRxFallback')) {
+      throw new Error('PrintableOS.jsx deve conter todas as blindagens de mapeamento de campos');
+    }
+    // 4. PrintableLabOS imprime observacoes, não copia Longe para Perto sem Perto/Adição, usa resolveOSUnit e resolveOSFinancials
+    const pLab = srcs['src/components/PrintableLabOS.jsx'];
+    if (!pLab.includes('hasNearOrAdicao') || !pLab.includes('resolveOSUnit') || !pLab.includes('resolveOSFinancials') || !pLab.includes('{observacoes}')) {
+      throw new Error('PrintableLabOS.jsx deve conter hasNearOrAdicao, resolveOSUnit, resolveOSFinancials e impressão de observacoes');
+    }
+    // 5. Nenhum caller de impressão faz fallback de lente para PRODUTO (o que jogava armação no campo Lente)
+    for (const f of ['src/components/OSManagement.jsx', 'src/components/ClientProfileModal.jsx', 'src/components/DataTable.jsx', 'src/components/RowDetailsModal.jsx']) {
+      if (/lente\s*:[^\n]*(?:order\.product|o\.product|compra\['PRODUTO'\]|row\['PRODUTO'\])/.test(srcs[f])) {
+        throw new Error(`${f} não deve fazer fallback de lente para PRODUTO/order.product`);
+      }
+    }
+
+    console.log('  ✅ Test 136 Passed: Todos os 10 arquivos de geração/edição/impressão de OS validados sem troca de campos!\n');
+  }
+
+  console.log('🎉 ALL 136 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

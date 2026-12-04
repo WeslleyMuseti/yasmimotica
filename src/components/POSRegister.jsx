@@ -1736,9 +1736,25 @@ const POSRegister = ({
     const titularPagadorName = isRespTitular ? effectiveRespName : clientName;
     const titularPagadorCpf = isRespTitular ? (effectiveRespCpf || clientCpf) : clientCpf;
 
-    // Identificar itens de armação e lente vendidos para pré-carregar na OS
-    const armacaoItem = cart.find(i => i.type === 'armacoes' || i.type === 'geral' || (i.rawProduct && (i.rawProduct.MARCA || i.rawProduct.MODELO)));
-    const lenteItem = cart.find(i => i.type === 'lentes');
+    // Identificar itens de armação e lente vendidos para pré-carregar na OS (sem jamais confundir lente com armação)
+    const isLensCartItem = (i) => Boolean(
+      i && (
+        i.type === 'lentes' ||
+        i.rawProduct?._type === 'lentes' ||
+        i.rawProduct?.sheetName === 'CAD_LENTES' ||
+        (/lente/i.test(i.nome || '') && !/arma[cç][aã]o/i.test(i.nome || ''))
+      )
+    );
+    const isFrameCartItem = (i) => Boolean(
+      i && !isLensCartItem(i) && (
+        i.type === 'armacoes' ||
+        i.rawProduct?._type === 'armacoes' ||
+        i.rawProduct?.sheetName === 'CAD_ARMACOES' ||
+        /arma[cç][aã]o/i.test(i.nome || '')
+      )
+    );
+    const armacaoItem = cart.find(isFrameCartItem);
+    const lenteItem = cart.find(isLensCartItem);
     const todosItensNomes = cart.map(i => `${i.qtd > 1 ? `${i.qtd}x ` : ''}${i.nome}`).join(' + ');
     const todosItensDetalhes = cart.map(i => i.detalhes).filter(Boolean).join(' | ');
 
@@ -1859,10 +1875,10 @@ const POSRegister = ({
       'descontoPercentual': effectiveDiscountPct,
       'isCortesia': effectiveIsCortesia,
       'CORTESIA': effectiveIsCortesia,
-      'Modelo de Armação': armacaoItem ? armacaoItem.nome : (selectedClient['Modelo de Armação'] || ''),
-      'Marca de Lente': lenteItem ? lenteItem.nome : (selectedClient['Marca de Lente'] || ''),
-      'Armação': armacaoItem ? armacaoItem.nome : (selectedClient['Modelo de Armação'] || ''),
-      'Lente': lenteItem ? lenteItem.nome : (selectedClient['Marca de Lente'] || ''),
+      'Modelo de Armação': armacaoItem ? armacaoItem.nome : (cart.length > 0 ? '' : (selectedClient['Modelo de Armação'] || '')),
+      'Marca de Lente': lenteItem ? lenteItem.nome : (cart.length > 0 ? '' : (selectedClient['Marca de Lente'] || '')),
+      'Armação': armacaoItem ? armacaoItem.nome : (cart.length > 0 ? '' : (selectedClient['Modelo de Armação'] || '')),
+      'Lente': lenteItem ? lenteItem.nome : (cart.length > 0 ? '' : (selectedClient['Marca de Lente'] || '')),
       'itens': [...cart],
       'ITENS_JSON': JSON.stringify(cart),
       'DETALHES': todosItensDetalhes,
@@ -2303,10 +2319,11 @@ const POSRegister = ({
       const clientCpf = String(savedClientForOS['CPF / CNPJ'] || savedClientForOS['CPF'] || '').trim();
       const salesSheetName = (data && data['Registro_Vendas']) ? 'Registro_Vendas' : 'BD MARKETING';
 
-      // Fallbacks seguros derivados do carrinho ou da venda em andamento
+      // Fallbacks seguros derivados do carrinho ou da venda em andamento (nunca confundir lente com armação)
       const fallbackCartDetails = Array.isArray(cart) ? cart.map(i => i?.detalhes || i?.descricao).filter(Boolean).join(' | ') : '';
-      const fallbackArmacao = Array.isArray(cart) ? cart.find(i => i?.type === 'armacoes' || /armaç/i.test(i?.nome || '')) : null;
-      const fallbackLente = Array.isArray(cart) ? cart.find(i => i?.type === 'lentes' || /lente/i.test(i?.nome || '')) : null;
+      const isLensItemFb = (i) => Boolean(i && (i.type === 'lentes' || i.rawProduct?._type === 'lentes' || (/lente/i.test(i.nome || '') && !/arma[cç][aã]o/i.test(i.nome || ''))));
+      const fallbackArmacao = Array.isArray(cart) ? cart.find(i => i && !isLensItemFb(i) && (i.type === 'armacoes' || i.rawProduct?._type === 'armacoes' || /arma[cç][aã]o/i.test(i.nome || ''))) : null;
+      const fallbackLente = Array.isArray(cart) ? cart.find(isLensItemFb) : null;
       const fallbackArmacaoCor = fallbackArmacao?.cor || fallbackArmacao?.rawProduct?.['COR'] || fallbackArmacao?.rawProduct?.['Cor'] || '';
       const fallbackArmacaoRef = fallbackArmacao?.referenciaSku || fallbackArmacao?.rawProduct?.['REFERENCIA_SKU'] || fallbackArmacao?.rawProduct?.['CODIGO'] || '';
       const fallbackLenteTratamento = fallbackLente?.tratamento || fallbackLente?.rawProduct?.['TRATAMENTO'] || fallbackLente?.rawProduct?.['Tratamento'] || '';
@@ -2407,7 +2424,7 @@ const POSRegister = ({
         'DATA_HORA': singleSaleDataHoraFmt,
         'HORA': singleSaleHoraFmt,
         'hora': singleSaleHoraFmt,
-        'PRODUTO': (singleData.lente + (singleData.armacao ? ` + ${singleData.armacao}` : '')).trim() || completedSale?.PRODUTO || 'Óculos com Grau',
+        'PRODUTO': [singleData.armacao, singleData.lente].filter(Boolean).join(' + ') || completedSale?.PRODUTO || 'Óculos com Grau',
         'LENTE': singleData.lente || '',
         'ARMAÇÃO': singleData.armacao || '',
         'LABORATORIO': singleData.laboratorio || '',
@@ -2499,21 +2516,29 @@ const POSRegister = ({
         'OD_EIXO': singleData.odEixo || '',
         'OD_DNP': singleData.odDnp || '',
         'OD_ALT': singleData.odAlt || '',
+        'OD_DP': singleData.odDp || '',
+        'OD_OPA': singleData.odOpa || '',
         'OE_ESF': singleData.oeEsf || '',
         'OE_CIL': singleData.oeCil || '',
         'OE_EIXO': singleData.oeEixo || '',
         'OE_DNP': singleData.oeDnp || '',
         'OE_ALT': singleData.oeAlt || '',
+        'OE_DP': singleData.oeDp || '',
+        'OE_OPA': singleData.oeOpa || '',
         'OD_PERTO_ESF': singleData.odPertoEsf || '',
         'OD_PERTO_CIL': singleData.odPertoCil || '',
         'OD_PERTO_EIXO': singleData.odPertoEixo || '',
         'OD_PERTO_DNP': singleData.odPertoDnp || '',
         'OD_PERTO_ALT': singleData.odPertoAlt || '',
+        'OD_PERTO_DP': singleData.odPertoDp || '',
+        'OD_PERTO_OPA': singleData.odPertoOpa || '',
         'OE_PERTO_ESF': singleData.oePertoEsf || '',
         'OE_PERTO_CIL': singleData.oePertoCil || '',
         'OE_PERTO_EIXO': singleData.oePertoEixo || '',
         'OE_PERTO_DNP': singleData.oePertoDnp || '',
         'OE_PERTO_ALT': singleData.oePertoAlt || '',
+        'OE_PERTO_DP': singleData.oePertoDp || '',
+        'OE_PERTO_OPA': singleData.oePertoOpa || '',
         'ADICAO': singleData.adicao || '',
         'MEDICO': singleData.medico || '',
         'OBSERVACOES': singleData.observacoes || completedSale?.OBSERVACOES || ''
@@ -2909,11 +2934,15 @@ const POSRegister = ({
       'OD_PERTO_EIXO': primaryOS.odPertoEixo || '',
       'OD_PERTO_DNP': primaryOS.odPertoDnp || '',
       'OD_PERTO_ALT': primaryOS.odPertoAlt || '',
+      'OD_PERTO_DP': primaryOS.odPertoDp || '',
+      'OD_PERTO_OPA': primaryOS.odPertoOpa || '',
       'OE_PERTO_ESF': primaryOS.oePertoEsf || '',
       'OE_PERTO_CIL': primaryOS.oePertoCil || '',
       'OE_PERTO_EIXO': primaryOS.oePertoEixo || '',
       'OE_PERTO_DNP': primaryOS.oePertoDnp || '',
       'OE_PERTO_ALT': primaryOS.oePertoAlt || '',
+      'OE_PERTO_DP': primaryOS.oePertoDp || '',
+      'OE_PERTO_OPA': primaryOS.oePertoOpa || '',
       'OE_DP': primaryOS.oeDp || '',
       'OE_OPA': primaryOS.oeOpa || '',
       'ADICAO': primaryOS.adicao || '',
@@ -2936,16 +2965,16 @@ const POSRegister = ({
       CLIENTE_ID: clientId,
       CLIENTE_CPF: clientCpf,
       CPF: clientCpf,
-      'NOME CLIENTE': secOS.nomePessoa || clientName,
-      CLIENTE: secOS.nomePessoa || clientName,
-      NOME: secOS.nomePessoa || clientName,
+      'NOME CLIENTE': (secOS.nomePessoa && !/^benefici[aá]rio\s+[oó]culos/i.test(String(secOS.nomePessoa).trim())) ? secOS.nomePessoa : clientName,
+      CLIENTE: (secOS.nomePessoa && !/^benefici[aá]rio\s+[oó]culos/i.test(String(secOS.nomePessoa).trim())) ? secOS.nomePessoa : clientName,
+      NOME: (secOS.nomePessoa && !/^benefici[aá]rio\s+[oó]culos/i.test(String(secOS.nomePessoa).trim())) ? secOS.nomePessoa : clientName,
       'TITULAR_NOME': clientName,
       'TITULAR_COMPRA': clientName,
       'COMPRADOR_NOME': clientName,
-      PACIENTE: secOS.nomePessoa || secOS.PACIENTE || secOS.NOME_BENEFICIARIO || `Beneficiário Óculos ${idx + 2}`,
-      NOME_BENEFICIARIO: secOS.nomePessoa || secOS.NOME_BENEFICIARIO || secOS.PACIENTE || `Beneficiário Óculos ${idx + 2}`,
-      CLIENTE_BENEFICIARIO: secOS.nomePessoa || secOS.CLIENTE_BENEFICIARIO || `Beneficiário Óculos ${idx + 2}`,
-      nomePessoa: secOS.nomePessoa || `Beneficiário Óculos ${idx + 2}`,
+      PACIENTE: (secOS.nomePessoa && !/^benefici[aá]rio\s+[oó]culos/i.test(String(secOS.nomePessoa).trim())) ? secOS.nomePessoa : ((secOS.PACIENTE && !/^benefici[aá]rio\s+[oó]culos/i.test(String(secOS.PACIENTE).trim())) ? secOS.PACIENTE : clientName),
+      NOME_BENEFICIARIO: (secOS.nomePessoa && !/^benefici[aá]rio\s+[oó]culos/i.test(String(secOS.nomePessoa).trim())) ? secOS.nomePessoa : ((secOS.NOME_BENEFICIARIO && !/^benefici[aá]rio\s+[oó]culos/i.test(String(secOS.NOME_BENEFICIARIO).trim())) ? secOS.NOME_BENEFICIARIO : clientName),
+      CLIENTE_BENEFICIARIO: (secOS.nomePessoa && !/^benefici[aá]rio\s+[oó]culos/i.test(String(secOS.nomePessoa).trim())) ? secOS.nomePessoa : clientName,
+      nomePessoa: (secOS.nomePessoa && !/^benefici[aá]rio\s+[oó]culos/i.test(String(secOS.nomePessoa).trim())) ? secOS.nomePessoa : clientName,
       RESPONSAVEL_LEGAL_INADIMPLENTE: !!osGeneratedData.RESPONSAVEL_LEGAL_INADIMPLENTE,
       RESPONSAVEL_LEGAL_DEBITO: osGeneratedData.RESPONSAVEL_LEGAL_DEBITO || 0,
       TELEFONE: savedClientForOS['WhatsApp'] || savedClientForOS['TELEFONE'] || completedSale?.TELEFONE || '',
@@ -3027,11 +3056,15 @@ const POSRegister = ({
       OD_PERTO_EIXO: secOS.odPertoEixo || '',
       OD_PERTO_DNP: secOS.odPertoDnp || '',
       OD_PERTO_ALT: secOS.odPertoAlt || '',
+      OD_PERTO_DP: secOS.odPertoDp || '',
+      OD_PERTO_OPA: secOS.odPertoOpa || '',
       OE_PERTO_ESF: secOS.oePertoEsf || '',
       OE_PERTO_CIL: secOS.oePertoCil || '',
       OE_PERTO_EIXO: secOS.oePertoEixo || '',
       OE_PERTO_DNP: secOS.oePertoDnp || '',
       OE_PERTO_ALT: secOS.oePertoAlt || '',
+      OE_PERTO_DP: secOS.oePertoDp || '',
+      OE_PERTO_OPA: secOS.oePertoOpa || '',
       OE_DP: secOS.oeDp || '',
       OE_OPA: secOS.oeOpa || '',
       ADICAO: secOS.adicao || '',
