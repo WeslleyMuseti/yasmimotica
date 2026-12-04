@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X, RefreshCw, Calendar, DollarSign, FileText, CheckCircle2,
@@ -143,9 +143,18 @@ const ReparcelamentoOSModal = ({
   const [customSchedule, setCustomSchedule] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // 🛡️ Guarda de sessão aberta: evita que sincronizações em segundo plano do Firestore apaguem os campos do acordo de reparcelamento
+  const initializedReparcKeyRef = useRef(null);
+
   // Inicializa a seleção quando o modal abre
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      initializedReparcKeyRef.current = null;
+      return;
+    }
+    const reparcKey = `${initialOSNumber || ''}|${initialClientName || ''}|${initialRow?.id || initialRow?._id || initialRow?.OS || 'open'}`;
+    if (initializedReparcKeyRef.current === reparcKey) return;
+    initializedReparcKeyRef.current = reparcKey;
 
     const d = new Date();
     d.setDate(d.getDate() + 30);

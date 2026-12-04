@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   ShoppingCart, User, Search, Plus, Trash2, CheckCircle2,
   Printer, DollarSign, CreditCard, QrCode, FileText,
@@ -180,9 +180,15 @@ const POSRegister = ({
   const [customRespName, setCustomRespName] = useState('');
   const [customRespCpf, setCustomRespCpf] = useState('');
 
-  // Sincronizar dados do responsável quando o cliente selecionado mudar
+  // Sincronizar dados do responsável apenas quando o ID/CPF do cliente selecionado mudar (evita apagar digitação em re-renders)
+  const lastSelectedClientKeyRef = useRef(null);
   useEffect(() => {
     if (selectedClient) {
+      const clientKey = String(
+        selectedClient.id || selectedClient._id || selectedClient['CPF / CNPJ'] || selectedClient['CPF'] || selectedClient['Nome Completo'] || selectedClient['NOME'] || ''
+      );
+      if (lastSelectedClientKeyRef.current === clientKey) return;
+      lastSelectedClientKeyRef.current = clientKey;
       const respN = String(
         selectedClient['Responsável Nome'] || 
         selectedClient['Responsável'] || 
@@ -199,6 +205,7 @@ const POSRegister = ({
       setCustomRespName(respN);
       setCustomRespCpf(respC);
     } else {
+      lastSelectedClientKeyRef.current = null;
       setCustomRespName('');
       setCustomRespCpf('');
       setBoletoTitularType('cliente');
@@ -270,6 +277,17 @@ const POSRegister = ({
   const [isOSModalOpen, setIsOSModalOpen] = useState(false);
   const [osPrintData, setOsPrintData] = useState(null);
   const [receiptPrintData, setReceiptPrintData] = useState(null);
+
+  // 🛡️ Referência estável de clientData para o OSGeneratorModal (evita criar novo objeto inline a cada re-render do PDV)
+  const osModalClientData = useMemo(() => {
+    if (!savedClientForOS) return null;
+    return {
+      ...savedClientForOS,
+      itens: completedSale?.itens || savedClientForOS?.itens || cart || [],
+      cart: completedSale?.itens || cart || [],
+      saleId: completedSale?.id
+    };
+  }, [savedClientForOS, completedSale, cart]);
 
   // ─── GESTÃO DE FLUXO DE CAIXA, TURNOS & SANGRIA ──────────────────
   const isVendor = currentUser?.role === 'vendedor';
@@ -5549,16 +5567,11 @@ const POSRegister = ({
       )}
 
       {/* MODAL OFICIAL DE GERAÇÃO DE OS (COM CÓDIGO POR CIDADE: CAJ, REG, JAC, EXT) */}
-      {isOSModalOpen && savedClientForOS && (
+      {isOSModalOpen && osModalClientData && (
         <OSGeneratorModal
           isOpen={isOSModalOpen}
           onClose={() => setIsOSModalOpen(false)}
-          clientData={{
-            ...savedClientForOS,
-            itens: completedSale?.itens || savedClientForOS?.itens || cart || [],
-            cart: completedSale?.itens || cart || [],
-            saleId: completedSale?.id
-          }}
+          clientData={osModalClientData}
           saleData={completedSale}
           selectedCity={normalizeStoreCity(
             completedSale?.selectedCity ||

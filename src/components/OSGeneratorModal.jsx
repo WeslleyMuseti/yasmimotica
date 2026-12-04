@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   X, Save, Printer, User, Eye, FileText, Calendar, DollarSign, 
@@ -625,9 +625,26 @@ const OSGeneratorModal = ({
     return false;
   }, [payments, formData.formaPagamentoRestante, formData.formasPagamento, formData.formaPagamentoEntrada, payMethod, clientData, saleData]);
 
+  // 🛡️ Guarda de sessão aberta: inicializa a OS apenas UMA VEZ ao abrir o modal (ou trocar de cliente/venda),
+  // impedindo que re-renders de sincronização em segundo plano (Firestore / outra loja / objeto inline) apaguem o que o operador está digitando!
+  const initializedSessionKeyRef = useRef(null);
+
   // Inicialização quando clientData abre
   useEffect(() => {
+    if (!isOpen) {
+      initializedSessionKeyRef.current = null;
+      return;
+    }
     if (clientData && isOpen) {
+      const sessionIdentityKey = [
+        String(clientData.id || clientData._id || clientData.CLIENTE_ID || clientData['CPF / CNPJ'] || clientData['CPF'] || clientData['Nome Completo'] || clientData['NOME'] || ''),
+        String(saleData?.id || saleData?._id || clientData.saleId || ''),
+        String(forceNewOS ? 'new' : 'edit')
+      ].join('|');
+      if (initializedSessionKeyRef.current === sessionIdentityKey) {
+        return;
+      }
+      initializedSessionKeyRef.current = sessionIdentityKey;
       setIsManualOSOverride(false);
       const vTotal = clientData['valorTotal'] || 
         (saleData?.['VALOR TOTAL'] ? String(saleData['VALOR TOTAL']) : '') || 

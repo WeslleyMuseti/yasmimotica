@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { 
   History, Calendar, Clock, User, Building, DollarSign, 
   ArrowDownRight, ArrowUpRight, Lock, Unlock, ShoppingCart, 
@@ -109,7 +109,16 @@ export const EditCashMovementModal = ({
   const [detalhes, setDetalhes] = useState(() => movement.detalhes || '');
   const [isSaving, setIsSaving] = useState(false);
 
+  const initializedMovementRef = useRef(null);
+
   useEffect(() => {
+    if (!isOpen || !movement) {
+      initializedMovementRef.current = null;
+      return;
+    }
+    const movKey = String(movement.id || movement._docId || `${movement.tipo}_${movement.dataHora}_${movement.valor}`);
+    if (initializedMovementRef.current === movKey) return;
+    initializedMovementRef.current = movKey;
     if (movement) {
       setTipo((movement.tipo || 'MOVIMENTO').toUpperCase());
       setDataHora(toDateTimeLocalValue(movement.dataHora || movement.DATA));
@@ -121,7 +130,7 @@ export const EditCashMovementModal = ({
       setDespesaCategoria(movement.despesaCategoria || '');
       setDetalhes(movement.detalhes || '');
     }
-  }, [movement]);
+  }, [isOpen, movement]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();

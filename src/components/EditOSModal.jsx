@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   X, 
@@ -291,7 +291,22 @@ const EditOSModal = ({
   const [customDueDates, setCustomDueDates] = useState({});
   const [cashTendered, setCashTendered] = useState('');
 
+  // 🛡️ Guarda de sessão aberta: impede que atualizações em segundo plano do Firestore apaguem os campos enquanto o operador edita a OS
+  const initializedOsKeyRef = useRef(null);
+
   useEffect(() => {
+    if (!isOpen || !osData) {
+      initializedOsKeyRef.current = null;
+      return;
+    }
+    const osSessionKey = String(
+      osData.id || osData._id || osData.saleId ||
+      osData['OS DA VENDA'] || osData['OS'] || osData.numeroOS || osData.osNumber || 'open'
+    );
+    if (initializedOsKeyRef.current === osSessionKey) {
+      return;
+    }
+    initializedOsKeyRef.current = osSessionKey;
     if (osData) {
       const rawNumOS = String(osData['OS DA VENDA'] || osData['OS'] || osData['VENDA_OS'] || osData['OS da COMPRA'] || osData.numeroOS || osData.osNumber || osData['Nº DA OS'] || osData['Num OS'] || '').trim();
       const resolvedUnit = normalizeStoreCity(
@@ -475,7 +490,7 @@ const EditOSModal = ({
     }
     setPayments(initialPays);
   }
-}, [osData]);
+}, [isOpen, osData]);
 
   if (!isOpen || !osData) return null;
 

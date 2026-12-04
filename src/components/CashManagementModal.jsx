@@ -467,7 +467,17 @@ const CashManagementModal = ({
     return null;
   }, [cashMovements, selectedCity]);
 
+  // 🛡️ Guarda de sessão: inicializa data/hora e fundo apenas na abertura (evita resetar digitação se o caixa sincronizar em segundo plano)
+  const initializedCashModalRef = useRef(null);
+
   useEffect(() => {
+    if (!isOpen) {
+      initializedCashModalRef.current = null;
+      return;
+    }
+    const sessionKey = `${modalType || 'ABERTURA'}`;
+    if (initializedCashModalRef.current === sessionKey) return;
+    initializedCashModalRef.current = sessionKey;
     if (isOpen) {
       submitLockRef.current = false;
       const nowStr = getNowDateTimeLocal();

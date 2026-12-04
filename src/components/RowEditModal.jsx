@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { 
   X, Save, FileEdit, PlusCircle, Package, DollarSign, Tag, 
@@ -19,8 +19,17 @@ const RowEditModal = ({
   mode = 'edit' 
 }) => {
   const [formData, setFormData] = useState({});
+  // 🛡️ Guarda de sessão aberta: evita que atualizações em segundo plano do Firestore apaguem a edição da linha
+  const initializedRowKeyRef = useRef(null);
 
   useEffect(() => {
+    if (!isOpen || !rowData) {
+      initializedRowKeyRef.current = null;
+      return;
+    }
+    const rowKey = `${sheetName}|${mode}|${rowData.id || rowData._id || rowData.REFERENCIA_SKU || rowData.OS || rowData['OS DA VENDA'] || 'new'}`;
+    if (initializedRowKeyRef.current === rowKey) return;
+    initializedRowKeyRef.current = rowKey;
     if (rowData) {
       const initialData = {};
       Object.keys(rowData).forEach(key => {
@@ -71,7 +80,7 @@ const RowEditModal = ({
 
       setFormData(initialData);
     }
-  }, [rowData, sheetName]);
+  }, [isOpen, rowData, sheetName, mode]);
 
   const handleChange = (col, value) => {
     setFormData(prev => {

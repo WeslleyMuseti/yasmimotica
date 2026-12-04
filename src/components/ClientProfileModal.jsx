@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { 
   X, User, Phone, MapPin, Calendar, CreditCard, ShoppingBag, PlusCircle, 
@@ -241,8 +241,21 @@ const ClientProfileModal = ({
 
   // Formulário de Edição Interna no Modal
   const [editFormData, setEditFormData] = useState({});
+  // 🛡️ Guarda de sessão: evita que sincronização em segundo plano do Firestore apague o formulário de edição ou saia do modo edição enquanto o usuário digita
+  const initializedProfileKeyRef = useRef(null);
 
   useEffect(() => {
+    if (!isOpen || !clientData) {
+      initializedProfileKeyRef.current = null;
+      return;
+    }
+    const profileKey = String(
+      clientData.id || clientData._id || clientData['CPF / CNPJ'] || clientData['CPF'] || clientData['Nome Completo'] || clientData['NOME'] || 'open'
+    );
+    if (initializedProfileKeyRef.current === profileKey) {
+      return;
+    }
+    initializedProfileKeyRef.current = profileKey;
     if (clientData) {
       setCurrentClient(clientData);
       setEditFormData({

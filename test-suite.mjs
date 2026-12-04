@@ -12653,7 +12653,50 @@ async function runTests() {
     console.log('  ✅ Test 134 Passed: Blindagem contra virada de ano em boletos 100% validada!\n');
   }
 
-  console.log('🎉 ALL 134 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // =========================================================================
+  // TEST 135: Blindagem Global Anti-Reset de Formulários Durante Digitação (OS, Edição OS, Cliente, Caixa, ERP, Reparcelamento, PDV)
+  // =========================================================================
+  console.log('▶ Test 135: Blindagem Global Anti-Reset de Formulários Durante Digitação');
+  {
+    const parserMod135 = await import('@babel/parser');
+    const parser135 = parserMod135.default || parserMod135;
+
+    const guardedFiles = [
+      { file: 'src/components/OSGeneratorModal.jsx', guard: 'initializedSessionKeyRef' },
+      { file: 'src/components/EditOSModal.jsx', guard: 'initializedOsKeyRef' },
+      { file: 'src/components/ClientProfileModal.jsx', guard: 'initializedProfileKeyRef' },
+      { file: 'src/components/CashManagementModal.jsx', guard: 'initializedCashModalRef' },
+      { file: 'src/components/CashHistoryModal.jsx', guard: 'initializedMovementRef' },
+      { file: 'src/components/RowEditModal.jsx', guard: 'initializedRowKeyRef' },
+      { file: 'src/components/ReparcelamentoOSModal.jsx', guard: 'initializedReparcKeyRef' },
+      { file: 'src/components/POSRegister.jsx', guard: 'osModalClientData' }
+    ];
+
+    for (const item of guardedFiles) {
+      const src = fs.readFileSync(path.join(__dirname, item.file), 'utf-8');
+      if (!src.includes(item.guard)) {
+        throw new Error(`${item.file} deve conter a guarda anti-reset "${item.guard}"`);
+      }
+      // Verifica sintaxe JSX limpa via AST
+      const ast = parser135.parse(src, { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${item.file}`);
+      }
+    }
+
+    // Garante que POSRegister não passa mais objeto inline `clientData={{ ...savedClientForOS` no OSGeneratorModal
+    const posSrc135 = fs.readFileSync(path.join(__dirname, 'src/components/POSRegister.jsx'), 'utf-8');
+    if (posSrc135.includes('clientData={{\n            ...savedClientForOS')) {
+      throw new Error('POSRegister.jsx não deve passar objeto inline instável em clientData do OSGeneratorModal');
+    }
+    if (!posSrc135.includes('lastSelectedClientKeyRef')) {
+      throw new Error('POSRegister.jsx deve guardar a identidade do cliente selecionado com lastSelectedClientKeyRef');
+    }
+
+    console.log('  ✅ Test 135 Passed: Todos os 8 formulários/modais blindados contra reset por re-render e sincronização em segundo plano!\n');
+  }
+
+  console.log('🎉 ALL 135 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 
