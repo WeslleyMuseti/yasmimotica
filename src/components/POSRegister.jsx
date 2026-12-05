@@ -29,6 +29,13 @@ import {
   ensureFutureInstallmentDueDate
 } from '../reparcelamentoUtils';
 import { InstagramIcon, WhatsAppIcon } from './SocialMediaButtons';
+import {
+  findMatchingVoucher,
+  getAvailableVouchersForStore,
+  sanitizeVoucherForFirestore,
+  formatVoucherValidityBr,
+  isVoucherExpired
+} from '../voucherUtils';
 
 const cleanVal = (v) => {
   if (v === null || v === undefined || v === '') return 0;
@@ -1243,20 +1250,29 @@ const POSRegister = ({
     return Math.max(0, subtotal - (Number(discount) || 0) - voucherDiscount);
   }, [isCortesia, subtotal, discount, voucherDiscount]);
 
+  const isVoucherFullCover = useMemo(() => {
+    return !isCortesia && appliedVouchers.length > 0 && subtotal > 0 && totalFinal <= 0.005;
+  }, [isCortesia, appliedVouchers, subtotal, totalFinal]);
+
+  const availableVouchersQuickList = useMemo(() => {
+    const activeCity = selectedPOSCity || userFixedCity || currentUser?.city || '';
+    return getAvailableVouchersForStore(vouchersData, activeCity);
+  }, [vouchersData, selectedPOSCity, userFixedCity, currentUser?.city]);
+
   const totalPaid = useMemo(() => {
     return payments.reduce((acc, p) => acc + p.valor, 0);
   }, [payments]);
 
   const remaining = useMemo(() => {
-    if (isCortesia) return 0;
+    if (isCortesia || isVoucherFullCover) return 0;
     return Math.max(0, totalFinal - totalPaid);
-  }, [isCortesia, totalFinal, totalPaid]);
+  }, [isCortesia, isVoucherFullCover, totalFinal, totalPaid]);
 
   const isFullyCovered = useMemo(() => {
-    return isCortesia || (totalFinal > 0 && remaining <= 0.01);
-  }, [isCortesia, totalFinal, remaining]);
+    return isCortesia || isVoucherFullCover || (totalFinal > 0 && remaining <= 0.01);
+  }, [isCortesia, isVoucherFullCover, totalFinal, remaining]);
 
-  // ─── HANDLERS DE VOUCHER / CUPOM (MÚLTIPLOS VOUCHERS E MÚLTIPLOS USOS DO MESMO CUPOM) ───
+  // ─── HANDLERS DE VOUCHER / CUPOM (MÚLTIPLOS VOUCHERS, FAIXAS E PRIORIDADE POR LOJA) ───
   const handleApplyVoucher = (codeParam) => {
     const rawCode = codeParam || voucherCodeInput;
     const code = String(rawCode || '').trim().toUpperCase();
@@ -1266,21 +1282,8 @@ const POSRegister = ({
       return;
     }
 
-    const cleanInput = code.replace(/[^A-Z0-9]/gi, '');
-    const found = vouchersData.find(v => {
-      const c = String(v.CODIGO || v.codigo || v.Codigo || v.CUPOM || v.cupom || v.VOUCHER || v.voucher || v.NOME || v.nome || '').trim().toUpperCase();
-      const cleanC = c.replace(/[^A-Z0-9]/gi, '');
-      if (c === code || (cleanInput && cleanC === cleanInput)) return true;
-      const strippedSeq = code.replace(/[-_]\d+$/, '');
-      const cleanStripped = strippedSeq.replace(/[^A-Z0-9]/gi, '');
-      if (cleanStripped && cleanC === cleanStripped) return true;
-      if (code.includes('-') || code.includes('_')) {
-        const basePart = code.split(/[-_]/)[0];
-        const cleanBase = basePart.replace(/[^A-Z0-9]/gi, '');
-        if (cleanBase && cleanC === cleanBase) return true;
-      }
-      return false;
-    });
+    const activeStoreCity = selectedPOSCity || userFixedCity || currentUser?.city || '';
+    const found = findMatchingVoucher(code, vouchersData, activeStoreCity);
 
     if (!found) {
       setVoucherError(`Voucher "${code}" não encontrado.`);
@@ -1314,12 +1317,9 @@ const POSRegister = ({
     }
 
     const validity = found.VALIDADE || found.validade;
-    if (validity) {
-      const valDate = new Date(validity + 'T23:59:59');
-      if (!isNaN(valDate.getTime()) && new Date() > valDate) {
-        setVoucherError(`Voucher expirou em ${validity}.`);
-        return;
-      }
+    if (validity && isVoucherExpired(found)) {
+      setVoucherError(`Voucher expirou em ${formatVoucherValidityBr(validity)}.`);
+      return;
     }
 
     // 🎟️ Todos os vouchers e cupons ativos da rede Yasmin Ótica são válidos e aceitos em qualquer loja/unidade (Cajati, Registro, Jacupiranga, Venda Externa),
@@ -1553,8 +1553,9 @@ const POSRegister = ({
 
     let effectivePayments = [...payments];
 
-    // 🎁 Modo Cortesia (100% de desconto): tudo zerado, sem exigir entrada/parcelas
+    // 🎁 Modo Cortesia (100% de desconto) OU 🎟️ Coberto 100% por Voucher (ex: Black Solar / Black em Dobro): tudo zerado, sem exigir entrada/parcelas
     const effectiveIsCortesia = Boolean(isCortesia || (totalFinal <= 0.005 && (discount >= subtotal && subtotal > 0)));
+    const effectiveIsVoucher100 = Boolean(!effectiveIsCortesia && appliedVouchers.length > 0 && subtotal > 0 && totalFinal <= 0.005);
     if (effectiveIsCortesia) {
       effectivePayments = [{
         id: `pay_cortesia_${Date.now()}`,
@@ -1563,6 +1564,17 @@ const POSRegister = ({
         valor: 0,
         troco: 0,
         texto: '🎁 Cortesia (100% Desconto): R$ 0,00',
+        parcelas: []
+      }];
+    } else if (effectiveIsVoucher100) {
+      const voucherCodesLabel = appliedVouchers.map(v => v.sequentialCode || v.CODIGO || v.codigo).join(', ');
+      effectivePayments = [{
+        id: `pay_voucher100_${Date.now()}`,
+        metodo: 'voucher',
+        stage: 'entrada',
+        valor: 0,
+        troco: 0,
+        texto: `🎟️ Voucher 100% (${voucherCodesLabel}): R$ 0,00`,
         parcelas: []
       }];
     } else {
@@ -1671,11 +1683,11 @@ const POSRegister = ({
 
     const effectiveTotalFinal = effectiveIsCortesia ? 0 : totalFinal;
     const valorTotalFmt = effectiveTotalFinal.toFixed(2).replace('.', ',');
-    const totalPagoImediato = effectiveIsCortesia
+    const totalPagoImediato = (effectiveIsCortesia || effectiveIsVoucher100)
       ? 0
       : effectivePayments.reduce((acc, p) => {
           const metodoLower = String(p.metodo || '').toLowerCase();
-          if (metodoLower === 'boleto' || metodoLower === 'carne' || metodoLower === 'cortesia' || p.stage === 'restante') {
+          if (metodoLower === 'boleto' || metodoLower === 'carne' || metodoLower === 'cortesia' || metodoLower === 'voucher' || p.stage === 'restante') {
             return acc;
           }
           return acc + (cleanVal(p.valor) || 0);
@@ -1697,6 +1709,7 @@ const POSRegister = ({
     const formatPOSMethodName = (m, parcelas) => {
       const ml = String(m || '').toLowerCase();
       if (ml === 'cortesia') return 'Cortesia (100% Desconto)';
+      if (ml === 'voucher') return 'Voucher 100%';
       if (ml === 'dinheiro') return 'Dinheiro';
       if (ml === 'pix') return 'PIX';
       if (ml === 'debito') return 'Cartão de Débito';
@@ -1704,22 +1717,22 @@ const POSRegister = ({
       if (ml === 'carne' || ml === 'boleto') return parcelas && parcelas.length > 0 ? `Boleto (${parcelas.length}x)` : 'Boleto';
       return m;
     };
-    const entradaMethodsList = effectiveIsCortesia
+    const entradaMethodsList = (effectiveIsCortesia || effectiveIsVoucher100)
       ? []
       : [...new Set(
           effectivePayments
-            .filter(p => p.metodo !== 'carne' && p.metodo !== 'boleto' && p.metodo !== 'cortesia' && p.stage !== 'restante')
+            .filter(p => p.metodo !== 'carne' && p.metodo !== 'boleto' && p.metodo !== 'cortesia' && p.metodo !== 'voucher' && p.stage !== 'restante')
             .map(p => formatPOSMethodName(p.metodo, p.parcelas))
         )];
-    const restanteMethodsList = effectiveIsCortesia
+    const restanteMethodsList = (effectiveIsCortesia || effectiveIsVoucher100)
       ? []
       : [...new Set(
           effectivePayments
             .filter(p => p.metodo === 'carne' || p.metodo === 'boleto' || p.stage === 'restante')
             .map(p => formatPOSMethodName(p.metodo, p.parcelas))
         )];
-    const derivedFormaEntrada = effectiveIsCortesia ? '' : entradaMethodsList.join(' + ');
-    const derivedFormaRestante = effectiveIsCortesia ? '' : restanteMethodsList.join(' + ');
+    const derivedFormaEntrada = (effectiveIsCortesia || effectiveIsVoucher100) ? '' : entradaMethodsList.join(' + ');
+    const derivedFormaRestante = (effectiveIsCortesia || effectiveIsVoucher100) ? '' : restanteMethodsList.join(' + ');
 
     const saleId = `venda_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
 
@@ -2041,15 +2054,21 @@ const POSRegister = ({
           for (const [, group] of voucherGroups.entries()) {
             try {
               const baseV = group.voucher;
+              const liveVList = data?.['VOUCHERS'] || data?.VOUCHERS || [];
+              const freshBaseV = liveVList.find(voucher =>
+                (baseV.id && voucher.id === baseV.id) ||
+                (baseV.CODIGO && String(voucher.CODIGO || voucher.codigo || '').trim().toUpperCase() === String(baseV.CODIGO || baseV.codigo || '').trim().toUpperCase())
+              ) || baseV;
+              const cleanBaseV = sanitizeVoucherForFirestore(freshBaseV);
               const timesUsed = group.usages.length;
-              const currentUsed = parseInt(baseV.QUANTIDADE_USADA || baseV.quantidade_usada || 0, 10);
-              const totalQtd = parseInt(baseV.QUANTIDADE_TOTAL || baseV.quantidade_total || 0, 10);
+              const currentUsed = parseInt(cleanBaseV.QUANTIDADE_USADA || cleanBaseV.quantidade_usada || 0, 10);
+              const totalQtd = parseInt(cleanBaseV.QUANTIDADE_TOTAL || cleanBaseV.quantidade_total || 0, 10);
               const nextUsed = currentUsed + timesUsed;
               const isEsgotado = totalQtd > 0 && nextUsed >= totalQtd;
 
               let existingHistory = [];
               try {
-                const rawH = baseV.HISTORICO_USO || baseV.usos_json || baseV.historico_uso;
+                const rawH = cleanBaseV.HISTORICO_USO || cleanBaseV.usos_json || cleanBaseV.historico_uso;
                 if (typeof rawH === 'string') existingHistory = JSON.parse(rawH);
                 else if (Array.isArray(rawH)) existingHistory = rawH;
               } catch (e) {
@@ -2063,10 +2082,11 @@ const POSRegister = ({
                 const descThisVoucher = tipoDesc === 'PORCENTAGEM'
                   ? Math.round((subtotal * (valDescRaw / 100)) * 100) / 100
                   : valDescRaw;
-                const generatedSeqCode = uItem.sequentialCode || `${String(baseV.CODIGO || baseV.codigo).trim().toUpperCase()}-${String(currentUsed + uIdx + 1).padStart(2, '0')}`;
+                const generatedSeqCode = uItem.sequentialCode || `${String(cleanBaseV.CODIGO || cleanBaseV.codigo).trim().toUpperCase()}-${String(currentUsed + uIdx + 1).padStart(2, '0')}`;
                 return {
                   cliente: clientName,
                   cpf: clientCpf,
+                  loja: city,
                   dataHora: new Date().toLocaleString('pt-BR'),
                   os: newSale?.['OS DA VENDA'] || newSale?.['OS'] || selectedClient?.['OS'] || selectedClient?.['OS DA VENDA'] || 'PDV',
                   codigoGerado: generatedSeqCode,
@@ -2079,16 +2099,16 @@ const POSRegister = ({
               const updatedHistory = [...existingHistory, ...newEntries];
 
               const updatedVoucher = {
-                ...baseV,
+                ...cleanBaseV,
                 QUANTIDADE_USADA: nextUsed,
                 quantidade_usada: nextUsed,
-                STATUS: isEsgotado ? 'Esgotado' : (baseV.STATUS || baseV.status || 'Ativo'),
-                status: isEsgotado ? 'Esgotado' : (baseV.STATUS || baseV.status || 'Ativo'),
+                STATUS: isEsgotado ? 'Esgotado' : (cleanBaseV.STATUS || cleanBaseV.status || 'Ativo'),
+                status: isEsgotado ? 'Esgotado' : (cleanBaseV.STATUS || cleanBaseV.status || 'Ativo'),
                 HISTORICO_USO: JSON.stringify(updatedHistory),
                 historico_uso: JSON.stringify(updatedHistory),
                 usos_json: JSON.stringify(updatedHistory)
               };
-              await withTimeout(onUpdateRow('VOUCHERS', baseV, updatedVoucher), 3000);
+              await withTimeout(onUpdateRow('VOUCHERS', freshBaseV, updatedVoucher), 3000);
             } catch (vErr) {
               console.warn('Aviso ao atualizar cupom/voucher:', vErr);
             }
@@ -2627,36 +2647,91 @@ const POSRegister = ({
         }
       }
 
-      // Atualiza o número de OS real no histórico do voucher se houver
-      if (completedSale?.vouchers && Array.isArray(completedSale.vouchers) && onUpdateRow) {
-        for (const v of completedSale.vouchers) {
-          try {
-            const currentV = (data?.['VOUCHERS'] || data?.VOUCHERS || []).find(voucher =>
-              (v.id && voucher.id === v.id) ||
-              (v.CODIGO && String(voucher.CODIGO).toUpperCase() === String(v.CODIGO).toUpperCase())
-            ) || v;
-            const rawH = currentV.HISTORICO_USO || currentV.usos_json || currentV.historico_uso || v.HISTORICO_USO || v.usos_json;
-            let hist = typeof rawH === 'string' ? JSON.parse(rawH) : (Array.isArray(rawH) ? rawH : []);
-            if (Array.isArray(hist) && hist.length > 0) {
-              const targetEntry = [...hist].reverse().find(entry =>
-                (entry && (entry.os === 'PDV' || !entry.os)) &&
-                (!clientName || entry.cliente === clientName) &&
-                (!v.sequentialCode || entry.codigoGerado === v.sequentialCode)
-              ) || [...hist].reverse().find(entry =>
-                (entry && (entry.os === 'PDV' || !entry.os)) &&
-                (!clientName || entry.cliente === clientName)
-              ) || hist[hist.length - 1];
-              if (targetEntry && (targetEntry.os === 'PDV' || !targetEntry.os)) {
-                targetEntry.os = singleData.numeroOS;
-                if (!targetEntry.codigoGerado && v.sequentialCode) {
-                  targetEntry.codigoGerado = v.sequentialCode;
-                  targetEntry.codigoUtilizado = v.sequentialCode;
+      // Atualiza o número de OS real no histórico do voucher (mesmo se a OS foi alterada em relação ao número pré-gerado no PDV)
+      // e contabiliza vouchers que foram aplicados diretamente dentro do OSGeneratorModal
+      if (onUpdateRow) {
+        const preGenOSNum = String(completedSale?.['OS DA VENDA'] || completedSale?.['OS'] || completedSale?.numeroOS || '').trim();
+        const checkoutVouchers = Array.isArray(completedSale?.vouchers) ? completedSale.vouchers : [];
+
+        if (checkoutVouchers.length > 0) {
+          for (const v of checkoutVouchers) {
+            try {
+              const currentV = (data?.['VOUCHERS'] || data?.VOUCHERS || []).find(voucher =>
+                (v.id && voucher.id === v.id) ||
+                (v.CODIGO && String(voucher.CODIGO).toUpperCase() === String(v.CODIGO).toUpperCase())
+              ) || v;
+              const cleanV = sanitizeVoucherForFirestore(currentV);
+              const rawH = cleanV.HISTORICO_USO || cleanV.usos_json || cleanV.historico_uso || v.HISTORICO_USO || v.usos_json;
+              let hist = typeof rawH === 'string' ? JSON.parse(rawH) : (Array.isArray(rawH) ? rawH : []);
+              if (Array.isArray(hist) && hist.length > 0) {
+                const isReplaceableOS = (entryOs) => !entryOs || entryOs === 'PDV' || (preGenOSNum && String(entryOs).trim().toUpperCase() === preGenOSNum.toUpperCase());
+                const targetEntry = [...hist].reverse().find(entry =>
+                  entry &&
+                  (!v.sequentialCode || entry.codigoGerado === v.sequentialCode) &&
+                  (!clientName || String(entry.cliente || '').trim().toLowerCase() === String(clientName).trim().toLowerCase())
+                ) || [...hist].reverse().find(entry =>
+                  entry && isReplaceableOS(entry.os) &&
+                  (!clientName || String(entry.cliente || '').trim().toLowerCase() === String(clientName).trim().toLowerCase())
+                );
+                if (targetEntry && String(targetEntry.os || '').trim() !== String(singleData.numeroOS || '').trim()) {
+                  targetEntry.os = singleData.numeroOS;
+                  if (!targetEntry.codigoGerado && v.sequentialCode) {
+                    targetEntry.codigoGerado = v.sequentialCode;
+                    targetEntry.codigoUtilizado = v.sequentialCode;
+                  }
+                  await withTimeout(onUpdateRow('VOUCHERS', currentV, {
+                    ...cleanV,
+                    HISTORICO_USO: JSON.stringify(hist),
+                    historico_uso: JSON.stringify(hist),
+                    usos_json: JSON.stringify(hist)
+                  }), 2000);
                 }
-                await withTimeout(onUpdateRow('VOUCHERS', currentV, {
-                  ...currentV,
-                  HISTORICO_USO: JSON.stringify(hist),
-                  historico_uso: JSON.stringify(hist),
-                  usos_json: JSON.stringify(hist)
+              }
+            } catch (e) {}
+          }
+        } else if (singleData.voucher || singleData.VOUCHER) {
+          // Voucher aplicado diretamente no modal da OS (não estava no carrinho do PDV)
+          try {
+            const modalVoucherCode = String(singleData.voucher || singleData.VOUCHER).trim();
+            const liveVList = data?.['VOUCHERS'] || data?.VOUCHERS || [];
+            const matchedV = findMatchingVoucher(modalVoucherCode, liveVList, resolvedSingleUnit);
+            if (matchedV) {
+              const cleanV = sanitizeVoucherForFirestore(matchedV);
+              const rawH = cleanV.HISTORICO_USO || cleanV.usos_json || cleanV.historico_uso;
+              let hist = [];
+              try { hist = typeof rawH === 'string' ? JSON.parse(rawH) : (Array.isArray(rawH) ? rawH : []); } catch {}
+              if (!Array.isArray(hist)) hist = [];
+              const alreadyLogged = hist.some(entry =>
+                entry && (
+                  (entry.os && String(entry.os).trim().toUpperCase() === String(singleData.numeroOS || '').trim().toUpperCase()) ||
+                  (entry.codigoGerado && String(entry.codigoGerado).trim().toUpperCase() === modalVoucherCode.toUpperCase())
+                )
+              );
+              if (!alreadyLogged) {
+                const currentUsed = parseInt(cleanV.QUANTIDADE_USADA || cleanV.quantidade_usada || 0, 10);
+                const totalQtd = parseInt(cleanV.QUANTIDADE_TOTAL || cleanV.quantidade_total || 0, 10);
+                const nextUsed = currentUsed + 1;
+                const isEsgotado = totalQtd > 0 && nextUsed >= totalQtd;
+                const updatedHist = [...hist, {
+                  cliente: clientName,
+                  cpf: clientCpf,
+                  loja: resolvedSingleUnit,
+                  dataHora: new Date().toLocaleString('pt-BR'),
+                  os: singleData.numeroOS,
+                  codigoGerado: modalVoucherCode,
+                  codigoUtilizado: modalVoucherCode,
+                  numeroSequencial: nextUsed,
+                  valorDesconto: cleanVal(singleData.descontoVoucher || singleData.DESCONTO_VOUCHER || 0)
+                }];
+                await withTimeout(onUpdateRow('VOUCHERS', matchedV, {
+                  ...cleanV,
+                  QUANTIDADE_USADA: nextUsed,
+                  quantidade_usada: nextUsed,
+                  STATUS: isEsgotado ? 'Esgotado' : (cleanV.STATUS || cleanV.status || 'Ativo'),
+                  status: isEsgotado ? 'Esgotado' : (cleanV.STATUS || cleanV.status || 'Ativo'),
+                  HISTORICO_USO: JSON.stringify(updatedHist),
+                  historico_uso: JSON.stringify(updatedHist),
+                  usos_json: JSON.stringify(updatedHist)
                 }), 2000);
               }
             }
@@ -3155,37 +3230,90 @@ const POSRegister = ({
       }
     }
 
-    // Atualiza o número de OS no histórico do voucher se houver
-    if (completedSale?.vouchers && Array.isArray(completedSale.vouchers) && onUpdateRow) {
+    // Atualiza o número de OS no histórico do voucher (ou contabiliza voucher aplicado no modal Multi-OS)
+    if (onUpdateRow) {
       const osStr = allLinkedOSNumbers.join(', ');
-      for (const v of completedSale.vouchers) {
-        try {
-          const currentV = (data?.['VOUCHERS'] || data?.VOUCHERS || []).find(voucher =>
-            (v.id && voucher.id === v.id) ||
-            (v.CODIGO && String(voucher.CODIGO).toUpperCase() === String(v.CODIGO).toUpperCase())
-          ) || v;
-          const rawH = currentV.HISTORICO_USO || currentV.usos_json || currentV.historico_uso || v.HISTORICO_USO || v.usos_json;
-          let hist = typeof rawH === 'string' ? JSON.parse(rawH) : (Array.isArray(rawH) ? rawH : []);
-          if (Array.isArray(hist) && hist.length > 0) {
-            const targetEntry = [...hist].reverse().find(entry =>
-              (entry && (entry.os === 'PDV' || !entry.os)) &&
-              (!clientName || entry.cliente === clientName) &&
-              (!v.sequentialCode || entry.codigoGerado === v.sequentialCode)
-            ) || [...hist].reverse().find(entry =>
-              (entry && (entry.os === 'PDV' || !entry.os)) &&
-              (!clientName || entry.cliente === clientName)
-            ) || hist[hist.length - 1];
-            if (targetEntry && (targetEntry.os === 'PDV' || !targetEntry.os)) {
-              targetEntry.os = osStr;
-              if (!targetEntry.codigoGerado && v.sequentialCode) {
-                targetEntry.codigoGerado = v.sequentialCode;
-                targetEntry.codigoUtilizado = v.sequentialCode;
+      const preGenMultiOS = String(completedSale?.['OS DA VENDA'] || completedSale?.['OS'] || completedSale?.numeroOS || '').trim();
+      const checkoutMultiVouchers = Array.isArray(completedSale?.vouchers) ? completedSale.vouchers : [];
+
+      if (checkoutMultiVouchers.length > 0) {
+        for (const v of checkoutMultiVouchers) {
+          try {
+            const currentV = (data?.['VOUCHERS'] || data?.VOUCHERS || []).find(voucher =>
+              (v.id && voucher.id === v.id) ||
+              (v.CODIGO && String(voucher.CODIGO).toUpperCase() === String(v.CODIGO).toUpperCase())
+            ) || v;
+            const cleanV = sanitizeVoucherForFirestore(currentV);
+            const rawH = cleanV.HISTORICO_USO || cleanV.usos_json || cleanV.historico_uso || v.HISTORICO_USO || v.usos_json;
+            let hist = typeof rawH === 'string' ? JSON.parse(rawH) : (Array.isArray(rawH) ? rawH : []);
+            if (Array.isArray(hist) && hist.length > 0) {
+              const isReplaceableOS = (entryOs) => !entryOs || entryOs === 'PDV' || (preGenMultiOS && String(entryOs).trim().toUpperCase() === preGenMultiOS.toUpperCase());
+              const targetEntry = [...hist].reverse().find(entry =>
+                entry &&
+                (!v.sequentialCode || entry.codigoGerado === v.sequentialCode) &&
+                (!clientName || String(entry.cliente || '').trim().toLowerCase() === String(clientName).trim().toLowerCase())
+              ) || [...hist].reverse().find(entry =>
+                entry && isReplaceableOS(entry.os) &&
+                (!clientName || String(entry.cliente || '').trim().toLowerCase() === String(clientName).trim().toLowerCase())
+              );
+              if (targetEntry && String(targetEntry.os || '').trim() !== osStr) {
+                targetEntry.os = osStr;
+                if (!targetEntry.codigoGerado && v.sequentialCode) {
+                  targetEntry.codigoGerado = v.sequentialCode;
+                  targetEntry.codigoUtilizado = v.sequentialCode;
+                }
+                await withTimeout(onUpdateRow('VOUCHERS', currentV, {
+                  ...cleanV,
+                  HISTORICO_USO: JSON.stringify(hist),
+                  historico_uso: JSON.stringify(hist),
+                  usos_json: JSON.stringify(hist)
+                }), 2000);
               }
-              await withTimeout(onUpdateRow('VOUCHERS', currentV, {
-                ...currentV,
-                HISTORICO_USO: JSON.stringify(hist),
-                historico_uso: JSON.stringify(hist),
-                usos_json: JSON.stringify(hist)
+            }
+          } catch (e) {}
+        }
+      } else if (osGeneratedData?.voucher || osGeneratedData?.VOUCHER) {
+        try {
+          const modalVoucherCode = String(osGeneratedData.voucher || osGeneratedData.VOUCHER).trim();
+          const liveVList = data?.['VOUCHERS'] || data?.VOUCHERS || [];
+          const matchedV = findMatchingVoucher(modalVoucherCode, liveVList, city);
+          if (matchedV) {
+            const cleanV = sanitizeVoucherForFirestore(matchedV);
+            const rawH = cleanV.HISTORICO_USO || cleanV.usos_json || cleanV.historico_uso;
+            let hist = [];
+            try { hist = typeof rawH === 'string' ? JSON.parse(rawH) : (Array.isArray(rawH) ? rawH : []); } catch {}
+            if (!Array.isArray(hist)) hist = [];
+            const alreadyLogged = hist.some(entry =>
+              entry && (
+                (entry.os && String(entry.os).trim().toUpperCase() === osStr.toUpperCase()) ||
+                (entry.codigoGerado && String(entry.codigoGerado).trim().toUpperCase() === modalVoucherCode.toUpperCase())
+              )
+            );
+            if (!alreadyLogged) {
+              const currentUsed = parseInt(cleanV.QUANTIDADE_USADA || cleanV.quantidade_usada || 0, 10);
+              const totalQtd = parseInt(cleanV.QUANTIDADE_TOTAL || cleanV.quantidade_total || 0, 10);
+              const nextUsed = currentUsed + 1;
+              const isEsgotado = totalQtd > 0 && nextUsed >= totalQtd;
+              const updatedHist = [...hist, {
+                cliente: clientName,
+                cpf: clientCpf,
+                loja: city,
+                dataHora: new Date().toLocaleString('pt-BR'),
+                os: osStr,
+                codigoGerado: modalVoucherCode,
+                codigoUtilizado: modalVoucherCode,
+                numeroSequencial: nextUsed,
+                valorDesconto: cleanVal(osGeneratedData.descontoVoucher || osGeneratedData.DESCONTO_VOUCHER || 0)
+              }];
+              await withTimeout(onUpdateRow('VOUCHERS', matchedV, {
+                ...cleanV,
+                QUANTIDADE_USADA: nextUsed,
+                quantidade_usada: nextUsed,
+                STATUS: isEsgotado ? 'Esgotado' : (cleanV.STATUS || cleanV.status || 'Ativo'),
+                status: isEsgotado ? 'Esgotado' : (cleanV.STATUS || cleanV.status || 'Ativo'),
+                HISTORICO_USO: JSON.stringify(updatedHist),
+                historico_uso: JSON.stringify(updatedHist),
+                usos_json: JSON.stringify(updatedHist)
               }), 2000);
             }
           }
@@ -4492,6 +4620,35 @@ const POSRegister = ({
                       <span>{voucherError}</span>
                     </div>
                   )}
+                  {availableVouchersQuickList.length > 0 && (
+                    <div className="pt-1">
+                      <span className="text-[9.5px] uppercase font-bold text-slate-500 block mb-1">
+                        Vouchers ativos (clique para aplicar — prioridade {selectedPOSCity || userFixedCity || 'Loja'}):
+                      </span>
+                      <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto pr-0.5">
+                        {availableVouchersQuickList.slice(0, 8).map((v) => {
+                          const vCode = String(v.CODIGO || v.codigo || '').trim().toUpperCase();
+                          const vTipo = String(v.TIPO_DESCONTO || v.tipo_desconto || 'VALOR').toUpperCase();
+                          const vVal = cleanVal(v.VALOR_DESCONTO || v.valor_desconto);
+                          const vTag = vTipo === 'PORCENTAGEM' ? `${vVal}%` : `R$ ${vVal.toFixed(0)}`;
+                          const vUsed = parseInt(v.QUANTIDADE_USADA || v.quantidade_usada || 0, 10);
+                          const vTot = parseInt(v.QUANTIDADE_TOTAL || v.quantidade_total || 0, 10);
+                          return (
+                            <button
+                              key={v.id || vCode}
+                              type="button"
+                              onClick={() => handleApplyVoucher(vCode)}
+                              className="px-2 py-0.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/25 border border-emerald-500/30 text-[10px] font-bold text-emerald-300 transition-all flex items-center gap-1 cursor-pointer"
+                              title={`${v.NOME || vCode} (${v.UNIDADE || 'Todas'}) • ${vUsed}/${vTot || '∞'} usados`}
+                            >
+                              <span className="font-mono font-black">{vCode}</span>
+                              <span className="text-emerald-400/90">({vTag})</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -4641,6 +4798,21 @@ const POSRegister = ({
                   </div>
                   <p className="text-[11px] text-slate-300 leading-relaxed">
                     Valor dos produtos: <strong className="text-white">{fmtMoeda(subtotal)}</strong> • Desconto Cortesia (100%): <strong className="text-pink-300">-{fmtMoeda(discount)}</strong> • Total na OS: <strong className="text-emerald-400">R$ 0,00</strong>. Não gera cobrança no caixa nem parcelas em Contas a Receber.
+                  </p>
+                </div>
+              ) : isVoucherFullCover ? (
+                <div className="p-3.5 rounded-2xl bg-emerald-950/40 border border-emerald-500/40 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black uppercase text-emerald-300 flex items-center gap-1.5">
+                      <Ticket size={14} className="text-emerald-400" />
+                      Coberto 100% por Voucher
+                    </span>
+                    <span className="text-[10px] font-black text-emerald-200 bg-emerald-500/20 px-2 py-0.5 rounded-full border border-emerald-500/40">
+                      Total R$ 0,00
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    Subtotal: <strong className="text-white">{fmtMoeda(subtotal)}</strong> • Desconto Voucher: <strong className="text-emerald-300">-{fmtMoeda(voucherDiscount)}</strong> • Saldo a cobrar: <strong className="text-emerald-400">R$ 0,00</strong>. Pode finalizar direto sem lançar pagamento no caixa.
                   </p>
                 </div>
               ) : (

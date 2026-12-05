@@ -209,6 +209,7 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
   const displayEntrada = resolvedFin.entradaFmt;
   const displayRestante = resolvedFin.restanteFmt;
   const isCortesiaOS = Boolean(resolvedFin.isCortesia);
+  const isVoucherFullOS = Boolean(resolvedFin.isVoucherFullDiscount);
   const displaySubtotalNum = resolvedFin.subtotal || 0;
   const displayDescontoNum = resolvedFin.desconto || 0;
   const displayDescontoVoucherNum = resolvedFin.descontoVoucher || 0;
@@ -891,7 +892,7 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
               ))}
             </tbody>
             <tfoot>
-              {!isSecondary && (displayDescontoTotalNum > 0 || isCortesiaOS) && (
+              {!isSecondary && (displayDescontoTotalNum > 0 || isCortesiaOS || isVoucherFullOS) && (
                 <tr className="bg-slate-50 text-slate-800 border-t border-slate-300">
                   <td colSpan={3} className="text-right py-0.5 px-2 border border-slate-300 text-[8px] font-bold">
                     {displaySubtotalNum > 0 && (
@@ -902,6 +903,10 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
                     <span className="uppercase tracking-wider text-emerald-900 font-black">
                       {isCortesiaOS
                         ? '🎁 Desconto do Produto (Cortesia 100%):'
+                        : isVoucherFullOS
+                        ? `🎟️ Desconto Voucher 100%${(osData.voucher || safeClient['VOUCHER']) ? ` (${osData.voucher || safeClient['VOUCHER']})` : ''}:`
+                        : displayDescontoVoucherNum > 0 && displayDescontoNum <= 0
+                        ? `🎟️ Desconto Voucher${displayDescontoPct > 0 ? ` (${displayDescontoPct}%)` : ''}:`
                         : `Desconto do Produto${displayDescontoPct > 0 ? ` (${displayDescontoPct}%)` : ''}:`}
                     </span>
                   </td>
@@ -912,10 +917,14 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
               )}
               <tr className="bg-slate-100/90 font-black text-slate-950 border-t-2 border-slate-300">
                 <td colSpan={3} className="text-right py-1 px-2 border border-slate-300 uppercase text-[8.5px] tracking-wider text-slate-800">
-                  {isCortesiaOS ? 'Valor Final da OS (Cortesia):' : 'Valor do Produto / Total da Venda:'}
+                  {isCortesiaOS
+                    ? 'Valor Final da OS (Cortesia):'
+                    : isVoucherFullOS
+                    ? 'Valor Final da OS (Quitado por Voucher 100%):'
+                    : 'Valor do Produto / Total da Venda:'}
                 </td>
                 <td colSpan={2} className="text-right py-1 px-2 border border-slate-300 text-[10px] font-black text-slate-950 font-mono">
-                  R$ {formatCurrencyPrint(displayTotal)}{isCortesiaOS ? ' (CORTESIA)' : ''}
+                  R$ {formatCurrencyPrint(displayTotal)}{isCortesiaOS ? ' (CORTESIA)' : isVoucherFullOS ? ' (VOUCHER 100%)' : ''}
                 </td>
               </tr>
             </tfoot>
@@ -953,6 +962,8 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
                   ? '(Cobrança Unificada na OS 1)'
                   : isCortesiaOS
                   ? `🎁 CORTESIA 100% (-R$ ${formatCurrencyPrint(displayDescontoTotalNum || displaySubtotalNum)})`
+                  : isVoucherFullOS
+                  ? `🎟️ VOUCHER 100% (-R$ ${formatCurrencyPrint(displayDescontoTotalNum || displaySubtotalNum)})`
                   : displayDescontoTotalNum > 0
                   ? `Desconto: -R$ ${formatCurrencyPrint(displayDescontoTotalNum)}${displayDescontoPct > 0 ? ` (${displayDescontoPct}%)` : ''}`
                   : 'Valor Total da Venda'}
@@ -1026,6 +1037,10 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
               ) : isCortesiaOS ? (
                 <div className="bg-white border border-pink-400 rounded px-2 py-0.5 text-pink-900 font-black text-[8px] flex items-center gap-1 shadow-xs">
                   <span>🎁 Cortesia (100% de Desconto) — Valor Total: R$ 0,00 | Sem cobrança</span>
+                </div>
+              ) : isVoucherFullOS ? (
+                <div className="bg-white border border-emerald-500 rounded px-2 py-0.5 text-emerald-900 font-black text-[8px] flex items-center gap-1 shadow-xs">
+                  <span>🎟️ Quitado 100% por Voucher{(osData.voucher || safeClient['VOUCHER']) ? ` (${osData.voucher || safeClient['VOUCHER']})` : ''} — Valor a Pagar: R$ 0,00</span>
                 </div>
               ) : (
                 paymentMethodsList.map((methodStr, idx) => (

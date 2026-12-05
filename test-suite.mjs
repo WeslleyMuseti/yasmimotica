@@ -12866,7 +12866,134 @@ async function runTests() {
     console.log('  ✅ Test 137 Passed: Delta Sync incremental, Cache-First real, supressão de eco e Circuit-Breaker validados!\n');
   }
 
-  console.log('🎉 ALL 137 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 138: Vouchers — Matching por Faixa, Prioridade por Loja (Jacupiranga), Checkout 100% Voucher e Higiene Firestore ───
+  {
+    console.log('▶ Test 138: Vouchers — Matching por Faixa, Prioridade por Loja (Jacupiranga), Checkout 100% Voucher e Higiene Firestore');
+
+    const {
+      findMatchingVoucher,
+      getAvailableVouchersForStore,
+      sanitizeVoucherForFirestore,
+      isVoucherExpired,
+      formatVoucherValidityBr
+    } = await import('./src/voucherUtils.js');
+
+    const sampleVouchers = [
+      { id: 'v_exp', CODIGO: 'EX005ATEEX95', NOME: 'EXAME ANTIGO', UNIDADE: 'Todas', STATUS: 'Ativo', TIPO_DESCONTO: 'VALOR', VALOR_DESCONTO: '100', QUANTIDADE_TOTAL: '90', QUANTIDADE_USADA: '1', VALIDADE: '2026-10-06' },
+      { id: 'v_jac_ex', CODIGO: 'EX001ATEEX100', NOME: 'EXAME DE VISTA', UNIDADE: 'Jacupiranga', STATUS: 'Ativo', TIPO_DESCONTO: 'VALOR', VALOR_DESCONTO: '100', QUANTIDADE_TOTAL: '100', QUANTIDADE_USADA: '6', VALIDADE: '' },
+      { id: 'v_caj_ex', CODIGO: 'CEX001ATEEX100', NOME: 'EXAME CAJATI', UNIDADE: 'Cajati', STATUS: 'Ativo', TIPO_DESCONTO: 'VALOR', VALOR_DESCONTO: '100', QUANTIDADE_TOTAL: '100', QUANTIDADE_USADA: '10', VALIDADE: '' },
+      { id: 'v_reg_ex', CODIGO: 'REX001ATEEX100', NOME: 'EXAME REGISTRO', UNIDADE: 'Registro', STATUS: 'Ativo', TIPO_DESCONTO: 'VALOR', VALOR_DESCONTO: '100', QUANTIDADE_TOTAL: '100', QUANTIDADE_USADA: '5', VALIDADE: '' },
+      { id: 'v_jac_bs', CODIGO: 'BS001ATE50J', NOME: 'BLACK SOLAR', UNIDADE: 'Jacupiranga', STATUS: 'Ativo', TIPO_DESCONTO: 'PORCENTAGEM', VALOR_DESCONTO: '100', QUANTIDADE_TOTAL: '50', QUANTIDADE_USADA: '0', VALIDADE: '' },
+      { id: 'v_caj_bs', CODIGO: 'BS001ATE50C', NOME: 'BLACK SOLAR', UNIDADE: 'Cajati', STATUS: 'Ativo', TIPO_DESCONTO: 'PORCENTAGEM', VALOR_DESCONTO: '100', QUANTIDADE_TOTAL: '50', QUANTIDADE_USADA: '2', VALIDADE: '' },
+      { id: 'v_jac_bd', CODIGO: 'BD001ATE50J', NOME: 'BLACK EM DOBRO', UNIDADE: 'Jacupiranga', STATUS: 'Ativo', TIPO_DESCONTO: 'PORCENTAGEM', VALOR_DESCONTO: '100', QUANTIDADE_TOTAL: '50', QUANTIDADE_USADA: '0', VALIDADE: '' },
+      { id: 'v_esg', CODIGO: 'ESGOTADO10', NOME: 'ESGOTADO', UNIDADE: 'Jacupiranga', STATUS: 'Ativo', TIPO_DESCONTO: 'VALOR', VALOR_DESCONTO: '50', QUANTIDADE_TOTAL: '5', QUANTIDADE_USADA: '5', VALIDADE: '' }
+    ];
+
+    // 1. Matching exato, sequencial e individual dentro de faixa (priorizando Jacupiranga e não-expirado)
+    const mExact = findMatchingVoucher('BS001ATE50J', sampleVouchers, 'Jacupiranga');
+    if (mExact?.id !== 'v_jac_bs') throw new Error(`Esperado v_jac_bs para BS001ATE50J, obtido ${mExact?.id}`);
+
+    const mSeq = findMatchingVoucher('EX001ATEEX100-06', sampleVouchers, 'Jacupiranga');
+    if (mSeq?.id !== 'v_jac_ex') throw new Error(`Esperado v_jac_ex para EX001ATEEX100-06, obtido ${mSeq?.id}`);
+
+    const mRangeEx = findMatchingVoucher('EX007', sampleVouchers, 'Jacupiranga');
+    if (mRangeEx?.id !== 'v_jac_ex') throw new Error(`Esperado v_jac_ex (ativo) para EX007 em Jacupiranga (nunca o expirado EX005ATEEX95), obtido ${mRangeEx?.id}`);
+
+    const mRangeBsJ = findMatchingVoucher('BS012J', sampleVouchers, 'Jacupiranga');
+    if (mRangeBsJ?.id !== 'v_jac_bs') throw new Error(`Esperado v_jac_bs para BS012J, obtido ${mRangeBsJ?.id}`);
+
+    const mRangeBsNoSuffix = findMatchingVoucher('BS012', sampleVouchers, 'Jacupiranga');
+    if (mRangeBsNoSuffix?.id !== 'v_jac_bs') throw new Error(`Esperado v_jac_bs para BS012 na loja Jacupiranga, obtido ${mRangeBsNoSuffix?.id}`);
+
+    const mRangeBdJ = findMatchingVoucher('BD05J', sampleVouchers, 'Jacupiranga');
+    if (mRangeBdJ?.id !== 'v_jac_bd') throw new Error(`Esperado v_jac_bd para BD05J, obtido ${mRangeBdJ?.id}`);
+
+    const mRangeCex = findMatchingVoucher('CEX08', sampleVouchers, 'Cajati');
+    if (mRangeCex?.id !== 'v_caj_ex') throw new Error(`Esperado v_caj_ex para CEX08, obtido ${mRangeCex?.id}`);
+
+    const mRangeRex = findMatchingVoucher('REX04', sampleVouchers, 'Registro');
+    if (mRangeRex?.id !== 'v_reg_ex') throw new Error(`Esperado v_reg_ex para REX04, obtido ${mRangeRex?.id}`);
+
+    // 2. Lista rápida de vouchers disponíveis para Jacupiranga (prioriza Jacupiranga, exclui expirados e esgotados)
+    const jacQuick = getAvailableVouchersForStore(sampleVouchers, 'Jacupiranga');
+    if (jacQuick.some(v => v.id === 'v_exp' || v.id === 'v_esg')) {
+      throw new Error('getAvailableVouchersForStore não deve retornar vouchers expirados ou esgotados');
+    }
+    if (!['v_jac_ex', 'v_jac_bs', 'v_jac_bd'].includes(jacQuick[0]?.id)) {
+      throw new Error(`Primeiro voucher sugerido para Jacupiranga deve ser da própria loja, obtido ${jacQuick[0]?.id}`);
+    }
+
+    // 3. Validade e formatação BR
+    if (!isVoucherExpired('2026-10-06')) throw new Error('2026-10-06 deveria ser considerado expirado');
+    if (formatVoucherValidityBr('2026-10-06') !== '06/10/2026') throw new Error('formatVoucherValidityBr deve formatar DD/MM/AAAA');
+
+    // 4. Sanitização antes de gravar no Firestore
+    const sanitized = sanitizeVoucherForFirestore({
+      id: 'v_jac_bs',
+      CODIGO: 'BS001ATE50J',
+      QUANTIDADE_USADA: 1,
+      sequentialCode: 'BS001ATE50J-01',
+      sequenceNumber: 1,
+      progressLabel: '01 de 50',
+      calculatedDiscount: 220,
+      matchedInputCode: 'BS012J'
+    });
+    if ('sequentialCode' in sanitized || 'progressLabel' in sanitized || 'calculatedDiscount' in sanitized || 'matchedInputCode' in sanitized) {
+      throw new Error('sanitizeVoucherForFirestore deve remover campos temporários de UI antes de salvar no Firestore');
+    }
+
+    // 5. Cálculo financeiro de OS quitada 100% por Voucher (não infla total de volta nem marca como Cortesia)
+    const { resolveOSFinancials: resolveOSFin138 } = await import('./src/reparcelamentoUtils.js');
+    const finVoucher100 = resolveOSFin138({
+      SUBTOTAL: 220,
+      DESCONTO: 0,
+      DESCONTO_VOUCHER: 220,
+      'VALOR TOTAL': '0,00',
+      'VALOR ENTRADA': '0,00',
+      RESTANTE: '0,00',
+      VOUCHER: 'BS001ATE50J-01',
+      FORMAS_PAGAMENTO: '🎟️ Voucher 100% (BS001ATE50J-01): R$ 0,00',
+      isCortesia: false,
+      itens: [{ nome: 'Óculos Solar', qtd: 1, preco: 220 }]
+    }, {});
+    if (finVoucher100.total !== 0 || finVoucher100.entrada !== 0 || finVoucher100.restante !== 0) {
+      throw new Error(`OS 100% Voucher deve manter total/entrada/restante em 0, obtido total=${finVoucher100.total}`);
+    }
+    if (!finVoucher100.isVoucherFullDiscount || finVoucher100.isCortesia || !finVoucher100.isFreeOrder) {
+      throw new Error(`OS 100% Voucher deve ter isVoucherFullDiscount=true, isCortesia=false, isFreeOrder=true`);
+    }
+    if (finVoucher100.descontoVoucher !== 220) {
+      throw new Error(`OS 100% Voucher deve preservar descontoVoucher=220, obtido ${finVoucher100.descontoVoucher}`);
+    }
+
+    // 6. Verificações estruturais e AST nos arquivos alterados
+    const posCode138 = fs.readFileSync(path.join(__dirname, 'src/components/POSRegister.jsx'), 'utf-8');
+    const osModalCode138 = fs.readFileSync(path.join(__dirname, 'src/components/OSGeneratorModal.jsx'), 'utf-8');
+    const printCode138 = fs.readFileSync(path.join(__dirname, 'src/components/PrintableOS.jsx'), 'utf-8');
+
+    if (!posCode138.includes('isVoucherFullCover') || !posCode138.includes('sanitizeVoucherForFirestore')) {
+      throw new Error('POSRegister.jsx deve conter fluxo isVoucherFullCover e sanitizeVoucherForFirestore');
+    }
+    if (!osModalCode138.includes('findMatchingVoucher') || !osModalCode138.includes('availableVouchersOS')) {
+      throw new Error('OSGeneratorModal.jsx deve usar findMatchingVoucher e exibir availableVouchersOS');
+    }
+    if (!printCode138.includes('isVoucherFullOS')) {
+      throw new Error('PrintableOS.jsx deve tratar exibição dedicada para isVoucherFullOS');
+    }
+
+    const parserMod138 = await import('@babel/parser');
+    const parser138 = parserMod138.default || parserMod138;
+    for (const f of ['src/voucherUtils.js', 'src/reparcelamentoUtils.js', 'src/components/POSRegister.jsx', 'src/components/OSGeneratorModal.jsx', 'src/components/PrintableOS.jsx']) {
+      const ast = parser138.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${f}`);
+      }
+    }
+
+    console.log('  ✅ Test 138 Passed: Matching por faixa, prioridade por loja, checkout 100% voucher e higiene Firestore validados!\n');
+  }
+
+  console.log('🎉 ALL 138 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

@@ -214,6 +214,12 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
     formasPgto.includes('cortesia')
   );
 
+  const rawVoucherCode = String(
+    p.voucher ?? p['VOUCHER'] ?? pRaw.voucher ?? pRaw['VOUCHER'] ??
+    s.voucher ?? s['VOUCHER'] ?? sRaw.voucher ?? sRaw['VOUCHER'] ?? ''
+  ).trim();
+  const hasVoucherCode = Boolean(rawVoucherCode);
+
   const baseGrossForCortesia = Math.max(subtotalDeclared, itensSum);
   const isFullDiscountZero =
     totalNum <= 0 &&
@@ -221,20 +227,34 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
     restanteNum <= 0 &&
     (
       descontoPercentualNum >= 100 ||
-      (descontoTotalNum > 0 && baseGrossForCortesia > 0 && descontoTotalNum >= baseGrossForCortesia - 0.05)
+      (descontoTotalNum > 0 && baseGrossForCortesia > 0 && descontoTotalNum >= baseGrossForCortesia - 0.05) ||
+      (hasVoucherCode && formasPgto.includes('voucher'))
     );
 
-  const isCortesia = explicitCortesiaFlag || isFullDiscountZero;
+  const isVoucherFullDiscount = Boolean(
+    !explicitCortesiaFlag &&
+    isFullDiscountZero &&
+    (
+      (descontoVoucherNum > 0 && (baseGrossForCortesia <= 0 || descontoVoucherNum >= baseGrossForCortesia - 0.05 || descontoVoucherNum >= descontoManualNum)) ||
+      (hasVoucherCode && formasPgto.includes('voucher'))
+    )
+  );
+
+  const isCortesia = explicitCortesiaFlag || (isFullDiscountZero && !isVoucherFullDiscount);
 
   // ─── REGRAS MATEMÁTICAS INQUEBRÁVEIS ─────────────────────────────
-  // 0. Se for Cortesia (100% de desconto), TODOS os valores financeiros da OS ficam rigorosamente R$ 0,00
-  if (isCortesia) {
+  // 0. Se for Cortesia ou Voucher 100%, TODOS os valores a cobrar da OS ficam rigorosamente R$ 0,00
+  if (isCortesia || isVoucherFullDiscount) {
     totalNum = 0;
     entradaNum = 0;
     restanteNum = 0;
     if (descontoTotalNum <= 0 && baseGrossForCortesia > 0) {
-      descontoManualNum = baseGrossForCortesia;
-      descontoTotalNum = baseGrossForCortesia;
+      if (isVoucherFullDiscount) {
+        descontoTotalNum = baseGrossForCortesia;
+      } else {
+        descontoManualNum = baseGrossForCortesia;
+        descontoTotalNum = baseGrossForCortesia;
+      }
     }
   } else {
     // A. Se o total está zerado ou menor que a soma de Entrada + Restante:
@@ -312,7 +332,7 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
   const effectiveSubtotal = descontoTotalNum > 0
     ? Math.max(subtotalDeclared, itensSum, +(totalNum + descontoTotalNum).toFixed(2))
     : (subtotalDeclared > 0 ? subtotalDeclared : (itensSum > 0 ? itensSum : totalNum));
-  const effectiveDescontoPercentual = isCortesia
+  const effectiveDescontoPercentual = (isCortesia || isVoucherFullDiscount)
     ? 100
     : (descontoPercentualNum > 0
         ? descontoPercentualNum
@@ -334,13 +354,14 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
     subtotalFmt: formatMoneyBr(effectiveSubtotal),
     desconto: descontoManualNum,
     descontoFmt: formatMoneyBr(descontoManualNum),
-    descontoVoucher: descontoVoucherNum,
-    descontoVoucherFmt: formatMoneyBr(descontoVoucherNum),
+    descontoVoucher: descontoVoucherNum > 0 ? descontoVoucherNum : (isVoucherFullDiscount ? descontoTotalNum : 0),
+    descontoVoucherFmt: formatMoneyBr(descontoVoucherNum > 0 ? descontoVoucherNum : (isVoucherFullDiscount ? descontoTotalNum : 0)),
     descontoTotal: descontoTotalNum,
     descontoTotalFmt: formatMoneyBr(descontoTotalNum),
     descontoPercentual: effectiveDescontoPercentual,
     isCortesia,
-    isFreeOrder: isCortesia || (totalNum <= 0 && entradaNum <= 0 && restanteNum <= 0),
+    isVoucherFullDiscount,
+    isFreeOrder: isCortesia || isVoucherFullDiscount || (totalNum <= 0 && entradaNum <= 0 && restanteNum <= 0),
     hasEntrada: entradaNum > 0,
     hasRestante: restanteNum > 0
   };

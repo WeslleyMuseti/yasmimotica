@@ -16,6 +16,12 @@ import {
   enforceCityOSPrefix,
   resolveDistinctResponsible
 } from '../reparcelamentoUtils';
+import {
+  findMatchingVoucher,
+  getAvailableVouchersForStore,
+  formatVoucherValidityBr,
+  isVoucherExpired
+} from '../voucherUtils';
 
 const parseCurrency = (val) => {
   if (val === null || val === undefined || val === '') return 0;
@@ -102,6 +108,7 @@ const parseInitialPayments = (clientData, saleData = {}) => {
   }
 
   lines.forEach((line, idx) => {
+    if (/voucher\s*100%|cortesia/i.test(line)) return;
     let method = 'Dinheiro';
     if (/pix/i.test(line)) method = 'PIX';
     else if (/d[eé]bito/i.test(line)) method = 'Débito';
@@ -1381,6 +1388,11 @@ const OSGeneratorModal = ({
   };
 
   // 🎟️ Aplicação de Voucher / Cupom Promocional na OS
+  const availableVouchersOS = useMemo(
+    () => getAvailableVouchersForStore(vouchersData, selectedCity),
+    [vouchersData, selectedCity]
+  );
+
   const handleApplyVoucherOS = (codeParam) => {
     const rawCode = codeParam || voucherCodeInput;
     const code = String(rawCode || '').trim().toUpperCase();
@@ -1390,21 +1402,7 @@ const OSGeneratorModal = ({
       return;
     }
 
-    const cleanInput = code.replace(/[^A-Z0-9]/gi, '');
-    const found = vouchersData.find(v => {
-      const c = String(v.CODIGO || v.codigo || v.Codigo || v.CUPOM || v.cupom || v.VOUCHER || v.voucher || v.NOME || v.nome || '').trim().toUpperCase();
-      const cleanC = c.replace(/[^A-Z0-9]/gi, '');
-      if (c === code || (cleanInput && cleanC === cleanInput)) return true;
-      const strippedSeq = code.replace(/[-_]\d+$/, '');
-      const cleanStripped = strippedSeq.replace(/[^A-Z0-9]/gi, '');
-      if (cleanStripped && cleanC === cleanStripped) return true;
-      if (code.includes('-') || code.includes('_')) {
-        const basePart = code.split(/[-_]/)[0];
-        const cleanBase = basePart.replace(/[^A-Z0-9]/gi, '');
-        if (cleanBase && cleanC === cleanBase) return true;
-      }
-      return false;
-    });
+    const found = findMatchingVoucher(code, vouchersData, selectedCity);
 
     if (!found) {
       setVoucherError(`Voucher "${code}" não encontrado no sistema.`);
@@ -1417,10 +1415,6 @@ const OSGeneratorModal = ({
       return;
     }
 
-    // 🎟️ Todos os vouchers e cupons ativos da rede Yasmin Ótica são válidos e aceitos em qualquer loja/unidade (Cajati, Registro, Jacupiranga, Venda Externa),
-    // garantindo que cupons de ações externas, campanhas ou de outras filiais sejam sempre aceitos no balcão sem travar o cliente.
-    const store = String(found.UNIDADE || found.unidade || found.LOJA || found.loja || found.CIDADE || found.cidade || 'Todas').trim();
-
     const totalQtd = parseInt(found.QUANTIDADE_TOTAL || found.quantidade_total || 0, 10);
     const usedQtd = parseInt(found.QUANTIDADE_USADA || found.quantidade_usada || 0, 10);
     if (totalQtd > 0 && usedQtd >= totalQtd) {
@@ -1429,12 +1423,9 @@ const OSGeneratorModal = ({
     }
 
     const validity = found.VALIDADE || found.validade;
-    if (validity) {
-      const valDate = new Date(validity + 'T23:59:59');
-      if (!isNaN(valDate.getTime()) && new Date() > valDate) {
-        setVoucherError(`Voucher expirou em ${validity}.`);
-        return;
-      }
+    if (isVoucherExpired(validity)) {
+      setVoucherError(`Voucher expirou em ${formatVoucherValidityBr(validity)}.`);
+      return;
     }
 
     const nextNum = usedQtd + 1;
@@ -1444,13 +1435,15 @@ const OSGeneratorModal = ({
     const valDescRaw = parseCurrency(found.VALOR_DESCONTO || found.valor_desconto || 0);
     
     const curTotal = parseCurrency(formData.valorTotal) || 0;
-    const descAmount = (tipo === 'PORCENTAGEM' || tipo === 'PERCENTUAL' || tipo === '%')
+    const rawDescAmount = (tipo === 'PORCENTAGEM' || tipo === 'PERCENTUAL' || tipo === '%')
       ? Math.round((curTotal * (valDescRaw / 100)) * 100) / 100
       : valDescRaw;
+    const descAmount = curTotal > 0 ? Math.min(curTotal, rawDescAmount) : rawDescAmount;
 
-    const newTotal = Math.max(0, curTotal - descAmount);
-    const entrada = parseCurrency(formData.valorEntrada) || 0;
-    const newRest = Math.max(0, newTotal - entrada);
+    const newTotal = Math.max(0, +(curTotal - descAmount).toFixed(2));
+    const isFullVoucherCover = curTotal > 0 && newTotal <= 0;
+    const entrada = isFullVoucherCover ? 0 : (parseCurrency(formData.valorEntrada) || 0);
+    const newRest = isFullVoucherCover ? 0 : Math.max(0, +(newTotal - entrada).toFixed(2));
 
     setAppliedVoucherInfo({
       voucher: found,
@@ -1462,12 +1455,26 @@ const OSGeneratorModal = ({
         : `-R$ ${formatCurrency(descAmount)}`
     });
 
+    if (isFullVoucherCover) {
+      setPayments([]);
+    }
+
     setFormData(prev => ({
       ...prev,
       voucher: seqCode,
+      subtotal: curTotal > 0 ? formatCurrency(curTotal) : prev.subtotal,
+      SUBTOTAL: curTotal > 0 ? curTotal : prev.SUBTOTAL,
       descontoVoucher: formatCurrency(descAmount),
+      DESCONTO_VOUCHER: descAmount,
       valorTotal: formatCurrency(newTotal),
-      restante: formatCurrency(newRest)
+      valorEntrada: isFullVoucherCover ? '0,00' : prev.valorEntrada,
+      restante: formatCurrency(newRest),
+      ...(isFullVoucherCover ? {
+        formasPagamento: `🎟️ Voucher 100% (${seqCode}): R$ 0,00`,
+        formaPagamentoEntrada: '',
+        formaPagamentoRestante: '',
+        parcelas: []
+      } : {})
     }));
 
     setVoucherCodeInput('');
@@ -1487,8 +1494,10 @@ const OSGeneratorModal = ({
       ...prev,
       voucher: '',
       descontoVoucher: '0,00',
+      DESCONTO_VOUCHER: 0,
       valorTotal: formatCurrency(restoredTotal),
-      restante: formatCurrency(restoredRest)
+      restante: formatCurrency(restoredRest),
+      ...(/voucher\s*100%/i.test(String(prev.formasPagamento || '')) ? { formasPagamento: '' } : {})
     }));
   };
 
@@ -2825,7 +2834,7 @@ const OSGeneratorModal = ({
                                 handleApplyVoucherOS();
                               }
                             }}
-                            placeholder="Digite o código do voucher (ex: PROMO50, VERAO10)..."
+                            placeholder="Digite o código (ex: EX007, BS012J, EX001ATEEX100)..."
                             className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold uppercase text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-500/50"
                           />
                           <button
@@ -2837,6 +2846,36 @@ const OSGeneratorModal = ({
                             <span>Aplicar</span>
                           </button>
                         </div>
+                        {availableVouchersOS.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 pt-1">
+                            <span className="text-[10px] text-slate-400 font-semibold mr-0.5">Ativos ({selectedCity || 'Rede'}):</span>
+                            {availableVouchersOS.slice(0, 6).map((v) => {
+                              const vCode = String(v.CODIGO || v.codigo || '').trim().toUpperCase();
+                              const vTipo = String(v.TIPO_DESCONTO || v.tipo_desconto || 'VALOR').toUpperCase();
+                              const vVal = parseCurrency(v.VALOR_DESCONTO || v.valor_desconto || 0);
+                              const vBadge = (vTipo === 'PORCENTAGEM' || vTipo === 'PERCENTUAL' || vTipo === '%')
+                                ? `${vVal}%`
+                                : `R$ ${vVal.toFixed(0)}`;
+                              const vStore = String(v.UNIDADE || v.unidade || 'Todas').trim();
+                              const isCurrentStore = vStore.toLowerCase() === String(selectedCity || '').trim().toLowerCase();
+                              return (
+                                <button
+                                  key={v.id || vCode}
+                                  type="button"
+                                  onClick={() => handleApplyVoucherOS(vCode)}
+                                  title={`${v.NOME || v.nome || vCode} (${vStore})`}
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold transition-all cursor-pointer border ${
+                                    isCurrentStore
+                                      ? 'bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border-emerald-500/50'
+                                      : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-700'
+                                  }`}
+                                >
+                                  🎟️ {vCode} ({vBadge})
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                         {voucherError && (
                           <div className="text-[11px] text-rose-400 font-medium flex items-center gap-1">
                             <AlertTriangle size={11} className="shrink-0" />
