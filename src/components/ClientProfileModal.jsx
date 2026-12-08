@@ -24,6 +24,13 @@ import {
   ensureInstallmentPaidStatus,
   resolveDistinctResponsible
 } from '../reparcelamentoUtils';
+import {
+  buildSanitizedClientUpdate,
+  checkClientDuplicate,
+  extractClientEditFormValues,
+  estimateFirestoreDocBytes,
+  FIRESTORE_SAFE_DOC_BYTES
+} from '../clientEditUtils';
 
 const formatCPF_CNPJ = (val) => {
   if (!val) return 'Não informado';
@@ -93,6 +100,7 @@ const ClientProfileModal = ({
   isOpen, 
   onClose, 
   clientData, 
+  clientsData = [],
   clientHistory = [], 
   onUpdateStatus, 
   onUpdateClient,
@@ -112,6 +120,7 @@ const ClientProfileModal = ({
 }) => {
   const [currentClient, setCurrentClient] = useState(clientData);
   const [isEditing, setIsEditing] = useState(false);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [isAddingPurchase, setIsAddingPurchase] = useState(false);
   const [isRegisteringPayment, setIsRegisteringPayment] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState('');
@@ -258,65 +267,53 @@ const ClientProfileModal = ({
     initializedProfileKeyRef.current = profileKey;
     if (clientData) {
       setCurrentClient(clientData);
-      setEditFormData({
-        id: clientData.id || clientData['_id'] || undefined,
-        'Nome Completo': clientData['Nome Completo'] || clientData['NOME'] || clientData['Nome'] || '',
-        'Data de Nascimento': clientData['Data de Nascimento'] || clientData['DATA NASCIMENTO'] || clientData['Dt. Nasc.'] || '',
-        'CPF / CNPJ': clientData['CPF / CNPJ'] || clientData['CPF'] || clientData['CNPJ'] || '',
-        'RG': clientData['RG'] || clientData['rg'] || '',
-        'WhatsApp': clientData['WhatsApp'] || clientData['TELEFONE'] || clientData['TELEFONE CLIENTE'] || clientData['Celular'] || '',
-        'Nome Referência 1': clientData['Nome Referência 1'] || clientData['Nome Ref. 1'] || clientData['NOME_REF_1'] || '',
-        'Referência 1': clientData['Referência 1'] || clientData['REFERENCIA 1'] || '',
-        'Parentesco Ref. 1': clientData['Parentesco Ref. 1'] || clientData['PARENTESCO REF. 1'] || '',
-        'Nome Referência 2': clientData['Nome Referência 2'] || clientData['Nome Ref. 2'] || clientData['NOME_REF_2'] || '',
-        'Referência 2': clientData['Referência 2'] || clientData['REFERENCIA 2'] || '',
-        'Parentesco Ref. 2': clientData['Parentesco Ref. 2'] || clientData['PARENTESCO REF. 2'] || '',
-        'E-mail': clientData['E-mail'] || clientData['EMAIL'] || '',
-        'Instagram': clientData['Instagram'] || clientData['INSTAGRAM'] || '',
-        'Facebook': clientData['Facebook'] || clientData['FACEBOOK'] || '',
-        'TikTok': clientData['TikTok'] || clientData['TIKTOK'] || '',
-        'CEP': clientData['CEP'] || '',
-        'Rua': clientData['Rua'] || clientData['RUA'] || clientData['ENDEREÇO'] || '',
-        'Número': clientData['Número'] || clientData['NUMERO'] || clientData['Nº'] || '',
-        'Bairro': clientData['Bairro'] || clientData['BAIRRO'] || '',
-        'Cidade': clientData['Cidade'] || clientData['CIDADE'] || clientData['UNIDADE'] || '',
-        'Estado': clientData['Estado'] || clientData['ESTADO'] || clientData['UF'] || '',
-        'Responsável Nome': clientData['Responsável Nome'] || clientData['Responsável'] || clientData['RESPONSAVEL'] || '',
-        'Responsável Data de Nascimento': clientData['Responsável Data de Nascimento'] || '',
-        'Responsável CPF': clientData['Responsável CPF'] || clientData['RESPONSAVEL_CPF'] || '',
-        'Responsável RG': clientData['Responsável RG'] || clientData['RESPONSAVEL_RG'] || '',
-        'Responsável WhatsApp': clientData['Responsável WhatsApp'] || clientData['RESPONSAVEL_WHATSAPP'] || '',
-        'Responsável Nome Referência 1': clientData['Responsável Nome Referência 1'] || clientData['Responsável Nome Ref. 1'] || clientData['RESPONSAVEL_NOME_REF_1'] || '',
-        'Responsável Referência 1': clientData['Responsável Referência 1'] || '',
-        'Responsável Parentesco Ref. 1': clientData['Responsável Parentesco Ref. 1'] || '',
-        'Responsável Nome Referência 2': clientData['Responsável Nome Referência 2'] || clientData['Responsável Nome Ref. 2'] || clientData['RESPONSAVEL_NOME_REF_2'] || '',
-        'Responsável Referência 2': clientData['Responsável Referência 2'] || '',
-        'Responsável Parentesco Ref. 2': clientData['Responsável Parentesco Ref. 2'] || '',
-        'Responsável Instagram': clientData['Responsável Instagram'] || '',
-        'Responsável Facebook': clientData['Responsável Facebook'] || '',
-        'Responsável TikTok': clientData['Responsável TikTok'] || '',
-        'Responsável CEP': clientData['Responsável CEP'] || '',
-        'Responsável Rua': clientData['Responsável Rua'] || clientData['RESPONSAVEL_RUA'] || '',
-        'Responsável Número': clientData['Responsável Número'] || '',
-        'Responsável Bairro': clientData['Responsável Bairro'] || '',
-        'Responsável Cidade': clientData['Responsável Cidade'] || '',
-        'Responsável Estado': clientData['Responsável Estado'] || '',
-        // Documentos e Comprovantes Anexados
-        'Foto Documento Cliente': clientData['Foto Documento Cliente'] || clientData['fotoDocumentoCliente'] || clientData['FOTO_DOCUMENTO_CLIENTE'] || '',
-        'Foto Comprovante Residência Cliente': clientData['Foto Comprovante Residência Cliente'] || clientData['fotoComprovanteResidenciaCliente'] || clientData['FOTO_COMPROVANTE_CLIENTE'] || '',
-        'Foto Documento Responsável': clientData['Foto Documento Responsável'] || clientData['fotoDocumentoResponsavel'] || clientData['FOTO_DOCUMENTO_RESPONSAVEL'] || '',
-        'Foto Comprovante Residência Responsável': clientData['Foto Comprovante Residência Responsável'] || clientData['fotoComprovanteResidenciaResponsavel'] || clientData['FOTO_COMPROVANTE_RESPONSAVEL'] || '',
-        'Marca de Lente': clientData['Marca de Lente'] || clientData['LENTE'] || '',
-        'Modelo de Armação': clientData['Modelo de Armação'] || clientData['ARMAÇÃO'] || '',
-        'Status de Pagamento': clientData['Status de Pagamento'] || clientData['STATUS'] || 'Em dia',
-        'Valor Devido': clientData['Valor Devido'] || clientData['VALOR DEVIDO'] || '',
-        'Data de Vencimento': clientData['Data de Vencimento'] || clientData['DATA VENCIMENTO'] || ''
-      });
+      setEditFormData(extractClientEditFormValues(clientData));
       setIsEditing(false);
       setIsRegisteringPayment(false);
       setIsAddingPurchase(false);
     }
   }, [clientData, isOpen]);
+
+  // Ressincroniza editFormData a partir do currentClient mais recente ao entrar em modo edição
+  // (impede que documentos/anexos recém-enviados na visualização sejam apagados ao editar cadastro)
+  const handleEnterEditMode = () => {
+    setEditFormData(extractClientEditFormValues(currentClient || clientData || {}));
+    setIsEditing(true);
+  };
+
+  const handleInlineDocumentChange = async (fieldKey, val) => {
+    const baseClient = currentClient || clientData || {};
+    const updated = buildSanitizedClientUpdate(baseClient, { [fieldKey]: val || '' });
+
+    const payloadBytes = estimateFirestoreDocBytes(updated);
+    if (payloadBytes > FIRESTORE_SAFE_DOC_BYTES) {
+      const kb = Math.round(payloadBytes / 1024);
+      alert(`Não foi possível anexar: o cadastro com os documentos ficou com ${kb} KB (limite seguro: 950 KB). Escolha uma foto ou arquivo menor.`);
+      return;
+    }
+
+    let saveResult = { ok: true, synced: true, queued: false };
+    try {
+      if (onUpdateClient) {
+        const res = await onUpdateClient({ oldRow: baseClient, newRow: updated });
+        if (res && typeof res === 'object') saveResult = res;
+      } else if (onUpdateRow) {
+        const res = await onUpdateRow('CLIENTES_CADASTRADOS', baseClient, updated);
+        if (res && typeof res === 'object') saveResult = res;
+      }
+    } catch (err) {
+      alert(err?.message || 'Erro ao salvar documento do cliente.');
+      return;
+    }
+
+    if (saveResult.ok === false) {
+      alert(saveResult.error || 'Erro ao salvar documento do cliente.');
+      return;
+    }
+
+    setCurrentClient(updated);
+    setEditFormData(prev => ({ ...prev, [fieldKey]: val || '' }));
+  };
 
   const [newPurchase, setNewPurchase] = useState({
     'DATA  DA VENDA': new Date().toISOString().split('T')[0],
@@ -1035,56 +1032,87 @@ const ClientProfileModal = ({
         value = value.replace(/(\d)(\d{4})$/, '$1-$2');
       }
       value = value.slice(0, 15);
+    } else if (name === 'E-mail') {
+      value = value.toLowerCase().replace(/\s/g, '');
+    } else if (name === 'Instagram' || name === 'TikTok' || name === 'Responsável Instagram' || name === 'Responsável TikTok') {
+      if (value.length > 0 && !value.startsWith('@')) {
+        value = '@' + value.replace(/@/g, '');
+      }
+      if (value === '@') value = '';
     }
     setEditFormData(prev => ({ ...prev, [name]: value }));
   };
 
-  const handleSaveEdit = (e) => {
+  const handleSaveEdit = async (e) => {
     e.preventDefault();
-    const cleanNome = editFormData['Nome Completo'] || editFormData['NOME'] || currentClient['Nome Completo'] || currentClient['NOME'] || '';
-    const cleanCpf = editFormData['CPF / CNPJ'] || editFormData['CPF'] || currentClient['CPF / CNPJ'] || currentClient['CPF'] || '';
-    const cleanTel = editFormData['WhatsApp'] || editFormData['TELEFONE'] || currentClient['WhatsApp'] || currentClient['TELEFONE'] || '';
-    const cleanRua = editFormData['Rua'] || editFormData['RUA'] || editFormData['ENDEREÇO'] || '';
-    const cleanCid = editFormData['Cidade'] || editFormData['CIDADE'] || '';
-    const cleanEst = editFormData['Estado'] || editFormData['ESTADO'] || '';
+    if (isSavingEdit) return;
 
-    const updated = {
-      ...currentClient,
-      ...editFormData,
-      'Nome Completo': cleanNome,
-      'NOME': cleanNome,
-      'Nome': cleanNome,
-      'CLIENTE': cleanNome,
-      'CPF / CNPJ': cleanCpf,
-      'CPF': cleanCpf,
-      'WhatsApp': cleanTel,
-      'TELEFONE': cleanTel,
-      'TELEFONE CLIENTE': cleanTel,
-      'Celular': cleanTel,
-      'Rua': cleanRua,
-      'RUA': cleanRua,
-      'ENDEREÇO': cleanRua,
-      'Cidade': cleanCid,
-      'CIDADE': cleanCid,
-      'Estado': cleanEst,
-      'ESTADO': cleanEst,
-      'UF': cleanEst,
-      id: currentClient?.id || editFormData?.id || `client_${Date.now()}`
-    };
-
-    setCurrentClient(updated);
-
-    if (onUpdateClient) {
-      onUpdateClient({ oldRow: currentClient, newRow: updated });
-    } else if (onUpdateRow) {
-      onUpdateRow('CLIENTES_CADASTRADOS', currentClient, updated);
+    const trimmedName = String(editFormData['Nome Completo'] || '').trim();
+    if (!trimmedName) {
+      alert('Informe o Nome Completo do cliente antes de salvar.');
+      return;
     }
 
-    setEditSuccessMessage(true);
-    setTimeout(() => {
-      setEditSuccessMessage(false);
-      setIsEditing(false);
-    }, 1200);
+    const effectiveClientsList = Array.isArray(clientsData) && clientsData.length > 0
+      ? clientsData
+      : (data?.CLIENTES_CADASTRADOS || []);
+    const dupCheck = checkClientDuplicate(
+      { ...editFormData, 'Nome Completo': trimmedName },
+      currentClient,
+      effectiveClientsList
+    );
+    if (dupCheck.isDuplicate) {
+      alert(dupCheck.errorCpf || dupCheck.errorName);
+      return;
+    }
+
+    const updated = buildSanitizedClientUpdate(currentClient, {
+      ...editFormData,
+      'Nome Completo': trimmedName
+    });
+
+    const payloadBytes = estimateFirestoreDocBytes(updated);
+    if (payloadBytes > FIRESTORE_SAFE_DOC_BYTES) {
+      const kb = Math.round(payloadBytes / 1024);
+      alert(`Não foi possível salvar: o cadastro com os anexos ficou com ${kb} KB (limite seguro: 950 KB). Remova ou substitua algum documento/foto por um arquivo menor.`);
+      return;
+    }
+
+    setIsSavingEdit(true);
+    try {
+      let saveResult = { ok: true, synced: true, queued: false };
+      if (onUpdateClient) {
+        const res = await onUpdateClient({ oldRow: currentClient, newRow: updated });
+        if (res && typeof res === 'object') saveResult = res;
+      } else if (onUpdateRow) {
+        const res = await onUpdateRow('CLIENTES_CADASTRADOS', currentClient, updated);
+        if (res && typeof res === 'object') saveResult = res;
+      }
+
+      if (saveResult.ok === false) {
+        alert(saveResult.error || 'Erro ao salvar as alterações do cliente no banco de dados.');
+        setIsSavingEdit(false);
+        return;
+      }
+
+      setCurrentClient(updated);
+      setEditFormData(extractClientEditFormValues(updated));
+
+      if (saveResult.queued) {
+        alert('Cadastro salvo localmente neste aparelho e enfileirado para sincronizar automaticamente assim que a conexão estabilizar.');
+      }
+
+      setEditSuccessMessage(true);
+      setTimeout(() => {
+        setEditSuccessMessage(false);
+        setIsEditing(false);
+      }, 1200);
+    } catch (err) {
+      console.error('Erro ao salvar edição no perfil do cliente:', err);
+      alert(err?.message || 'Erro ao salvar as alterações do cliente. Tente novamente.');
+    } finally {
+      setIsSavingEdit(false);
+    }
   };
 
   const handleAddSubmit = (e) => {
@@ -1762,9 +1790,10 @@ const ClientProfileModal = ({
                     </button>
                     <button
                       type="submit"
-                      className="px-7 py-2.5 bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white rounded-xl font-black text-sm transition-all shadow-lg shadow-sky-500/25 flex items-center gap-2"
+                      disabled={isSavingEdit}
+                      className="px-7 py-2.5 bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 disabled:opacity-60 text-white rounded-xl font-black text-sm transition-all shadow-lg shadow-sky-500/25 flex items-center gap-2"
                     >
-                      <Save size={16} /> Salvar Alterações
+                      <Save size={16} /> {isSavingEdit ? 'Salvando...' : 'Salvar Alterações'}
                     </button>
                   </div>
                 </form>
@@ -1876,13 +1905,13 @@ const ClientProfileModal = ({
                       </h4>
                       <button
                         type="button"
-                        onClick={() => setIsEditing(true)}
+                        onClick={handleEnterEditMode}
                         className="text-[11px] font-bold text-slate-400 hover:text-white flex items-center gap-1 transition-colors"
                       >
                         <Edit2 size={12} /> Editar Redes
                       </button>
                     </div>
-                    <SocialMediaButtons client={currentClient} variant="cards" onEditSocial={() => setIsEditing(true)} />
+                    <SocialMediaButtons client={currentClient} variant="cards" onEditSocial={handleEnterEditMode} />
                   </div>
 
                   {/* Informações Complementares: Endereço & Responsável */}
@@ -2041,7 +2070,7 @@ const ClientProfileModal = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => setIsEditing(true)}
+                        onClick={handleEnterEditMode}
                         className="self-start sm:self-auto flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/20 text-xs font-bold transition-all"
                       >
                         <Edit2 size={13} /> Gerenciar Anexos
@@ -2054,12 +2083,7 @@ const ClientProfileModal = ({
                         label="Foto do Documento do Cliente (RG / CPF / CNH)"
                         helperText="Documento oficial de identificação do titular"
                         value={currentClient['Foto Documento Cliente'] || currentClient['fotoDocumentoCliente']}
-                        onChange={(val) => {
-                          const updated = { ...currentClient, 'Foto Documento Cliente': val };
-                          setCurrentClient(updated);
-                          if (onUpdateClient) onUpdateClient({ oldRow: currentClient, newRow: updated });
-                          else if (onUpdateRow) onUpdateRow('CLIENTES_CADASTRADOS', currentClient, updated);
-                        }}
+                        onChange={(val) => handleInlineDocumentChange('Foto Documento Cliente', val)}
                         accentColor="indigo"
                         clientName={currentClient['Nome Completo'] || currentClient['NOME'] || ''}
                       />
@@ -2069,12 +2093,7 @@ const ClientProfileModal = ({
                         label="Foto do Comprovante de Residência (Cliente)"
                         helperText="Conta de consumo ou correspondência com endereço"
                         value={currentClient['Foto Comprovante Residência Cliente'] || currentClient['fotoComprovanteResidenciaCliente']}
-                        onChange={(val) => {
-                          const updated = { ...currentClient, 'Foto Comprovante Residência Cliente': val };
-                          setCurrentClient(updated);
-                          if (onUpdateClient) onUpdateClient({ oldRow: currentClient, newRow: updated });
-                          else if (onUpdateRow) onUpdateRow('CLIENTES_CADASTRADOS', currentClient, updated);
-                        }}
+                        onChange={(val) => handleInlineDocumentChange('Foto Comprovante Residência Cliente', val)}
                         accentColor="violet"
                         clientName={currentClient['Nome Completo'] || currentClient['NOME'] || ''}
                       />
@@ -2084,12 +2103,7 @@ const ClientProfileModal = ({
                         label="Foto do Documento do Responsável (RG / CPF / CNH)"
                         helperText="Documento do responsável legal / tutor"
                         value={currentClient['Foto Documento Responsável'] || currentClient['fotoDocumentoResponsavel']}
-                        onChange={(val) => {
-                          const updated = { ...currentClient, 'Foto Documento Responsável': val };
-                          setCurrentClient(updated);
-                          if (onUpdateClient) onUpdateClient({ oldRow: currentClient, newRow: updated });
-                          else if (onUpdateRow) onUpdateRow('CLIENTES_CADASTRADOS', currentClient, updated);
-                        }}
+                        onChange={(val) => handleInlineDocumentChange('Foto Documento Responsável', val)}
                         accentColor="sky"
                         clientName={currentClient['Responsável Nome'] || currentClient['RESPONSAVEL'] || ''}
                       />
@@ -2099,12 +2113,7 @@ const ClientProfileModal = ({
                         label="Foto do Comprovante de Residência (Responsável)"
                         helperText="Comprovante de endereço do responsável"
                         value={currentClient['Foto Comprovante Residência Responsável'] || currentClient['fotoComprovanteResidenciaResponsavel']}
-                        onChange={(val) => {
-                          const updated = { ...currentClient, 'Foto Comprovante Residência Responsável': val };
-                          setCurrentClient(updated);
-                          if (onUpdateClient) onUpdateClient({ oldRow: currentClient, newRow: updated });
-                          else if (onUpdateRow) onUpdateRow('CLIENTES_CADASTRADOS', currentClient, updated);
-                        }}
+                        onChange={(val) => handleInlineDocumentChange('Foto Comprovante Residência Responsável', val)}
                         accentColor="teal"
                         clientName={currentClient['Responsável Nome'] || currentClient['RESPONSAVEL'] || ''}
                       />
@@ -2754,7 +2763,7 @@ const ClientProfileModal = ({
                           if (onEditClick) {
                             onEditClick(currentClient);
                           } else {
-                            setIsEditing(true);
+                            handleEnterEditMode();
                           }
                         }}
                         className="flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/30 text-sky-300 transition-all shadow-md shadow-sky-500/10"

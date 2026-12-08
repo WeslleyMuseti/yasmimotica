@@ -12993,7 +12993,153 @@ async function runTests() {
     console.log('  ✅ Test 138 Passed: Matching por faixa, prioridade por loja, checkout 100% voucher e higiene Firestore validados!\n');
   }
 
-  console.log('🎉 ALL 138 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 139: Edição de Clientes — Timestamps, Delta Sync, Limpeza de Campos/Aliases, Sem Quitação Indevida, Anexos e Teto 1 MB ───
+  {
+    console.log('▶ Test 139: Edição de Clientes — Timestamps, Delta Sync, Limpeza de Campos/Aliases, Sem Quitação Indevida, Anexos e Teto 1 MB');
+
+    const {
+      buildSanitizedClientUpdate,
+      checkClientDuplicate,
+      extractClientEditFormValues,
+      stripEphemeralClientFields,
+      estimateFirestoreDocBytes,
+      FIRESTORE_SAFE_DOC_BYTES,
+      areDataListsEqual
+    } = await import('./src/clientEditUtils.js');
+
+    // 1. Atualização de updatedAt / _updatedAtMs preservando createdAt e id + remoção de campos efêmeros
+    const oldClient = {
+      id: 'cli_001',
+      createdAt: '2026-10-01T10:00:00.000Z',
+      updatedAt: '2026-10-01T10:00:00.000Z',
+      _updatedAtMs: 1700000000000,
+      'Nome Completo': 'Maria Silva',
+      NOME: 'Maria Silva',
+      'CPF / CNPJ': '111.222.333-44',
+      CPF: '111.222.333-44',
+      WhatsApp: '(13) 99999-0000',
+      TELEFONE: '(13) 99999-0000',
+      'Responsável Nome': 'João Pai',
+      RESPONSAVEL: 'João Pai',
+      RESPONSAVEL_CPF: '555.666.777-88',
+      'Foto Documento Cliente': 'data:image/webp;base64,AAA',
+      fotoDocumentoCliente: 'data:image/webp;base64,AAA',
+      _totalRecebidoERP: 500,
+      _totalPendenteERP: 200,
+      _totalVencidoERP: 0,
+      _qtdBoletos: 2
+    };
+
+    const formAfterClearing = {
+      'Nome Completo': 'Maria Silva Souza',
+      'CPF / CNPJ': '',
+      WhatsApp: '(13) 98888-7777',
+      'Responsável Nome': '',
+      'Responsável CPF': '',
+      'Foto Documento Cliente': ''
+    };
+
+    const editNowMs = 1796500000000;
+    const updatedClient = buildSanitizedClientUpdate(oldClient, formAfterClearing, editNowMs);
+
+    if (updatedClient.id !== 'cli_001' || updatedClient.createdAt !== '2026-10-01T10:00:00.000Z') {
+      throw new Error('Edição deve preservar id e createdAt originais');
+    }
+    if (updatedClient._updatedAtMs !== editNowMs || updatedClient.updatedAt === oldClient.updatedAt) {
+      throw new Error('Edição deve sempre avançar updatedAt e _updatedAtMs');
+    }
+    if (updatedClient['CPF / CNPJ'] !== '' || updatedClient.CPF !== '') {
+      throw new Error('Limpar CPF / CNPJ na edição deve limpar tanto o campo canônico quanto o alias legado CPF');
+    }
+    if (updatedClient['Responsável Nome'] !== '' || updatedClient.RESPONSAVEL !== '' || updatedClient.RESPONSAVEL_CPF !== '') {
+      throw new Error('Limpar Responsável deve limpar todos os aliases legados de responsável');
+    }
+    if (updatedClient['Foto Documento Cliente'] !== '' || updatedClient.fotoDocumentoCliente !== '') {
+      throw new Error('Remover anexo deve limpar também fotoDocumentoCliente legado');
+    }
+    if (updatedClient.WhatsApp !== '(13) 98888-7777' || updatedClient.TELEFONE !== '(13) 98888-7777') {
+      throw new Error('Editar WhatsApp deve sincronizar TELEFONE');
+    }
+    if ('_totalRecebidoERP' in updatedClient || '_totalPendenteERP' in updatedClient || '_qtdBoletos' in updatedClient) {
+      throw new Error('Campos efêmeros _total*ERP / _qtdBoletos não podem permanecer no objeto salvo');
+    }
+
+    // 2. areDataListsEqual deve detectar mudança por _updatedAtMs mesmo se updatedAt for igual (e quando apenas um lado tiver timestamp)
+    const listBefore = [{ id: 'cli_001', 'Nome Completo': 'Maria', updatedAt: '2026-10-01T10:00:00.000Z', _updatedAtMs: 1000 }];
+    const listAfterSameUpdatedAt = [{ id: 'cli_001', 'Nome Completo': 'Maria Editada', updatedAt: '2026-10-01T10:00:00.000Z', _updatedAtMs: 2000 }];
+    if (areDataListsEqual(listBefore, listAfterSameUpdatedAt)) {
+      throw new Error('areDataListsEqual deve retornar false quando _updatedAtMs muda');
+    }
+    const listNoTsA = [{ id: 'cli_002', WhatsApp: '111' }];
+    const listNoTsB = [{ id: 'cli_002', WhatsApp: '222' }];
+    if (areDataListsEqual(listNoTsA, listNoTsB)) {
+      throw new Error('areDataListsEqual deve retornar false para registros legados sem timestamp com conteúdo diferente');
+    }
+    const listOneSideTsA = [{ id: 'cli_003', WhatsApp: '111' }];
+    const listOneSideTsB = [{ id: 'cli_003', WhatsApp: '222', updatedAt: '2026-12-08T10:00:00.000Z' }];
+    if (areDataListsEqual(listOneSideTsA, listOneSideTsB)) {
+      throw new Error('areDataListsEqual deve retornar false quando apenas um dos lados tem updatedAt');
+    }
+
+    // 3. checkClientDuplicate permite editar o próprio cliente mas bloqueia colisão com outro cliente sem responsável
+    const allClients = [
+      oldClient,
+      { id: 'cli_002', 'Nome Completo': 'Carlos Pereira', 'CPF / CNPJ': '999.888.777-66' }
+    ];
+    const selfEditCheck = checkClientDuplicate({ 'Nome Completo': 'Maria Silva', 'CPF / CNPJ': '111.222.333-44' }, oldClient, allClients);
+    if (selfEditCheck.isDuplicate) {
+      throw new Error('Editar o próprio cliente não pode acusar duplicidade contra ele mesmo');
+    }
+    const conflictCheck = checkClientDuplicate({ 'Nome Completo': 'Maria Silva', 'CPF / CNPJ': '999.888.777-66' }, oldClient, allClients);
+    if (!conflictCheck.isDuplicate || !conflictCheck.errorCpf) {
+      throw new Error('Alterar CPF para o de outro cliente sem responsável deve bloquear duplicidade');
+    }
+
+    // 4. Proteção contra payload > 950 KB (teto de 1 MB do Firestore)
+    const oversizedDoc = { id: 'cli_big', 'Foto Documento Cliente': 'x'.repeat(1000 * 1024) };
+    if (estimateFirestoreDocBytes(oversizedDoc) <= FIRESTORE_SAFE_DOC_BYTES) {
+      throw new Error('estimateFirestoreDocBytes deve detectar payload acima do teto seguro de 950 KB');
+    }
+
+    // 5. Verificações estruturais + AST nos arquivos alterados
+    const regCode139 = fs.readFileSync(path.join(__dirname, 'src/components/ClientRegistration.jsx'), 'utf-8');
+    const profCode139 = fs.readFileSync(path.join(__dirname, 'src/components/ClientProfileModal.jsx'), 'utf-8');
+    const syncCode139 = fs.readFileSync(path.join(__dirname, 'src/firebaseSync.js'), 'utf-8');
+    const appCode139 = fs.readFileSync(path.join(__dirname, 'src/App.jsx'), 'utf-8');
+    const docAttCode139 = fs.readFileSync(path.join(__dirname, 'src/components/DocumentAttachmentInput.jsx'), 'utf-8');
+
+    if (regCode139.includes('se o cliente foi marcado como "Em dia" ou dívida zero, quita no ERP Contas a Receber')) {
+      throw new Error('ClientRegistration.jsx não deve mais quitar CONTAS_RECEBER automaticamente ao editar cadastro do cliente');
+    }
+    if (!regCode139.includes('buildSanitizedClientUpdate') || !regCode139.includes('await onUpdateClient')) {
+      throw new Error('ClientRegistration.jsx deve usar buildSanitizedClientUpdate e aguardar (await) onUpdateClient');
+    }
+    if (!profCode139.includes('handleEnterEditMode') || !profCode139.includes('handleInlineDocumentChange') || !profCode139.includes('checkClientDuplicate')) {
+      throw new Error('ClientProfileModal.jsx deve ressincronizar editFormData, preservar anexos inline e validar duplicidade');
+    }
+    if (syncCode139.includes('updatedAt: dataObj.updatedAt || new Date(nowMs).toISOString()')) {
+      throw new Error('firebaseSync.js não deve congelar updatedAt antigo em saveDocument');
+    }
+    if (!syncCode139.includes('FIRESTORE_SAFE_DOC_BYTES') || !appCode139.includes('FIRESTORE_SAFE_DOC_BYTES')) {
+      throw new Error('firebaseSync.js e App.jsx devem validar FIRESTORE_SAFE_DOC_BYTES');
+    }
+    if (!docAttCode139.includes('MAX_PDF_RAW_BYTES') || !docAttCode139.includes('MAX_SINGLE_IMAGE_BASE64_CHARS')) {
+      throw new Error('DocumentAttachmentInput.jsx deve aplicar compressão adaptativa e limite seguro para PDF');
+    }
+
+    const parserMod139 = await import('@babel/parser');
+    const parser139 = parserMod139.default || parserMod139;
+    for (const f of ['src/clientEditUtils.js', 'src/firebaseSync.js', 'src/App.jsx', 'src/components/ClientRegistration.jsx', 'src/components/ClientProfileModal.jsx', 'src/components/DocumentAttachmentInput.jsx']) {
+      const ast = parser139.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${f}`);
+      }
+    }
+
+    console.log('  ✅ Test 139 Passed: Edição de Clientes (timestamps, Delta Sync, aliases, sem quitação indevida, anexos e teto 1 MB) 100% validada!\n');
+  }
+
+  console.log('🎉 ALL 139 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

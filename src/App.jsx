@@ -53,6 +53,12 @@ import {
   extractOSFromRow,
   normalizeInstallmentDateIso
 } from './reparcelamentoUtils';
+import {
+  areDataListsEqual,
+  stripEphemeralClientFields,
+  estimateFirestoreDocBytes,
+  FIRESTORE_SAFE_DOC_BYTES
+} from './clientEditUtils';
 
 const parseSafeCurrency = (val) => {
   if (val === null || val === undefined || val === '') return 0;
@@ -71,25 +77,7 @@ const parseSafeCurrency = (val) => {
   return isNaN(parsed) ? 0 : parsed;
 };
 
-// 🛡️ Comparador de listas para evitar re-renders desnecessários e loops em cascata
-const areDataListsEqual = (a, b) => {
-  if (a === b) return true;
-  if (!Array.isArray(a) || !Array.isArray(b)) return false;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    const itemA = a[i];
-    const itemB = b[i];
-    if (itemA === itemB) continue;
-    if (!itemA || !itemB) return false;
-    const idA = itemA.id || itemA._id;
-    const idB = itemB.id || itemB._id;
-    if (idA !== idB) return false;
-    const upA = itemA.updatedAt || itemA.updated_at || itemA.dataHora || '';
-    const upB = itemB.updatedAt || itemB.updated_at || itemB.dataHora || '';
-    if (upA && upB && upA !== upB) return false;
-  }
-  return true;
-};
+// 🛡️ Comparador de listas importado de clientEditUtils.js (compara id, _updatedAtMs, updatedAt e fallback estrutural)
 
 // Hash seguro PBKDF2 padrão para primeiro acesso da conta master
 const DEFAULT_MASTER_HASH = "pbkdf2:b3bb279090a24beecaa987cfde1224a1:b473c3a43b120e5f624792b560dff6edc6b56d1865a8fb3d9a0433d7ab13804a";
@@ -614,6 +602,13 @@ function App() {
 
     // 2. Clientes (CLIENTES_CADASTRADOS)
     if (sheetName === 'CLIENTES_CADASTRADOS' || row['Nome Completo'] || row['CPF / CNPJ']) {
+      // Remove campos computados de UI antes de sincronizar/salvar
+      delete synced._totalRecebidoERP;
+      delete synced._totalPendenteERP;
+      delete synced._totalVencidoERP;
+      delete synced._qtdBoletos;
+      delete synced._docId;
+
       const nome = synced['Nome Completo'] || synced['NOME'] || synced['CLIENTE'] || synced['Nome'];
       if (nome) {
         synced['Nome Completo'] = nome;
@@ -1065,13 +1060,31 @@ function App() {
 
   const handleRowUpdate = async (sheetName, oldRow, newRow) => {
     const effectiveSheet = sheetName === 'CAD_CLIENTES' ? 'CLIENTES_CADASTRADOS' : sheetName;
-    const syncedNewRow = syncRowAliases(newRow, effectiveSheet, oldRow);
+    const baseCleanNewRow = effectiveSheet === 'CLIENTES_CADASTRADOS'
+      ? stripEphemeralClientFields(newRow)
+      : newRow;
+    const syncedNewRow = syncRowAliases(baseCleanNewRow, effectiveSheet, oldRow);
     const oldKey = getItemKey(oldRow);
     const rowId = oldRow?.id || syncedNewRow?.id || oldRow?.['id'] || syncedNewRow?.['id'] || (oldKey ? `row_${oldKey.replace(/[^a-zA-Z0-9_-]/g, '_')}` : `row_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const mergedNewRow = {
       ...syncedNewRow,
-      id: rowId
+      id: rowId,
+      createdAt: syncedNewRow?.createdAt || oldRow?.createdAt || oldRow?.updatedAt || nowIso,
+      updatedAt: nowIso,
+      _updatedAtMs: nowMs
     };
+
+    // 🛡️ Proteção prévia contra documentos acima do limite seguro de 1 MB do Firestore (antes de mutar estado local)
+    const payloadBytes = estimateFirestoreDocBytes(mergedNewRow);
+    if (payloadBytes > FIRESTORE_SAFE_DOC_BYTES) {
+      const kb = Math.round(payloadBytes / 1024);
+      const errMsg = `O cadastro excedeu o limite máximo do banco de dados (${kb} KB / máx. 950 KB) devido aos anexos. Remova ou substitua por arquivos menores e tente novamente.`;
+      console.error('[handleRowUpdate] Payload acima do limite Firestore:', errMsg);
+      return { ok: false, synced: false, queued: false, error: errMsg, code: 'payload-too-large' };
+    }
+
     const isSalesSheet = ['Registro_Vendas', 'BD MARKETING', 'VENDAS'].includes(effectiveSheet);
 
     setData(prev => {
@@ -1097,17 +1110,20 @@ function App() {
 
     if (isConfigured) {
       try {
-        await saveDocument(effectiveSheet, mergedNewRow, mergedNewRow.id);
+        const saveRes = await saveDocument(effectiveSheet, mergedNewRow, mergedNewRow.id, { returnStatus: true });
         if (isSalesSheet) {
           const otherSales = ['Registro_Vendas', 'BD MARKETING'].filter(s => s !== effectiveSheet && data?.[s]);
           for (const s of otherSales) {
             await saveDocument(s, mergedNewRow, mergedNewRow.id).catch(() => {});
           }
         }
+        return saveRes || { ok: true, id: mergedNewRow.id, synced: true, queued: false };
       } catch (err) {
         console.error("Erro ao salvar no banco de dados (Firebase):", err);
+        return { ok: false, id: mergedNewRow.id, synced: false, queued: false, error: err?.message || String(err) };
       }
     }
+    return { ok: true, id: mergedNewRow.id, synced: false, queued: false };
   };
 
   const handleAddRow = async (sheetName, newRow) => {

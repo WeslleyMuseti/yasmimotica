@@ -23,6 +23,11 @@ import {
   getLocalManifest,
   setLocalManifest
 } from "./indexedDbCache.js";
+import {
+  estimateFirestoreDocBytes,
+  FIRESTORE_SAFE_DOC_BYTES,
+  stripEphemeralClientFields
+} from "./clientEditUtils.js";
 
 export {
   saveCollectionToIndexedDb,
@@ -688,10 +693,16 @@ export const processOfflineQueue = async (options = {}) => {
             processed++;
           } else if (op.type === 'save') {
             const docRef = doc(db, op.collectionName, op.docId);
+            const queueNowMs = Date.now();
+            const queueNowIso = new Date(queueNowMs).toISOString();
+            const rawQueueData = op.collectionName === 'CLIENTES_CADASTRADOS'
+              ? stripEphemeralClientFields(op.data || {})
+              : { ...(op.data || {}) };
             const savePayload = {
-              ...(op.data || {}),
-              _updatedAtMs: Date.now(),
-              updatedAt: op.data?.updatedAt || new Date().toISOString()
+              ...rawQueueData,
+              createdAt: rawQueueData.createdAt || rawQueueData.updatedAt || queueNowIso,
+              _updatedAtMs: queueNowMs,
+              updatedAt: queueNowIso
             };
             await withTimeout(
               setDoc(docRef, savePayload, { merge: true }),
@@ -867,14 +878,20 @@ if (typeof window !== 'undefined') {
 /**
  * Salva ou atualiza um documento no Firestore (com suporte offline automático e timeout seguro)
  */
-export const saveDocument = async (collectionName, dataObj, customId = null) => {
-  if (!dataObj) return;
+export const saveDocument = async (collectionName, dataObj, customId = null, options = {}) => {
+  if (!dataObj) return options?.returnStatus ? { ok: false, synced: false, queued: false, error: 'Dados vazios' } : undefined;
   const id = String(customId || dataObj.id || dataObj['_id'] || (Date.now().toString() + Math.random().toString(36).substring(2, 9)));
   
   const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const baseData = collectionName === 'CLIENTES_CADASTRADOS'
+    ? stripEphemeralClientFields(dataObj)
+    : { ...dataObj };
   const cleanData = {
-    ...dataObj,
-    updatedAt: dataObj.updatedAt || new Date(nowMs).toISOString(),
+    ...baseData,
+    id,
+    createdAt: baseData.createdAt || baseData.updatedAt || nowIso,
+    updatedAt: nowIso,
     _updatedAtMs: nowMs
   };
   delete cleanData._id;
@@ -882,19 +899,46 @@ export const saveDocument = async (collectionName, dataObj, customId = null) => 
     if (cleanData[key] === undefined) cleanData[key] = null;
   });
 
+  // 🛡️ Proteção contra o limite rígido de 1 MB por documento do Firestore (evita falha silenciosa com fotos/PDFs)
+  const docBytes = estimateFirestoreDocBytes(cleanData);
+  if (docBytes > FIRESTORE_SAFE_DOC_BYTES) {
+    const sizeKb = Math.round(docBytes / 1024);
+    const sizeErr = new Error(
+      `O registro excedeu o limite seguro do banco de dados (${sizeKb} KB / máx. 950 KB). Reduza ou remova anexos muito pesados e tente salvar novamente.`
+    );
+    sizeErr.code = 'payload-too-large';
+    if (options?.returnStatus) {
+      return { ok: false, id, synced: false, queued: false, error: sizeErr.message, code: 'payload-too-large' };
+    }
+    throw sizeErr;
+  }
+
+  const writeTimeoutMs = docBytes > 120 * 1024 ? 10000 : 8000;
+
   if (db && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
     try {
       const docRef = doc(db, collectionName, id);
-      await withTimeout(setDoc(docRef, cleanData, { merge: true }), 3000, 'Timeout de escrita Firestore');
+      await withTimeout(setDoc(docRef, cleanData, { merge: true }), writeTimeoutMs, 'Timeout de escrita Firestore');
       touchCollectionManifest(collectionName);
+      return options?.returnStatus ? { ok: true, id, synced: true, queued: false } : id;
     } catch (err) {
+      const errMsg = String(err?.message || err || '');
+      const isPayloadLimit = err?.code === 'invalid-argument' && /exceeds the maximum allowed size|maximum size/i.test(errMsg);
+      if (isPayloadLimit) {
+        const msg = 'O registro ultrapassou o limite de 1 MB do Firestore por causa dos anexos. Remova ou substitua por fotos menores e tente novamente.';
+        if (options?.returnStatus) {
+          return { ok: false, id, synced: false, queued: false, error: msg, code: 'payload-too-large' };
+        }
+        throw new Error(msg);
+      }
       console.warn(`[Modo Offline] Documento ${collectionName}/${id} salvo no cache local e enfileirado:`, err);
       enqueueOfflineOp('save', collectionName, id, cleanData);
+      return options?.returnStatus ? { ok: true, id, synced: false, queued: true, error: errMsg } : id;
     }
   } else {
     enqueueOfflineOp('save', collectionName, id, cleanData);
+    return options?.returnStatus ? { ok: true, id, synced: false, queued: true } : id;
   }
-  return id;
 };
 
 /**
@@ -910,9 +954,14 @@ export const saveBatch = async (items = []) => {
   const preparedItems = items.map(item => {
     const { collectionName, dataObj, customId } = item;
     const id = String(customId || dataObj?.id || dataObj?.['_id'] || (Date.now().toString() + Math.random().toString(36).substring(2, 9)));
+    const baseData = collectionName === 'CLIENTES_CADASTRADOS'
+      ? stripEphemeralClientFields(dataObj || {})
+      : { ...(dataObj || {}) };
     const cleanData = {
-      ...dataObj,
-      updatedAt: dataObj?.updatedAt || batchNowIso,
+      ...baseData,
+      id,
+      createdAt: baseData.createdAt || baseData.updatedAt || batchNowIso,
+      updatedAt: batchNowIso,
       _updatedAtMs: batchNowMs
     };
     delete cleanData._id;

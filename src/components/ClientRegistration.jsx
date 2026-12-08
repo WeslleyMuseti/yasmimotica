@@ -16,6 +16,14 @@ import * as XLSX from 'xlsx';
 import { isSameClient } from '../firebaseSync';
 import { executeOSCascadeDeletion } from '../osDeletionUtils';
 import { resolveOSUnit, normalizeStoreCity, enforceCityOSPrefix, resolveDistinctResponsible } from '../reparcelamentoUtils';
+import {
+  buildSanitizedClientUpdate,
+  checkClientDuplicate,
+  extractClientEditFormValues,
+  stripEphemeralClientFields,
+  estimateFirestoreDocBytes,
+  FIRESTORE_SAFE_DOC_BYTES
+} from '../clientEditUtils';
 
 const parseCurrency = (val) => {
   if (val === null || val === undefined || val === '') return 0;
@@ -79,68 +87,7 @@ const isValidCpfCnpj = (val) => {
   return false;
 };
 
-const checkClientDuplicate = (form, editingClient, clients) => {
-  if (!form || !clients || clients.length === 0) return { isDuplicate: false, errorName: '', errorCpf: '' };
-
-  const formName = String(form['Nome Completo'] || form['NOME'] || '').trim().toLowerCase();
-  const formCpf = String(form['CPF / CNPJ'] || form['CPF'] || '').replace(/\D/g, '');
-  const formHasResp = Boolean(
-    String(form['Responsável Nome'] || form['Responsável'] || '').trim() || 
-    String(form['Responsável CPF'] || '').replace(/\D/g, '')
-  );
-
-  let errorName = '';
-  let errorCpf = '';
-
-  const editId = editingClient?.id || editingClient?.['_id'];
-  const editOriginalName = String(editingClient?.['Nome Completo'] || editingClient?.['NOME'] || editingClient?.['Nome'] || '').trim().toLowerCase();
-  const editOriginalCpf = String(editingClient?.['CPF / CNPJ'] || editingClient?.['CPF'] || '').replace(/\D/g, '');
-
-  for (const c of clients) {
-    if (editingClient) {
-      if (c === editingClient) continue;
-      if (editId && (c.id === editId || c['_id'] === editId)) continue;
-      
-      // Se coincidir com o cadastro que está sendo editado
-      const cItemName = String(c['Nome Completo'] || c['NOME'] || '').trim().toLowerCase();
-      const cItemCpf = String(c['CPF / CNPJ'] || c['CPF'] || '').replace(/\D/g, '');
-      if (editOriginalName && cItemName === editOriginalName) {
-        if (!editOriginalCpf || cItemCpf === editOriginalCpf) {
-          continue;
-        }
-      }
-    }
-
-    const cName = String(c['Nome Completo'] || c['NOME'] || '').trim().toLowerCase();
-    const cCpf = String(c['CPF / CNPJ'] || c['CPF'] || '').replace(/\D/g, '');
-    const cHasResp = Boolean(
-      String(c['Responsável Nome'] || c['Responsável'] || '').trim() || 
-      String(c['Responsável CPF'] || '').replace(/\D/g, '')
-    );
-
-    // Validação de CPF Duplicado
-    if (formCpf && formCpf.length >= 11 && cCpf && cCpf === formCpf) {
-      const isRespLink = formHasResp || cHasResp;
-      if (!isRespLink) {
-        errorCpf = `O CPF informado já pertence ao cliente "${c['Nome Completo'] || c['NOME']}". Só é permitido repetir CPF se for Responsável de dependente.`;
-      }
-    }
-
-    // Validação de Nome Duplicado
-    if (formName && formName.length >= 3 && cName && cName === formName) {
-      const isRespLink = formHasResp || cHasResp;
-      if (!isRespLink) {
-        errorName = `Já existe um cliente cadastrado com o nome "${c['Nome Completo'] || c['NOME']}". Só é permitido repetir nome se for dependente com Responsável preenchido.`;
-      }
-    }
-  }
-
-  return {
-    isDuplicate: Boolean(errorName || errorCpf),
-    errorName,
-    errorCpf
-  };
-};
+// checkClientDuplicate importado de ../clientEditUtils para validação unificada entre Cadastro e Modal de Perfil
 
 const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesData = [], armacoesData = [], receberData = [], data = {}, onAddClient, onUpdateClient, onDeleteClient, onAddSale, onUpdateSale, onDeleteSale, onAddRow, onUpdateRow, onDeleteRow, onBack, initialTab = 'todos' }) => {
   const [activeTab, setActiveTab] = useState(() => initialTab === 'novo' ? 'todos' : initialTab);
@@ -430,86 +377,40 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
 
   const handleStartEditClient = (client) => {
     if (!client) return;
-    setEditingClientData(client);
+    // Busca o registro original bruto em clientsData (evita carregar campos efêmeros de enrichedClients)
+    const rawOriginal = (clientsData || []).find(
+      (c) => c === client || (client.id && (c.id === client.id || c._id === client.id))
+    ) || client;
+    setEditingClientData(stripEphemeralClientFields(rawOriginal));
 
     const lastSale = salesData && salesData.length > 0
-      ? salesData.slice().reverse().find(s => isSameClient(client, s))
+      ? salesData.slice().reverse().find(s => isSameClient(rawOriginal, s))
       : null;
 
+    const baseValues = extractClientEditFormValues(rawOriginal, lastSale);
     setFormData({
-      id: client.id || client['_id'] || undefined,
-      'Nome Completo': client['Nome Completo'] || client['NOME'] || client['Nome'] || client['NOME DO CLIENTE'] || client['CLIENTE'] || '',
-      'Data de Nascimento': client['Data de Nascimento'] || client['DATA NASCIMENTO'] || client['DATA_NASCIMENTO'] || client['Dt. Nasc.'] || '',
-      'CPF / CNPJ': client['CPF / CNPJ'] || client['CPF'] || client['CNPJ'] || client['CPF/CNPJ'] || '',
-      'RG': client['RG'] || client['RG / IE'] || client['rg'] || '',
-      'WhatsApp': client['WhatsApp'] || client['TELEFONE'] || client['TELEFONE CLIENTE'] || client['Celular'] || client['TEL'] || '',
-      'Nome Referência 1': client['Nome Referência 1'] || client['Nome Ref. 1'] || client['NOME_REF_1'] || client['NOME REFERENCIA 1'] || '',
-      'Referência 1': client['Referência 1'] || client['REFERENCIA 1'] || client['Ref. 1'] || '',
-      'Parentesco Ref. 1': client['Parentesco Ref. 1'] || client['PARENTESCO REF. 1'] || client['Parentesco 1'] || '',
-      'Nome Referência 2': client['Nome Referência 2'] || client['Nome Ref. 2'] || client['NOME_REF_2'] || client['NOME REFERENCIA 2'] || '',
-      'Referência 2': client['Referência 2'] || client['REFERENCIA 2'] || client['Ref. 2'] || '',
-      'Parentesco Ref. 2': client['Parentesco Ref. 2'] || client['PARENTESCO REF. 2'] || client['Parentesco 2'] || '',
-      'E-mail': client['E-mail'] || client['EMAIL'] || client['Email'] || '',
-      'Instagram': client['Instagram'] || client['INSTAGRAM'] || '',
-      'Facebook': client['Facebook'] || client['FACEBOOK'] || '',
-      'TikTok': client['TikTok'] || client['TIKTOK'] || '',
-      'CEP': client['CEP'] || '',
-      'Rua': client['Rua'] || client['RUA'] || client['ENDEREÇO'] || client['Endereco'] || client['Logradouro'] || '',
-      'Número': client['Número'] || client['NUMERO'] || client['Nº'] || client['Numero'] || '',
-      'Bairro': client['Bairro'] || client['BAIRRO'] || '',
-      'Cidade': client['Cidade'] || client['CIDADE'] || client['UNIDADE'] || client['Loja'] || '',
-      'Estado': client['Estado'] || client['ESTADO'] || client['UF'] || '',
-      'Responsável Nome': client['Responsável Nome'] || client['Responsável'] || client['RESPONSAVEL'] || client['NOME RESPONSAVEL'] || '',
-      'Responsável Data de Nascimento': client['Responsável Data de Nascimento'] || client['RESPONSAVEL_DATA_NASCIMENTO'] || '',
-      'Responsável CPF': client['Responsável CPF'] || client['RESPONSAVEL_CPF'] || '',
-      'Responsável RG': client['Responsável RG'] || client['RESPONSAVEL_RG'] || '',
-      'Responsável WhatsApp': client['Responsável WhatsApp'] || client['RESPONSAVEL_WHATSAPP'] || client['RESPONSAVEL_TELEFONE'] || '',
-      'Responsável Nome Referência 1': client['Responsável Nome Referência 1'] || client['Responsável Nome Ref. 1'] || client['RESPONSAVEL_NOME_REF_1'] || '',
-      'Responsável Referência 1': client['Responsável Referência 1'] || client['RESPONSAVEL_REF_1'] || '',
-      'Responsável Parentesco Ref. 1': client['Responsável Parentesco Ref. 1'] || client['RESPONSAVEL_PARENTESCO_1'] || '',
-      'Responsável Nome Referência 2': client['Responsável Nome Referência 2'] || client['Responsável Nome Ref. 2'] || client['RESPONSAVEL_NOME_REF_2'] || '',
-      'Responsável Referência 2': client['Responsável Referência 2'] || client['RESPONSAVEL_REF_2'] || '',
-      'Responsável Parentesco Ref. 2': client['Responsável Parentesco Ref. 2'] || client['RESPONSAVEL_PARENTESCO_2'] || '',
-      'Responsável Instagram': client['Responsável Instagram'] || client['RESPONSAVEL_INSTAGRAM'] || '',
-      'Responsável Facebook': client['Responsável Facebook'] || client['RESPONSAVEL_FACEBOOK'] || '',
-      'Responsável TikTok': client['Responsável TikTok'] || client['RESPONSAVEL_TIKTOK'] || '',
-      'Responsável CEP': client['Responsável CEP'] || client['RESPONSAVEL_CEP'] || '',
-      'Responsável Rua': client['Responsável Rua'] || client['RESPONSAVEL_RUA'] || client['RESPONSAVEL_ENDERECO'] || '',
-      'Responsável Número': client['Responsável Número'] || client['RESPONSAVEL_NUMERO'] || '',
-      'Responsável Bairro': client['Responsável Bairro'] || client['RESPONSAVEL_BAIRRO'] || '',
-      'Responsável Cidade': client['Responsável Cidade'] || client['RESPONSAVEL_CIDADE'] || '',
-      'Responsável Estado': client['Responsável Estado'] || client['RESPONSAVEL_ESTADO'] || '',
-      // Documentos e Comprovantes Anexados (Cliente e Responsável)
-      'Foto Documento Cliente': client['Foto Documento Cliente'] || client['fotoDocumentoCliente'] || client['FOTO_DOCUMENTO_CLIENTE'] || '',
-      'Foto Comprovante Residência Cliente': client['Foto Comprovante Residência Cliente'] || client['fotoComprovanteResidenciaCliente'] || client['FOTO_COMPROVANTE_CLIENTE'] || '',
-      'Foto Documento Responsável': client['Foto Documento Responsável'] || client['fotoDocumentoResponsavel'] || client['FOTO_DOCUMENTO_RESPONSAVEL'] || '',
-      'Foto Comprovante Residência Responsável': client['Foto Comprovante Residência Responsável'] || client['fotoComprovanteResidenciaResponsavel'] || client['FOTO_COMPROVANTE_RESPONSAVEL'] || '',
-      'Marca de Lente': client['Marca de Lente'] || client['LENTE'] || client['MARCA DE LENTE'] || client['Lente'] || lastSale?.['LENTE'] || lastSale?.['PRODUTO'] || '',
-      'Modelo de Armação': client['Modelo de Armação'] || client['ARMAÇÃO'] || client['MODELO DE ARMAÇÃO'] || client['ARMACAO'] || client['Armação'] || lastSale?.['ARMAÇÃO'] || '',
-      'Status de Pagamento': client['Status de Pagamento'] || client['STATUS'] || client['status'] || 'Em dia',
-      'Valor Devido': client['Valor Devido'] || client['VALOR DEVIDO'] || client['VALOR_DEVIDO'] || client['SALDO_DEVEDOR'] || '',
-      'Data de Vencimento': client['Data de Vencimento'] || client['DATA VENCIMENTO'] || client['DATA_VENCIMENTO'] || '',
+      ...baseValues,
       // Campos Completos da OS
-      numeroOS: client['numeroOS'] || client['OS DA VENDA'] || client['OS'] || client['VENDA_OS'] || lastSale?.['OS DA VENDA'] || lastSale?.['OS'] || '',
-      medico: client['medico'] || client['MEDICO'] || client['Médico'] || lastSale?.['MEDICO'] || '',
-      dataEntrega: client['dataEntrega'] || client['DATA ENTREGA ÓCULOS'] || client['DATA_ENTREGA'] || client['PREVISAO_ENTREGA'] || lastSale?.['DATA ENTREGA ÓCULOS'] || '',
-      unidadeOS: client['unidadeOS'] || client['UNIDADE'] || client['Cidade'] || client['CIDADE'] || lastSale?.['CIDADE'] || lastSale?.['LOJA'] || '',
-      odEsf: client['odEsf'] || client['OD_ESF'] || lastSale?.['OD_ESF'] || '',
-      odCil: client['odCil'] || client['OD_CIL'] || lastSale?.['OD_CIL'] || '',
-      odEixo: client['odEixo'] || client['OD_EIXO'] || lastSale?.['OD_EIXO'] || '',
-      odDnp: client['odDnp'] || client['OD_DNP'] || lastSale?.['OD_DNP'] || '',
-      odAlt: client['odAlt'] || client['OD_ALT'] || lastSale?.['OD_ALT'] || '',
-      oeEsf: client['oeEsf'] || client['OE_ESF'] || lastSale?.['OE_ESF'] || '',
-      oeCil: client['oeCil'] || client['OE_CIL'] || lastSale?.['OE_CIL'] || '',
-      oeEixo: client['oeEixo'] || client['OE_EIXO'] || lastSale?.['OE_EIXO'] || '',
-      oeDnp: client['oeDnp'] || client['OE_DNP'] || lastSale?.['OE_DNP'] || '',
-      oeAlt: client['oeAlt'] || client['OE_ALT'] || lastSale?.['OE_ALT'] || '',
-      adicao: client['adicao'] || client['ADICAO'] || lastSale?.['ADICAO'] || '',
-      valorTotal: client['valorTotal'] || client['VALOR TOTAL'] || client['VALOR DA VENDA'] || client['VALOR DO ORÇAMENTO'] || lastSale?.['VALOR TOTAL'] || client['Valor Devido'] || '',
-      valorEntrada: client['valorEntrada'] || client['VALOR ENTRADA'] || client['SINAL'] || lastSale?.['VALOR ENTRADA'] || '',
-      restante: client['restante'] || client['RESTANTE'] || lastSale?.['RESTANTE'] || '',
-      formasPagamento: client['formasPagamento'] || client['FORMAS_PAGAMENTO'] || client['MEIO_PAGAMENTO'] || client['FORMA DE PAGAMENTO'] || lastSale?.['FORMAS_PAGAMENTO'] || '',
-      observacoes: client['observacoes'] || client['OBSERVACOES'] || client['Obs'] || lastSale?.['OBSERVACOES'] || ''
+      numeroOS: rawOriginal['numeroOS'] || rawOriginal['OS DA VENDA'] || rawOriginal['OS'] || rawOriginal['VENDA_OS'] || lastSale?.['OS DA VENDA'] || lastSale?.['OS'] || '',
+      medico: rawOriginal['medico'] || rawOriginal['MEDICO'] || rawOriginal['Médico'] || lastSale?.['MEDICO'] || '',
+      dataEntrega: rawOriginal['dataEntrega'] || rawOriginal['DATA ENTREGA ÓCULOS'] || rawOriginal['DATA_ENTREGA'] || rawOriginal['PREVISAO_ENTREGA'] || lastSale?.['DATA ENTREGA ÓCULOS'] || '',
+      unidadeOS: rawOriginal['unidadeOS'] || rawOriginal['UNIDADE'] || rawOriginal['Cidade'] || rawOriginal['CIDADE'] || lastSale?.['CIDADE'] || lastSale?.['LOJA'] || '',
+      odEsf: rawOriginal['odEsf'] || rawOriginal['OD_ESF'] || lastSale?.['OD_ESF'] || '',
+      odCil: rawOriginal['odCil'] || rawOriginal['OD_CIL'] || lastSale?.['OD_CIL'] || '',
+      odEixo: rawOriginal['odEixo'] || rawOriginal['OD_EIXO'] || lastSale?.['OD_EIXO'] || '',
+      odDnp: rawOriginal['odDnp'] || rawOriginal['OD_DNP'] || lastSale?.['OD_DNP'] || '',
+      odAlt: rawOriginal['odAlt'] || rawOriginal['OD_ALT'] || lastSale?.['OD_ALT'] || '',
+      oeEsf: rawOriginal['oeEsf'] || rawOriginal['OE_ESF'] || lastSale?.['OE_ESF'] || '',
+      oeCil: rawOriginal['oeCil'] || rawOriginal['OE_CIL'] || lastSale?.['OE_CIL'] || '',
+      oeEixo: rawOriginal['oeEixo'] || rawOriginal['OE_EIXO'] || lastSale?.['OE_EIXO'] || '',
+      oeDnp: rawOriginal['oeDnp'] || rawOriginal['OE_DNP'] || lastSale?.['OE_DNP'] || '',
+      oeAlt: rawOriginal['oeAlt'] || rawOriginal['OE_ALT'] || lastSale?.['OE_ALT'] || '',
+      adicao: rawOriginal['adicao'] || rawOriginal['ADICAO'] || lastSale?.['ADICAO'] || '',
+      valorTotal: rawOriginal['valorTotal'] || rawOriginal['VALOR TOTAL'] || rawOriginal['VALOR DA VENDA'] || rawOriginal['VALOR DO ORÇAMENTO'] || lastSale?.['VALOR TOTAL'] || rawOriginal['Valor Devido'] || '',
+      valorEntrada: rawOriginal['valorEntrada'] || rawOriginal['VALOR ENTRADA'] || rawOriginal['SINAL'] || lastSale?.['VALOR ENTRADA'] || '',
+      restante: rawOriginal['restante'] || rawOriginal['RESTANTE'] || lastSale?.['RESTANTE'] || '',
+      formasPagamento: rawOriginal['formasPagamento'] || rawOriginal['FORMAS_PAGAMENTO'] || rawOriginal['MEIO_PAGAMENTO'] || rawOriginal['FORMA DE PAGAMENTO'] || lastSale?.['FORMAS_PAGAMENTO'] || '',
+      observacoes: rawOriginal['observacoes'] || rawOriginal['OBSERVACOES'] || rawOriginal['Obs'] || lastSale?.['OBSERVACOES'] || ''
     });
     setDuplicateNameError('');
     setDuplicateCpfError('');
@@ -542,7 +443,7 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
   const handleChange = (e) => {
     let { name, value } = e.target;
 
-    if (name === 'CPF / CNPJ') {
+    if (name === 'CPF / CNPJ' || name === 'Responsável CPF') {
       value = value.replace(/\D/g, '');
       if (value.length <= 11) {
         value = value.replace(/(\d{3})(\d)/, '$1.$2');
@@ -564,18 +465,24 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
       value = value.slice(0, 15);
     } else if (name === 'E-mail') {
       value = value.toLowerCase().replace(/\s/g, '');
-    } else if (name === 'Instagram' || name === 'TikTok') {
+    } else if (name === 'Instagram' || name === 'TikTok' || name === 'Responsável Instagram' || name === 'Responsável TikTok') {
       if (value.length > 0 && !value.startsWith('@')) {
         value = '@' + value.replace(/@/g, '');
       }
       if (value === '@') value = '';
     }
 
-    setFormData({ ...formData, [name]: value });
+    setFormData(prev => ({ ...prev, [name]: value }));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+
+    const trimmedName = String(formData['Nome Completo'] || '').trim();
+    if (!trimmedName) {
+      alert('Informe o Nome Completo do cliente antes de salvar.');
+      return;
+    }
 
     // Verificação de duplicidade: não pode repetir Nome nem CPF a menos que seja Responsável
     const dupCheck = checkClientDuplicate(formData, editingClientData, clientsData);
@@ -595,85 +502,85 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
     const valorDevidoNum = parseCurrency(formData['Valor Devido']);
     const isEmDia = formData['Status de Pagamento'] === 'Em dia' || valorDevidoNum <= 0;
 
-    if (editingClientData) {
-      const cleanNome = formData['Nome Completo'] || formData['NOME'] || editingClientData['Nome Completo'] || editingClientData['NOME'] || '';
-      const cleanCpf = formData['CPF / CNPJ'] || formData['CPF'] || editingClientData['CPF / CNPJ'] || editingClientData['CPF'] || '';
-      const cleanTel = formData['WhatsApp'] || formData['TELEFONE'] || editingClientData['WhatsApp'] || editingClientData['TELEFONE'] || '';
-      const cleanRua = formData['Rua'] || formData['RUA'] || formData['ENDEREÇO'] || '';
-      const cleanCid = formData['Cidade'] || formData['CIDADE'] || '';
-      const cleanEst = formData['Estado'] || formData['ESTADO'] || '';
-
-      const updatedRowData = {
-        ...editingClientData,
-        ...formData,
-        'Nome Completo': cleanNome,
-        'NOME': cleanNome,
-        'Nome': cleanNome,
-        'CLIENTE': cleanNome,
-        'CPF / CNPJ': cleanCpf,
-        'CPF': cleanCpf,
-        'WhatsApp': cleanTel,
-        'TELEFONE': cleanTel,
-        'TELEFONE CLIENTE': cleanTel,
-        'Celular': cleanTel,
-        'Rua': cleanRua,
-        'RUA': cleanRua,
-        'ENDEREÇO': cleanRua,
-        'Cidade': cleanCid,
-        'CIDADE': cleanCid,
-        'Estado': cleanEst,
-        'ESTADO': cleanEst,
-        'UF': cleanEst,
-        id: editingClientData.id || formData.id || `client_${Date.now()}`
-      };
-
-      if (onUpdateClient) {
-        onUpdateClient({ oldRow: editingClientData, newRow: updatedRowData });
-      } else if (onUpdateRow) {
-        onUpdateRow('CLIENTES_CADASTRADOS', editingClientData, updatedRowData);
-      }
-
-      // Sincronização Bidirecional: se o cliente foi marcado como "Em dia" ou dívida zero, quita no ERP Contas a Receber
-      if (isEmDia && receberData && receberData.length > 0 && onUpdateRow) {
-        receberData.forEach(conta => {
-          const st = (conta.STATUS || conta.status || '').trim();
-          if (isSameClient(updatedRowData, conta) && (st === 'Pendente' || st === 'Atrasado' || st === 'Inadimplente')) {
-            onUpdateRow('CONTAS_RECEBER', conta, {
-              ...conta,
-              STATUS: 'Recebido',
-              DATA_RECEBIMENTO: new Date().toISOString().split('T')[0]
-            });
-          }
+    try {
+      if (editingClientData) {
+        const updatedRowData = buildSanitizedClientUpdate(editingClientData, {
+          ...formData,
+          'Nome Completo': trimmedName
         });
-      }
-    } else {
-      const effectiveCity = formData['Cidade'] || userCity || 'Cajati';
-      const newRowWithId = {
-        ...formData,
-        'Cidade': effectiveCity,
-        'CIDADE': effectiveCity,
-        id: formData.id || `client_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`
-      };
-      onAddClient(newRowWithId);
 
-      // Sincronização Bidirecional: se o cliente é novo e já tem saldo devedor, cadastra em Contas a Receber no ERP com vínculo estrito por ID/CPF
-      if (!isEmDia && valorDevidoNum > 0 && onAddRow) {
-        onAddRow('CONTAS_RECEBER', {
-          DESCRICAO: `Saldo Inicial / Cadastro (${formData['Marca de Lente'] || 'Lente'} + ${formData['Modelo de Armação'] || 'Armação'})`.trim(),
-          CLIENTE_ID: newRowWithId.id,
-          CLIENTE_CPF: newRowWithId['CPF / CNPJ'] || newRowWithId['CPF'] || '',
-          CPF: newRowWithId['CPF / CNPJ'] || newRowWithId['CPF'] || '',
-          CLIENTE: formData['Nome Completo'] || 'Cliente',
-          NOME: formData['Nome Completo'] || 'Cliente',
-          VENDA_OS: '',
-          VALOR: valorDevidoNum.toFixed(2).replace('.', ','),
-          DATA_VENCIMENTO: formData['Data de Vencimento'] || new Date().toISOString().split('T')[0],
-          DATA_RECEBIMENTO: '',
-          STATUS: 'Pendente',
-          MEIO_PAGAMENTO: 'OS / A Definir',
-          OBSERVACOES: 'Gerado automaticamente ao cadastrar o cliente'
+        // 🛡️ Validação prévia do limite de 1 MB do Firestore antes de gravar
+        const payloadBytes = estimateFirestoreDocBytes(updatedRowData);
+        if (payloadBytes > FIRESTORE_SAFE_DOC_BYTES) {
+          const kb = Math.round(payloadBytes / 1024);
+          alert(`Não foi possível salvar: o cadastro com os anexos ficou com ${kb} KB (limite seguro: 950 KB). Remova ou substitua algum documento/foto por um arquivo menor.`);
+          setIsSubmitting(false);
+          return;
+        }
+
+        let saveResult = { ok: true, synced: true, queued: false };
+        if (onUpdateClient) {
+          const res = await onUpdateClient({ oldRow: editingClientData, newRow: updatedRowData });
+          if (res && typeof res === 'object') saveResult = res;
+        } else if (onUpdateRow) {
+          const res = await onUpdateRow('CLIENTES_CADASTRADOS', editingClientData, updatedRowData);
+          if (res && typeof res === 'object') saveResult = res;
+        }
+
+        if (saveResult.ok === false) {
+          alert(saveResult.error || 'Erro ao salvar as alterações do cliente no banco de dados. Tente novamente.');
+          setIsSubmitting(false);
+          return;
+        }
+
+        if (saveResult.queued) {
+          alert('Cadastro salvo localmente neste aparelho e enfileirado para sincronizar automaticamente assim que a conexão com a nuvem estabilizar.');
+        }
+        // 🛡️ Importante: editar dados cadastrais do cliente NUNCA quita parcelas em CONTAS_RECEBER automaticamente.
+        // Baixas financeiras devem ocorrer apenas por ação explícita no ERP ou no modal de recebimento.
+      } else {
+        const effectiveCity = formData['Cidade'] || userCity || 'Cajati';
+        const newRowWithId = buildSanitizedClientUpdate({}, {
+          ...formData,
+          'Nome Completo': trimmedName,
+          'Cidade': effectiveCity,
+          id: formData.id || `client_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`
         });
+
+        const payloadBytes = estimateFirestoreDocBytes(newRowWithId);
+        if (payloadBytes > FIRESTORE_SAFE_DOC_BYTES) {
+          const kb = Math.round(payloadBytes / 1024);
+          alert(`Não foi possível cadastrar: o cadastro com os anexos ficou com ${kb} KB (limite seguro: 950 KB). Remova ou substitua algum documento/foto por um arquivo menor.`);
+          setIsSubmitting(false);
+          return;
+        }
+
+        await onAddClient(newRowWithId);
+
+        // Sincronização Bidirecional: se o cliente é novo e já tem saldo devedor, cadastra em Contas a Receber no ERP com vínculo estrito por ID/CPF
+        if (!isEmDia && valorDevidoNum > 0 && onAddRow) {
+          await onAddRow('CONTAS_RECEBER', {
+            DESCRICAO: `Saldo Inicial / Cadastro (${formData['Marca de Lente'] || 'Lente'} + ${formData['Modelo de Armação'] || 'Armação'})`.trim(),
+            CLIENTE_ID: newRowWithId.id,
+            CLIENTE_CPF: newRowWithId['CPF / CNPJ'] || newRowWithId['CPF'] || '',
+            CPF: newRowWithId['CPF / CNPJ'] || newRowWithId['CPF'] || '',
+            CLIENTE: trimmedName || 'Cliente',
+            NOME: trimmedName || 'Cliente',
+            VENDA_OS: '',
+            VALOR: valorDevidoNum.toFixed(2).replace('.', ','),
+            DATA_VENCIMENTO: formData['Data de Vencimento'] || new Date().toISOString().split('T')[0],
+            DATA_RECEBIMENTO: '',
+            STATUS: 'Pendente',
+            MEIO_PAGAMENTO: 'OS / A Definir',
+            OBSERVACOES: 'Gerado automaticamente ao cadastrar o cliente'
+          });
+        }
       }
+    } catch (err) {
+      console.error('Erro ao salvar cliente:', err);
+      alert(err?.message || 'Erro ao salvar cadastro do cliente. Tente novamente.');
+      setIsSubmitting(false);
+      return;
     }
     
     setIsSubmitting(false);
@@ -2736,11 +2643,19 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
         isOpen={!!profileClientData}
         onClose={() => setProfileClientData(null)}
         clientData={profileClientData}
+        clientsData={clientsData}
         currentUser={currentUser}
         onDeleteClient={onDeleteClient}
-        onUpdateClient={(params) => {
-          if (onUpdateClient) onUpdateClient(params);
-          if (params?.newRow) setProfileClientData(params.newRow);
+        onUpdateClient={async (params) => {
+          let res = { ok: true, synced: true, queued: false };
+          if (onUpdateClient) {
+            const out = await onUpdateClient(params);
+            if (out && typeof out === 'object') res = out;
+          }
+          if (res?.ok !== false && params?.newRow) {
+            setProfileClientData(params.newRow);
+          }
+          return res;
         }}
         clientHistory={salesData.filter(sale => isSameClient(profileClientData, sale))}
         receberData={receberData}
@@ -2791,8 +2706,8 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
             });
           }
         }}
-        onEditClick={() => {
-          handleStartEditClient(profileClientData);
+        onEditClick={(latestClient) => {
+          handleStartEditClient(latestClient || profileClientData);
         }}
         onGenerateOS={(clientData) => {
           handleOpenOSModal(clientData);

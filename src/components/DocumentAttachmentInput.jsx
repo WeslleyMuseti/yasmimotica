@@ -6,14 +6,18 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 
 /**
- * Utilitário para comprimir imagens antes de salvar no Firestore
- * Redimensiona para no máximo 1200px mantendo legibilidade total de RGs, CPFs e contas de luz
+ * Utilitário para comprimir imagens antes de salvar no Firestore.
+ * Redimensiona e ajusta a qualidade adaptativamente para manter cada anexo <= ~220 KB,
+ * garantindo que até 4 documentos anexados no mesmo cliente fiquem sempre abaixo do limite de 1 MB do Firestore.
  */
+const MAX_SINGLE_IMAGE_BASE64_CHARS = 220 * 1024;
+const MAX_PDF_RAW_BYTES = 650 * 1024; // ~870 KB em Base64 (abaixo do limite de 1 MB do Firestore)
+
 const compressImageFile = (file) => {
   return new Promise((resolve, reject) => {
     if (!file) return reject(new Error('Nenhum arquivo fornecido'));
 
-    // Se for PDF, salva diretamente em base64 sem passar pelo canvas de imagem
+    // Se for PDF, valida limite seguro para o teto de 1 MB do Firestore
     if (file.type === 'application/pdf') {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result);
@@ -26,39 +30,48 @@ const compressImageFile = (file) => {
     reader.onload = (e) => {
       const img = new Image();
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let { width, height } = img;
-        const maxDimension = 1280;
+        const renderAt = (maxDim, quality) => {
+          const canvas = document.createElement('canvas');
+          let { width, height } = img;
+          if (width > height) {
+            if (width > maxDim) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            }
+          } else {
+            if (height > maxDim) {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, 0, 0, width, height);
 
-        if (width > height) {
-          if (width > maxDimension) {
-            height = Math.round((height * maxDimension) / width);
-            width = maxDimension;
-          }
-        } else {
-          if (height > maxDimension) {
-            width = Math.round((width * maxDimension) / height);
-            height = maxDimension;
-          }
+          try {
+            const webpData = canvas.toDataURL('image/webp', quality);
+            if (webpData.startsWith('data:image/webp')) {
+              return webpData;
+            }
+          } catch {}
+          return canvas.toDataURL('image/jpeg', quality);
+        };
+
+        const attempts = [
+          [1200, 0.78],
+          [1024, 0.68],
+          [900, 0.58],
+          [760, 0.50]
+        ];
+        let result = renderAt(1200, 0.78);
+        for (const [dim, q] of attempts) {
+          result = renderAt(dim, q);
+          if (result.length <= MAX_SINGLE_IMAGE_BASE64_CHARS) break;
         }
-
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, width, height);
-
-        // Tenta WebP de alta fidelidade; se não suportar, usa JPEG
-        try {
-          const webpData = canvas.toDataURL('image/webp', 0.82);
-          if (webpData.startsWith('data:image/webp')) {
-            resolve(webpData);
-            return;
-          }
-        } catch {}
-
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        resolve(result);
       };
       img.onerror = reject;
       img.src = e.target.result;
@@ -91,9 +104,16 @@ export default function DocumentAttachmentInput({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 4 * 1024 * 1024) {
+    if (file.type === 'application/pdf' && file.size > MAX_PDF_RAW_BYTES) {
+      const sizeKB = Math.round(file.size / 1024);
+      alert(`O arquivo PDF possui ${sizeKB} KB. O limite máximo para PDF é 650 KB para respeitar o teto de 1 MB do banco de dados. Converta para foto/imagem (JPG/PNG) ou comprima o PDF antes de anexar.`);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    if (file.size > 8 * 1024 * 1024) {
       const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
-      alert(`O arquivo selecionado possui ${sizeMB}MB. O limite máximo permitido é de 4MB para manter o sistema leve e rápido.`);
+      alert(`A imagem selecionada possui ${sizeMB}MB. O limite máximo de entrada é de 8MB.`);
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
