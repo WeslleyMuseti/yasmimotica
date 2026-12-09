@@ -359,6 +359,93 @@ export const extractClientEditFormValues = (client = {}, lastSale = null) => ({
   'Data de Vencimento': client['Data de Vencimento'] || client['DATA VENCIMENTO'] || client['DATA_VENCIMENTO'] || ''
 });
 
+export const normalizePersonName = (val) =>
+  String(val || '').replace(/\s+/g, ' ').trim();
+
+export const normalizePersonNameKey = (val) =>
+  normalizePersonName(val)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+export const normalizeClientCityName = (val) => {
+  const clean = String(val || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const low = clean.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (low === 'cajati') return 'Cajati';
+  if (low === 'registro') return 'Registro';
+  if (low === 'jacupiranga') return 'Jacupiranga';
+  if (low === 'venda externa' || low === 'externa') return 'Venda Externa';
+  return clean;
+};
+
+export const formatCpfCnpjInput = (raw) => {
+  let value = String(raw || '').replace(/\D/g, '');
+  if (value.length <= 11) {
+    value = value.replace(/(\d{3})(\d)/, '$1.$2');
+    value = value.replace(/(\d{3})(\d)/, '$1.$2');
+    value = value.replace(/(\d{3})(\d{1,2})$/, '$1-$2');
+  } else {
+    value = value.replace(/^(\d{2})(\d)/, '$1.$2');
+    value = value.replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3');
+    value = value.replace(/\.(\d{3})(\d)/, '.$1/$2');
+    value = value.replace(/(\d{4})(\d)/, '$1-$2');
+  }
+  return value.slice(0, 18);
+};
+
+export const formatCepInput = (raw) => {
+  const digits = String(raw || '').replace(/\D/g, '').slice(0, 8);
+  if (digits.length > 5) return `${digits.slice(0, 5)}-${digits.slice(5)}`;
+  return digits;
+};
+
+export const isValidCpfCnpj = (val) => {
+  if (!val) return true;
+  const clean = String(val).replace(/\D/g, '');
+  if (clean.length === 0) return true;
+  if (clean.length === 11) {
+    if (/^(\d)\1+$/.test(clean)) return false;
+    let sum = 0;
+    for (let i = 0; i < 9; i++) sum += parseInt(clean.charAt(i), 10) * (10 - i);
+    let rev = 11 - (sum % 11);
+    if (rev === 10 || rev === 11) rev = 0;
+    if (rev !== parseInt(clean.charAt(9), 10)) return false;
+    sum = 0;
+    for (let i = 0; i < 10; i++) sum += parseInt(clean.charAt(i), 10) * (11 - i);
+    rev = 11 - (sum % 11);
+    if (rev === 10 || rev === 11) rev = 0;
+    if (rev !== parseInt(clean.charAt(10), 10)) return false;
+    return true;
+  }
+  if (clean.length === 14) {
+    if (/^(\d)\1+$/.test(clean)) return false;
+    let length = clean.length - 2;
+    let numbers = clean.substring(0, length);
+    const digits = clean.substring(length);
+    let sum = 0;
+    let pos = length - 7;
+    for (let i = length; i >= 1; i--) {
+      sum += parseInt(numbers.charAt(length - i), 10) * pos--;
+      if (pos < 2) pos = 9;
+    }
+    let result = sum % 11 < 2 ? 0 : 11 - (sum % 11);
+    if (result !== parseInt(digits.charAt(0), 10)) return false;
+    length += 1;
+    numbers = clean.substring(0, length);
+    sum = 0;
+    pos = length - 7;
+    for (let i = length; i >= 1; i--) {
+      sum += parseInt(numbers.charAt(length - i), 10) * pos--;
+      if (pos < 2) pos = 9;
+    }
+    result = sum % 11 < 2 ? 0 : 11 - (sum % 11);
+    if (result !== parseInt(digits.charAt(1), 10)) return false;
+    return true;
+  }
+  return false;
+};
+
 /**
  * Monta o payload limpo e consistente de atualização de cliente:
  * - Remove campos temporários (_total*ERP, _qtdBoletos).
@@ -369,6 +456,16 @@ export const extractClientEditFormValues = (client = {}, lastSale = null) => ({
 export const buildSanitizedClientUpdate = (baseClient = {}, formValues = {}, nowMs = Date.now()) => {
   const cleanBase = stripEphemeralClientFields(baseClient);
   const cleanForm = stripEphemeralClientFields(formValues);
+
+  if (typeof cleanForm['Nome Completo'] === 'string') {
+    cleanForm['Nome Completo'] = normalizePersonName(cleanForm['Nome Completo']);
+  }
+  if (typeof cleanForm['Responsável Nome'] === 'string') {
+    cleanForm['Responsável Nome'] = normalizePersonName(cleanForm['Responsável Nome']);
+  }
+  if (typeof cleanForm['Cidade'] === 'string' && cleanForm['Cidade'].trim()) {
+    cleanForm['Cidade'] = normalizeClientCityName(cleanForm['Cidade']);
+  }
 
   const merged = {
     ...cleanBase,
@@ -392,8 +489,8 @@ export const buildSanitizedClientUpdate = (baseClient = {}, formValues = {}, now
   });
 
   // Garante que o Nome nunca fique vazio caso o formulário não tenha enviado o campo
-  const resolvedNome = String(merged['Nome Completo'] || '').trim()
-    || String(cleanBase['Nome Completo'] || cleanBase['NOME'] || cleanBase['Nome'] || '').trim();
+  const resolvedNome = normalizePersonName(merged['Nome Completo'] || '')
+    || normalizePersonName(cleanBase['Nome Completo'] || cleanBase['NOME'] || cleanBase['Nome'] || '');
   if (resolvedNome) {
     merged['Nome Completo'] = resolvedNome;
     merged['NOME'] = resolvedNome;
@@ -413,14 +510,15 @@ export const buildSanitizedClientUpdate = (baseClient = {}, formValues = {}, now
 
 /**
  * Validação unificada de duplicidade de Nome e CPF de cliente.
+ * Normaliza espaços múltiplos e acentos na comparação e retorna também `matchedClient`.
  * Permite repetir Nome/CPF apenas quando houver Responsável preenchido (vínculo de dependente).
  */
 export const checkClientDuplicate = (form, editingClient, clients) => {
   if (!form || !Array.isArray(clients) || clients.length === 0) {
-    return { isDuplicate: false, errorName: '', errorCpf: '' };
+    return { isDuplicate: false, errorName: '', errorCpf: '', matchedClient: null };
   }
 
-  const formName = String(form['Nome Completo'] || form['NOME'] || '').trim().toLowerCase();
+  const formName = normalizePersonNameKey(form['Nome Completo'] || form['NOME'] || '');
   const formCpf = String(form['CPF / CNPJ'] || form['CPF'] || '').replace(/\D/g, '');
   const formHasResp = Boolean(
     String(form['Responsável Nome'] || form['Responsável'] || '').trim() ||
@@ -429,9 +527,10 @@ export const checkClientDuplicate = (form, editingClient, clients) => {
 
   let errorName = '';
   let errorCpf = '';
+  let matchedClient = null;
 
   const editId = editingClient?.id || editingClient?.['_id'];
-  const editOriginalName = String(editingClient?.['Nome Completo'] || editingClient?.['NOME'] || editingClient?.['Nome'] || '').trim().toLowerCase();
+  const editOriginalName = normalizePersonNameKey(editingClient?.['Nome Completo'] || editingClient?.['NOME'] || editingClient?.['Nome'] || '');
   const editOriginalCpf = String(editingClient?.['CPF / CNPJ'] || editingClient?.['CPF'] || '').replace(/\D/g, '');
 
   for (const c of clients) {
@@ -440,7 +539,7 @@ export const checkClientDuplicate = (form, editingClient, clients) => {
       if (c === editingClient) continue;
       if (editId && (c.id === editId || c['_id'] === editId)) continue;
 
-      const cItemName = String(c['Nome Completo'] || c['NOME'] || '').trim().toLowerCase();
+      const cItemName = normalizePersonNameKey(c['Nome Completo'] || c['NOME'] || '');
       const cItemCpf = String(c['CPF / CNPJ'] || c['CPF'] || '').replace(/\D/g, '');
       if (editOriginalName && cItemName === editOriginalName) {
         if (!editOriginalCpf || cItemCpf === editOriginalCpf) {
@@ -449,7 +548,7 @@ export const checkClientDuplicate = (form, editingClient, clients) => {
       }
     }
 
-    const cName = String(c['Nome Completo'] || c['NOME'] || '').trim().toLowerCase();
+    const cName = normalizePersonNameKey(c['Nome Completo'] || c['NOME'] || '');
     const cCpf = String(c['CPF / CNPJ'] || c['CPF'] || '').replace(/\D/g, '');
     const cHasResp = Boolean(
       String(c['Responsável Nome'] || c['Responsável'] || '').trim() ||
@@ -459,7 +558,8 @@ export const checkClientDuplicate = (form, editingClient, clients) => {
     if (formCpf && formCpf.length >= 11 && cCpf && cCpf === formCpf) {
       const isRespLink = formHasResp || cHasResp;
       if (!isRespLink) {
-        errorCpf = `O CPF informado já pertence ao cliente "${c['Nome Completo'] || c['NOME']}". Só é permitido repetir CPF se for Responsável de dependente.`;
+        errorCpf = `O CPF informado já pertence ao cliente "${c['Nome Completo'] || c['NOME'] || 'sem nome'}". Só é permitido repetir CPF se for Responsável de dependente.`;
+        if (!matchedClient) matchedClient = c;
       }
     }
 
@@ -467,6 +567,7 @@ export const checkClientDuplicate = (form, editingClient, clients) => {
       const isRespLink = formHasResp || cHasResp;
       if (!isRespLink) {
         errorName = `Já existe um cliente cadastrado com o nome "${c['Nome Completo'] || c['NOME']}". Só é permitido repetir nome se for dependente com Responsável preenchido.`;
+        if (!matchedClient) matchedClient = c;
       }
     }
   }
@@ -474,7 +575,8 @@ export const checkClientDuplicate = (form, editingClient, clients) => {
   return {
     isDuplicate: Boolean(errorName || errorCpf),
     errorName,
-    errorCpf
+    errorCpf,
+    matchedClient
   };
 };
 

@@ -36,6 +36,14 @@ import {
   formatVoucherValidityBr,
   isVoucherExpired
 } from '../voucherUtils';
+import {
+  buildSanitizedClientUpdate,
+  checkClientDuplicate,
+  formatCpfCnpjInput,
+  isValidCpfCnpj,
+  normalizePersonName,
+  normalizeClientCityName
+} from '../clientEditUtils';
 
 const cleanVal = (v) => {
   if (v === null || v === undefined || v === '') return 0;
@@ -110,6 +118,7 @@ const POSRegister = ({
     medico: ''
   });
   const [quickClientError, setQuickClientError] = useState('');
+  const [quickClientMatchedExisting, setQuickClientMatchedExisting] = useState(null);
   const [isSavingQuickClient, setIsSavingQuickClient] = useState(false);
 
   // Carrinho de Compras
@@ -3867,6 +3876,7 @@ const POSRegister = ({
                       medico: ''
                     });
                     setQuickClientError('');
+                    setQuickClientMatchedExisting(null);
                     setIsQuickClientModalOpen(true);
                   }}
                   className="flex items-center gap-1.5 px-3.5 py-1.5 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/30 rounded-xl text-xs font-bold transition-all shadow-sm"
@@ -5917,45 +5927,91 @@ const POSRegister = ({
             </div>
 
             {quickClientError && (
-              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-bold flex items-center gap-2">
-                <AlertTriangle size={15} className="shrink-0" />
-                <span>{quickClientError}</span>
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-bold space-y-2">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle size={15} className="shrink-0" />
+                  <span>{quickClientError}</span>
+                </div>
+                {quickClientMatchedExisting && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedClient(quickClientMatchedExisting);
+                      setQuickClientMatchedExisting(null);
+                      setQuickClientError('');
+                      setIsQuickClientModalOpen(false);
+                    }}
+                    className="w-full py-2 px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-black transition-all cursor-pointer"
+                  >
+                    ✓ Selecionar cliente já cadastrado: {quickClientMatchedExisting['Nome Completo'] || quickClientMatchedExisting['NOME'] || 'Cliente'}
+                  </button>
+                )}
               </div>
             )}
 
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (!quickClientForm.nome.trim()) {
+                if (isSavingQuickClient) return;
+                setQuickClientError('');
+                setQuickClientMatchedExisting(null);
+
+                const cleanNome = normalizePersonName(quickClientForm.nome);
+                if (!cleanNome || cleanNome.length < 2) {
                   setQuickClientError('Por favor, informe o nome completo do cliente.');
+                  return;
+                }
+
+                const cleanCpf = String(quickClientForm.cpf || '').trim();
+                if (cleanCpf && !isValidCpfCnpj(cleanCpf)) {
+                  setQuickClientError('O CPF/CNPJ informado é inválido. Corrija os dígitos ou deixe em branco.');
+                  return;
+                }
+
+                // 🛡️ Impede criar cadastro duplicado no PDV (normaliza espaços/acentos e checa CPF)
+                const dupCheck = checkClientDuplicate(
+                  { 'Nome Completo': cleanNome, 'CPF / CNPJ': cleanCpf },
+                  null,
+                  clientsData || []
+                );
+                if (dupCheck.isDuplicate) {
+                  setQuickClientError(dupCheck.errorCpf || dupCheck.errorName);
+                  setQuickClientMatchedExisting(dupCheck.matchedClient || null);
                   return;
                 }
 
                 setIsSavingQuickClient(true);
                 try {
-                  const newClient = {
+                  const effectiveCity = normalizeClientCityName(
+                    quickClientForm.cidade || selectedPOSCity || currentUser?.city || 'Cajati'
+                  ) || 'Cajati';
+                  const newClient = buildSanitizedClientUpdate({}, {
                     id: `cli_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
-                    'Nome Completo': quickClientForm.nome.trim(),
-                    'NOME': quickClientForm.nome.trim(),
-                    'CPF / CNPJ': quickClientForm.cpf.trim(),
-                    'CPF': quickClientForm.cpf.trim(),
-                    'WhatsApp': quickClientForm.whatsapp.trim(),
-                    'TELEFONE': quickClientForm.whatsapp.trim(),
-                    'Cidade': quickClientForm.cidade || selectedPOSCity || currentUser?.city || 'Cajati',
-                    'CIDADE': quickClientForm.cidade || selectedPOSCity || currentUser?.city || 'Cajati',
-                    'OD_ESF': quickClientForm.odEsf.trim(),
-                    'OE_ESF': quickClientForm.oeEsf.trim(),
-                    'MEDICO': quickClientForm.medico.trim(),
+                    'Nome Completo': cleanNome,
+                    'CPF / CNPJ': cleanCpf,
+                    'WhatsApp': String(quickClientForm.whatsapp || '').trim(),
+                    'Cidade': effectiveCity,
+                    'OD_ESF': String(quickClientForm.odEsf || '').trim(),
+                    'OE_ESF': String(quickClientForm.oeEsf || '').trim(),
+                    'MEDICO': String(quickClientForm.medico || '').trim(),
                     'Status de Pagamento': 'Em dia',
                     'Valor Devido': '0,00',
                     'Data de Cadastro': new Date().toLocaleDateString('pt-BR')
-                  };
+                  });
 
+                  let addResult = { ok: true, synced: true, queued: false };
                   if (onAddClient) {
-                    await onAddClient(newClient);
+                    const res = await onAddClient(newClient);
+                    if (res && typeof res === 'object') addResult = res;
+                  }
+
+                  if (addResult.ok === false) {
+                    setQuickClientError(addResult.error || 'Erro ao salvar o cliente no banco de dados.');
+                    return;
                   }
 
                   setSelectedClient(newClient);
+                  setQuickClientMatchedExisting(null);
                   setIsQuickClientModalOpen(false);
                 } catch (err) {
                   console.error('Erro ao salvar cliente rápido:', err);
@@ -5975,7 +6031,10 @@ const POSRegister = ({
                   required
                   placeholder="Ex: João da Silva"
                   value={quickClientForm.nome}
-                  onChange={e => setQuickClientForm(prev => ({ ...prev, nome: e.target.value }))}
+                  onChange={e => {
+                    setQuickClientForm(prev => ({ ...prev, nome: e.target.value }));
+                    if (quickClientError) { setQuickClientError(''); setQuickClientMatchedExisting(null); }
+                  }}
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500/50"
                   autoFocus
                 />
@@ -5989,13 +6048,8 @@ const POSRegister = ({
                     placeholder="000.000.000-00"
                     value={quickClientForm.cpf}
                     onChange={e => {
-                      let v = e.target.value.replace(/\D/g, '');
-                      if (v.length <= 11) {
-                        v = v.replace(/(\d{3})(\d)/, '$1.$2');
-                        v = v.replace(/(\d{3})(\d)/, '$1.$2');
-                        v = v.replace(/(\d{3})(\d{1,2})$/, '$1-$2');
-                      }
-                      setQuickClientForm(prev => ({ ...prev, cpf: v.slice(0, 14) }));
+                      setQuickClientForm(prev => ({ ...prev, cpf: formatCpfCnpjInput(e.target.value) }));
+                      if (quickClientError) { setQuickClientError(''); setQuickClientMatchedExisting(null); }
                     }}
                     className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500/50"
                   />

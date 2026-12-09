@@ -22,7 +22,12 @@ import {
   extractClientEditFormValues,
   stripEphemeralClientFields,
   estimateFirestoreDocBytes,
-  FIRESTORE_SAFE_DOC_BYTES
+  FIRESTORE_SAFE_DOC_BYTES,
+  normalizePersonName,
+  normalizeClientCityName,
+  formatCpfCnpjInput,
+  formatCepInput,
+  isValidCpfCnpj
 } from '../clientEditUtils';
 
 const parseCurrency = (val) => {
@@ -42,52 +47,80 @@ const parseCurrency = (val) => {
   return isNaN(parsed) ? 0 : parsed;
 };
 
-const isValidCpfCnpj = (val) => {
-  if (!val) return true; // Allows empty
-  const clean = val.replace(/[^\d]+/g, '');
-  if (clean.length === 0) return true;
-  if (clean.length === 11) {
-    if (/^(\d)\1{10}$/.test(clean)) return false;
-    let add = 0;
-    for (let i = 0; i < 9; i++) add += parseInt(clean.charAt(i)) * (10 - i);
-    let rev = 11 - (add % 11);
-    if (rev === 10 || rev === 11) rev = 0;
-    if (rev !== parseInt(clean.charAt(9))) return false;
-    add = 0;
-    for (let i = 0; i < 10; i++) add += parseInt(clean.charAt(i)) * (11 - i);
-    rev = 11 - (add % 11);
-    if (rev === 10 || rev === 11) rev = 0;
-    if (rev !== parseInt(clean.charAt(10))) return false;
-    return true;
-  } else if (clean.length === 14) {
-    if (/^(\d)\1{13}$/.test(clean)) return false;
-    let size = clean.length - 2;
-    let numbers = clean.substring(0, size);
-    const digits = clean.substring(size);
-    let sum = 0;
-    let pos = size - 7;
-    for (let i = size; i >= 1; i--) {
-      sum += numbers.charAt(size - i) * pos--;
-      if (pos < 2) pos = 9;
-    }
-    let result = sum % 11 < 2 ? 0 : 11 - (sum % 11);
-    if (result !== parseInt(digits.charAt(0))) return false;
-    size = size + 1;
-    numbers = clean.substring(0, size);
-    sum = 0;
-    pos = size - 7;
-    for (let i = size; i >= 1; i--) {
-      sum += numbers.charAt(size - i) * pos--;
-      if (pos < 2) pos = 9;
-    }
-    result = sum % 11 < 2 ? 0 : 11 - (sum % 11);
-    if (result !== parseInt(digits.charAt(1))) return false;
-    return true;
-  }
-  return false;
-};
+const createEmptyClientFormData = (defaultCity = '') => ({
+  'Nome Completo': '',
+  'Data de Nascimento': '',
+  'CPF / CNPJ': '',
+  'RG': '',
+  'WhatsApp': '',
+  'Nome Referência 1': '',
+  'Referência 1': '',
+  'Parentesco Ref. 1': '',
+  'Nome Referência 2': '',
+  'Referência 2': '',
+  'Parentesco Ref. 2': '',
+  'E-mail': '',
+  'Instagram': '',
+  'Facebook': '',
+  'TikTok': '',
+  'CEP': '',
+  'Rua': '',
+  'Número': '',
+  'Bairro': '',
+  'Cidade': defaultCity ? normalizeClientCityName(defaultCity) : '',
+  'Estado': defaultCity ? 'SP' : '',
+  'Responsável Nome': '',
+  'Responsável Data de Nascimento': '',
+  'Responsável CPF': '',
+  'Responsável RG': '',
+  'Responsável WhatsApp': '',
+  'Responsável Nome Referência 1': '',
+  'Responsável Referência 1': '',
+  'Responsável Parentesco Ref. 1': '',
+  'Responsável Nome Referência 2': '',
+  'Responsável Referência 2': '',
+  'Responsável Parentesco Ref. 2': '',
+  'Responsável Instagram': '',
+  'Responsável Facebook': '',
+  'Responsável TikTok': '',
+  'Responsável CEP': '',
+  'Responsável Rua': '',
+  'Responsável Número': '',
+  'Responsável Bairro': '',
+  'Responsável Cidade': '',
+  'Responsável Estado': '',
+  'Foto Documento Cliente': '',
+  'Foto Comprovante Residência Cliente': '',
+  'Foto Documento Responsável': '',
+  'Foto Comprovante Residência Responsável': '',
+  'Marca de Lente': '',
+  'Modelo de Armação': '',
+  'Status de Pagamento': 'Em dia',
+  'Valor Devido': '',
+  'Data de Vencimento': '',
+  numeroOS: '',
+  medico: '',
+  dataEntrega: '',
+  unidadeOS: '',
+  odEsf: '',
+  odCil: '',
+  odEixo: '',
+  odDnp: '',
+  odAlt: '',
+  oeEsf: '',
+  oeCil: '',
+  oeEixo: '',
+  oeDnp: '',
+  oeAlt: '',
+  adicao: '',
+  valorTotal: '',
+  valorEntrada: '',
+  restante: '',
+  formasPagamento: '',
+  observacoes: ''
+});
 
-// checkClientDuplicate importado de ../clientEditUtils para validação unificada entre Cadastro e Modal de Perfil
+// isValidCpfCnpj e checkClientDuplicate importados de ../clientEditUtils para validação unificada
 
 const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesData = [], armacoesData = [], receberData = [], data = {}, onAddClient, onUpdateClient, onDeleteClient, onAddSale, onUpdateSale, onDeleteSale, onAddRow, onUpdateRow, onDeleteRow, onBack, initialTab = 'todos' }) => {
   const [activeTab, setActiveTab] = useState(() => initialTab === 'novo' ? 'todos' : initialTab);
@@ -98,16 +131,6 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
   const [profileClientData, setProfileClientData] = useState(null);
   const [isAdding, setIsAdding] = useState(() => initialTab === 'novo');
   const [editingClientData, setEditingClientData] = useState(null);
-
-  useEffect(() => {
-    if (initialTab === 'novo') {
-      setIsAdding(true);
-      setEditingClientData(null);
-    } else if (initialTab && initialTab !== 'novo') {
-      setActiveTab(initialTab);
-      setIsAdding(false);
-    }
-  }, [initialTab]);
 
   const userCity = currentUser?.role === 'vendedor' ? (currentUser.city || currentUser.assignedStore || null) : null;
   const filteredLentes = useMemo(() => {
@@ -128,81 +151,7 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
 
   const [duplicateNameError, setDuplicateNameError] = useState('');
   const [duplicateCpfError, setDuplicateCpfError] = useState('');
-
-  const [formData, setFormData] = useState({
-    'Nome Completo': '',
-    'Data de Nascimento': '',
-    'CPF / CNPJ': '',
-    'RG': '',
-    'WhatsApp': '',
-    'Nome Referência 1': '',
-    'Referência 1': '',
-    'Parentesco Ref. 1': '',
-    'Nome Referência 2': '',
-    'Referência 2': '',
-    'Parentesco Ref. 2': '',
-    'E-mail': '',
-    'Instagram': '',
-    'Facebook': '',
-    'TikTok': '',
-    'CEP': '',
-    'Rua': '',
-    'Número': '',
-    'Bairro': '',
-    'Cidade': '',
-    'Estado': '',
-    'Responsável Nome': '',
-    'Responsável Data de Nascimento': '',
-    'Responsável CPF': '',
-    'Responsável RG': '',
-    'Responsável WhatsApp': '',
-    'Responsável Nome Referência 1': '',
-    'Responsável Referência 1': '',
-    'Responsável Parentesco Ref. 1': '',
-    'Responsável Nome Referência 2': '',
-    'Responsável Referência 2': '',
-    'Responsável Parentesco Ref. 2': '',
-    'Responsável Instagram': '',
-    'Responsável Facebook': '',
-    'Responsável TikTok': '',
-    'Responsável CEP': '',
-    'Responsável Rua': '',
-    'Responsável Número': '',
-    'Responsável Bairro': '',
-    'Responsável Cidade': '',
-    'Responsável Estado': '',
-    // Documentos e Comprovantes Anexados (Cliente e Responsável)
-    'Foto Documento Cliente': '',
-    'Foto Comprovante Residência Cliente': '',
-    'Foto Documento Responsável': '',
-    'Foto Comprovante Residência Responsável': '',
-    // Dados Completos de Óptica e OS
-    'Marca de Lente': '',
-    'Modelo de Armação': '',
-    'Status de Pagamento': 'Em dia',
-    'Valor Devido': '',
-    'Data de Vencimento': '',
-    numeroOS: '',
-    medico: '',
-    dataEntrega: '',
-    unidadeOS: '',
-    odEsf: '',
-    odCil: '',
-    odEixo: '',
-    odDnp: '',
-    odAlt: '',
-    oeEsf: '',
-    oeCil: '',
-    oeEixo: '',
-    oeDnp: '',
-    oeAlt: '',
-    adicao: '',
-    valorTotal: '',
-    valorEntrada: '',
-    restante: '',
-    formasPagamento: '',
-    observacoes: ''
-  });
+  const [formData, setFormData] = useState(() => createEmptyClientFormData(userCity || ''));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [success, setSuccess] = useState(false);
   const [cpfError, setCpfError] = useState('');
@@ -210,6 +159,29 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
   const [respSearchQuery, setRespSearchQuery] = useState('');
   const [isRespSearchOpen, setIsRespSearchOpen] = useState(false);
   const [linkedRespInfo, setLinkedRespInfo] = useState(null);
+
+  // 🛡️ Limpa 100% do estado do formulário (incluindo qualquer `id` anterior) para jamais sobrescrever outro cliente
+  const resetClientForm = (defaultCity = userCity || '') => {
+    setFormData(createEmptyClientFormData(defaultCity));
+    setEditingClientData(null);
+    setCpfError('');
+    setResponsavelCpfError('');
+    setDuplicateNameError('');
+    setDuplicateCpfError('');
+    setLinkedRespInfo(null);
+    setRespSearchQuery('');
+    setIsRespSearchOpen(false);
+  };
+
+  useEffect(() => {
+    if (initialTab === 'novo') {
+      resetClientForm(userCity || '');
+      setIsAdding(true);
+    } else if (initialTab && initialTab !== 'novo') {
+      setActiveTab(initialTab);
+      setIsAdding(false);
+    }
+  }, [initialTab]);
 
   // Lista consolidada de potenciais responsáveis a partir de clientes ou responsáveis já existentes
   const availableResponsibles = useMemo(() => {
@@ -444,18 +416,11 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
     let { name, value } = e.target;
 
     if (name === 'CPF / CNPJ' || name === 'Responsável CPF') {
-      value = value.replace(/\D/g, '');
-      if (value.length <= 11) {
-        value = value.replace(/(\d{3})(\d)/, '$1.$2');
-        value = value.replace(/(\d{3})(\d)/, '$1.$2');
-        value = value.replace(/(\d{3})(\d{1,2})$/, '$1-$2');
-      } else {
-        value = value.replace(/^(\d{2})(\d)/, '$1.$2');
-        value = value.replace(/^(\d{2})\.(\d{3})(\d)/, '$1.$2.$3');
-        value = value.replace(/\.(\d{3})(\d)/, '.$1/$2');
-        value = value.replace(/(\d{4})(\d)/, '$1-$2');
-      }
-      value = value.slice(0, 18);
+      value = formatCpfCnpjInput(value);
+      if (name === 'CPF / CNPJ') setCpfError('');
+      else setResponsavelCpfError('');
+    } else if (name === 'CEP' || name === 'Responsável CEP') {
+      value = formatCepInput(value);
     } else if (name === 'WhatsApp' || name === 'Referência 1' || name === 'Referência 2' || name === 'Responsável WhatsApp' || name === 'Responsável Referência 1' || name === 'Responsável Referência 2') {
       value = value.replace(/\D/g, '');
       if (value.length > 0) {
@@ -477,15 +442,52 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
 
-    const trimmedName = String(formData['Nome Completo'] || '').trim();
-    if (!trimmedName) {
+    const trimmedName = normalizePersonName(formData['Nome Completo'] || '');
+    if (!trimmedName || trimmedName.length < 2) {
       alert('Informe o Nome Completo do cliente antes de salvar.');
       return;
     }
 
+    const trimmedWhatsapp = String(formData['WhatsApp'] || '').trim();
+    if (!trimmedWhatsapp || trimmedWhatsapp.replace(/\D/g, '').length < 8) {
+      alert('Informe um WhatsApp / telefone válido do cliente (com DDD) antes de salvar.');
+      return;
+    }
+
+    // Validação explícita de CPF/CNPJ do cliente e do responsável (se preenchidos)
+    if (formData['CPF / CNPJ'] && !isValidCpfCnpj(formData['CPF / CNPJ'])) {
+      setCpfError('CPF/CNPJ Incorreto');
+      alert('O CPF/CNPJ do cliente está incorreto. Corrija os dígitos ou deixe o campo em branco para salvar.');
+      return;
+    }
+    if (formData['Responsável CPF'] && !isValidCpfCnpj(formData['Responsável CPF'])) {
+      setResponsavelCpfError('CPF/CNPJ Incorreto');
+      alert('O CPF/CNPJ do responsável está incorreto. Corrija os dígitos ou deixe o campo em branco para salvar.');
+      return;
+    }
+
+    // Validação de ano na Data de Nascimento (previne anos de 5 dígitos como "70719-08-05")
+    const validateBirthDate = (rawDt, label) => {
+      if (!rawDt) return true;
+      const m = String(rawDt).trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!m) {
+        alert(`A ${label} está em formato inválido. Selecione uma data válida ou deixe em branco.`);
+        return false;
+      }
+      const year = parseInt(m[1], 10);
+      if (year < 1900 || year > 2100) {
+        alert(`O ano da ${label} (${year}) é inválido. Informe um ano entre 1900 e 2100.`);
+        return false;
+      }
+      return true;
+    };
+    if (!validateBirthDate(formData['Data de Nascimento'], 'Data de Nascimento do cliente')) return;
+    if (!validateBirthDate(formData['Responsável Data de Nascimento'], 'Data de Nascimento do responsável')) return;
+
     // Verificação de duplicidade: não pode repetir Nome nem CPF a menos que seja Responsável
-    const dupCheck = checkClientDuplicate(formData, editingClientData, clientsData);
+    const dupCheck = checkClientDuplicate({ ...formData, 'Nome Completo': trimmedName }, editingClientData, clientsData);
     if (dupCheck.isDuplicate) {
       if (dupCheck.errorCpf) {
         setDuplicateCpfError(dupCheck.errorCpf);
@@ -539,12 +541,16 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
         // 🛡️ Importante: editar dados cadastrais do cliente NUNCA quita parcelas em CONTAS_RECEBER automaticamente.
         // Baixas financeiras devem ocorrer apenas por ação explícita no ERP ou no modal de recebimento.
       } else {
-        const effectiveCity = formData['Cidade'] || userCity || 'Cajati';
+        const effectiveCity = normalizeClientCityName(formData['Cidade'] || userCity || 'Cajati') || 'Cajati';
+        // 🛡️ SEMPRE gera um ID novo e exclusivo para novo cadastro (jamais reutiliza formData.id de uma edição cancelada!)
+        const freshClientId = `client_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+        const { id: _discardedId, ...formWithoutId } = formData;
         const newRowWithId = buildSanitizedClientUpdate({}, {
-          ...formData,
+          ...formWithoutId,
           'Nome Completo': trimmedName,
           'Cidade': effectiveCity,
-          id: formData.id || `client_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`
+          'Data de Cadastro': new Date().toLocaleDateString('pt-BR'),
+          id: freshClientId
         });
 
         const payloadBytes = estimateFirestoreDocBytes(newRowWithId);
@@ -555,7 +561,21 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
           return;
         }
 
-        await onAddClient(newRowWithId);
+        let addResult = { ok: true, synced: true, queued: false };
+        if (onAddClient) {
+          const res = await onAddClient(newRowWithId);
+          if (res && typeof res === 'object') addResult = res;
+        }
+
+        if (addResult.ok === false) {
+          alert(addResult.error || 'Erro ao cadastrar o cliente no banco de dados. Tente novamente.');
+          setIsSubmitting(false);
+          return;
+        }
+
+        if (addResult.queued) {
+          alert('Cliente salvo localmente neste aparelho e enfileirado para sincronizar automaticamente assim que a conexão com a nuvem estabilizar.');
+        }
 
         // Sincronização Bidirecional: se o cliente é novo e já tem saldo devedor, cadastra em Contas a Receber no ERP com vínculo estrito por ID/CPF
         if (!isEmDia && valorDevidoNum > 0 && onAddRow) {
@@ -588,61 +608,9 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
     
     setTimeout(() => {
       setSuccess(false);
-      setFormData({
-        'Nome Completo': '',
-        'Data de Nascimento': '',
-        'CPF / CNPJ': '',
-        'RG': '',
-        'WhatsApp': '',
-        'Nome Referência 1': '',
-        'Referência 1': '',
-        'Parentesco Ref. 1': '',
-        'Nome Referência 2': '',
-        'Referência 2': '',
-        'Parentesco Ref. 2': '',
-        'E-mail': '',
-        'Instagram': '',
-        'Facebook': '',
-        'TikTok': '',
-        'CEP': '',
-        'Rua': '',
-        'Número': '',
-        'Bairro': '',
-        'Cidade': '',
-        'Estado': '',
-        'Responsável Nome': '',
-        'Responsável Data de Nascimento': '',
-        'Responsável CPF': '',
-        'Responsável RG': '',
-        'Responsável WhatsApp': '',
-        'Responsável Nome Referência 1': '',
-        'Responsável Referência 1': '',
-        'Responsável Parentesco Ref. 1': '',
-        'Responsável Nome Referência 2': '',
-        'Responsável Referência 2': '',
-        'Responsável Parentesco Ref. 2': '',
-        'Responsável Instagram': '',
-        'Responsável Facebook': '',
-        'Responsável TikTok': '',
-        'Responsável CEP': '',
-        'Responsável Rua': '',
-        'Responsável Número': '',
-        'Responsável Bairro': '',
-        'Responsável Cidade': '',
-        'Responsável Estado': '',
-        'Foto Documento Cliente': '',
-        'Foto Comprovante Residência Cliente': '',
-        'Foto Documento Responsável': '',
-        'Foto Comprovante Residência Responsável': '',
-        'Marca de Lente': '',
-        'Modelo de Armação': '',
-        'Status de Pagamento': 'Em dia',
-        'Valor Devido': '',
-        'Data de Vencimento': ''
-      });
-      setIsAdding(false); 
-      setEditingClientData(null);
-    }, 2000);
+      resetClientForm(userCity || '');
+      setIsAdding(false);
+    }, 1500);
   };
 
   // Sincronização em Tempo Real com o ERP Financeiro (CONTAS_RECEBER) e Vendas / OSs (salesData)
@@ -1583,7 +1551,7 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
 
             <button
               onClick={() => {
-                setEditingClientData(null);
+                resetClientForm(userCity || '');
                 setIsAdding(true);
               }}
               className="flex items-center justify-center gap-2 px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl font-bold transition-all shadow-md shadow-sky-600/20 text-xs shrink-0"
@@ -1672,7 +1640,10 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
                 <h3 className="text-xl font-bold text-white mb-2">Nenhum cliente encontrado</h3>
                 <p className="text-slate-400 mb-6">Não há clientes registrados na base com este filtro.</p>
                 <button
-                  onClick={() => setIsAdding(true)}
+                  onClick={() => {
+                    resetClientForm(userCity || '');
+                    setIsAdding(true);
+                  }}
                   className="px-6 py-3 bg-white/5 hover:bg-white/10 text-white border border-white/10 rounded-xl font-bold transition-all"
                 >
                   Cadastrar Novo Cliente
@@ -1706,7 +1677,19 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
                 <p className="text-slate-400 max-w-md mx-auto">{editingClientData ? 'As informações do cliente foram salvas com sucesso.' : 'O cliente foi adicionado com sucesso e já consta na sua tabela de registros.'}</p>
               </motion.div>
             ) : (
-              <form onSubmit={handleSubmit} className="relative z-10 space-y-6">
+              <form onSubmit={handleSubmit} noValidate className="relative z-10 space-y-6">
+                <datalist id="yasmin-cidades-list">
+                  <option value="Cajati" />
+                  <option value="Registro" />
+                  <option value="Jacupiranga" />
+                  <option value="Venda Externa" />
+                  <option value="Barra do Turvo" />
+                  <option value="Eldorado" />
+                  <option value="Pariquera-Açu" />
+                  <option value="Cananéia" />
+                  <option value="Iguape" />
+                  <option value="Sete Barras" />
+                </datalist>
                 {editingClientData && (
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-gradient-to-r from-sky-500/15 via-slate-900 to-indigo-950/40 border border-sky-500/30 text-sky-300">
                     <div className="flex items-center gap-3">
@@ -1726,8 +1709,8 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
                     <button
                       type="button"
                       onClick={() => {
+                        resetClientForm(userCity || '');
                         setIsAdding(false);
-                        setEditingClientData(null);
                       }}
                       className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-300 hover:text-white transition-all border border-white/10 flex items-center gap-1.5 self-start sm:self-auto"
                     >
@@ -1782,6 +1765,8 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
                     <input 
                       type="date" 
                       name="Data de Nascimento"
+                      min="1900-01-01"
+                      max="2100-12-31"
                       value={formData['Data de Nascimento']}
                       onChange={handleChange}
                       className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-500/50 transition-all"
@@ -1846,7 +1831,7 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
                   {/* Telefone WhatsApp */}
                   <div className="space-y-2">
                     <label className="text-xs font-black uppercase tracking-widest text-slate-400 ml-1 flex items-center gap-1.5">
-                      <Phone size={13} className="text-emerald-400" /> WhatsApp Principal
+                      <Phone size={13} className="text-emerald-400" /> WhatsApp Principal <span className="text-rose-400">*</span>
                     </label>
                     <input 
                       type="text" 
@@ -1997,7 +1982,8 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
                       <Mail size={13} className="text-amber-400" /> E-mail
                     </label>
                     <input 
-                      type="email" 
+                      type="text" 
+                      inputMode="email"
                       name="E-mail"
                       value={formData['E-mail']}
                       onChange={handleChange}
@@ -2132,10 +2118,11 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
                         </label>
                         <input 
                           type="text" 
+                          list="yasmin-cidades-list"
                           name="Cidade"
                           value={formData['Cidade']}
                           onChange={handleChange}
-                          placeholder="Cidade"
+                          placeholder="Cajati, Registro, Jacupiranga..."
                           className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-violet-500/50 transition-all"
                         />
                       </div>
@@ -2294,6 +2281,8 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
                         <input 
                           type="date" 
                           name="Responsável Data de Nascimento" 
+                          min="1900-01-01"
+                          max="2100-12-31"
                           value={formData['Responsável Data de Nascimento']} 
                           onChange={handleChange} 
                           className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-sky-500/50 transition-all" 
@@ -2580,8 +2569,8 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
                       <button 
                         type="button"
                         onClick={() => {
+                          resetClientForm(userCity || '');
                           setIsAdding(false);
-                          setEditingClientData(null);
                         }}
                         className="w-full sm:w-auto px-6 py-3 rounded-xl font-bold text-slate-400 hover:text-white hover:bg-white/5 transition-all text-center"
                       >

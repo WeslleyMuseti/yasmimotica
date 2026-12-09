@@ -1131,33 +1131,58 @@ function App() {
     const isSalesSheet = ['Registro_Vendas', 'BD MARKETING', 'VENDAS'].includes(effectiveSheet);
     if (isSalesSheet && (String(newRow?.tipo || newRow?.TIPO || newRow?.TIPO_REGISTRO || '').toUpperCase() === 'RECEBIMENTO' || newRow?.isInstallmentReceipt)) {
       console.warn('🛡️ Bloqueio Contábil: Recibos de boleto pertencem ao FLUXO_CAIXA e CONTAS_RECEBER, jamais a Registro_Vendas.');
-      return;
+      return { ok: false, synced: false, queued: false, error: 'Bloqueio contábil: recibo não pertence a vendas.' };
     }
 
-    const syncedRow = syncRowAliases(newRow, effectiveSheet);
+    const baseCleanRow = effectiveSheet === 'CLIENTES_CADASTRADOS'
+      ? stripEphemeralClientFields(newRow)
+      : newRow;
+    const syncedRow = syncRowAliases(baseCleanRow, effectiveSheet);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
     const rowWithId = {
       ...syncedRow,
-      id: syncedRow.id || `row_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`
+      id: syncedRow.id || `row_${nowMs}_${Math.random().toString(36).substr(2, 6)}`,
+      createdAt: syncedRow.createdAt || nowIso,
+      updatedAt: nowIso,
+      _updatedAtMs: nowMs
     };
 
-    // 1. Atualização Imediata em Memória Local e Cache Mestre IndexedDB (Zero Delay / Persistência Real)
+    // 🛡️ Proteção prévia contra documentos acima do limite seguro de 1 MB do Firestore
+    const payloadBytes = estimateFirestoreDocBytes(rowWithId);
+    if (payloadBytes > FIRESTORE_SAFE_DOC_BYTES) {
+      const kb = Math.round(payloadBytes / 1024);
+      const errMsg = `O cadastro excedeu o limite máximo do banco de dados (${kb} KB / máx. 950 KB) devido aos anexos. Remova ou substitua por arquivos menores e tente novamente.`;
+      console.error('[handleAddRow] Payload acima do limite Firestore:', errMsg);
+      return { ok: false, id: rowWithId.id, synced: false, queued: false, error: errMsg, code: 'payload-too-large' };
+    }
+
+    // 1. Atualização Imediata em Memória Local e Cache Mestre IndexedDB (com dedup por id)
     setData(prev => {
+      const currentList = Array.isArray(prev?.[effectiveSheet]) ? prev[effectiveSheet] : [];
+      const existsIdx = currentList.findIndex(r => r && (r.id === rowWithId.id || r._id === rowWithId.id));
+      const updatedList = existsIdx >= 0
+        ? currentList.map((r, i) => (i === existsIdx ? rowWithId : r))
+        : [...currentList, rowWithId];
       const nextData = {
         ...prev,
-        [effectiveSheet]: [...(prev[effectiveSheet] || []), rowWithId]
+        [effectiveSheet]: updatedList
       };
       saveCollectionToIndexedDb(effectiveSheet, nextData[effectiveSheet]).catch(() => {});
       return nextData;
     });
 
-    // 2. Persistência na Nuvem (Firebase)
+    // 2. Persistência na Nuvem (Firebase) com retorno real de status
     if (isConfigured) {
       try {
-        await saveDocument(effectiveSheet, rowWithId, rowWithId.id);
+        const saveRes = await saveDocument(effectiveSheet, rowWithId, rowWithId.id, { returnStatus: true });
+        return saveRes || { ok: true, id: rowWithId.id, synced: true, queued: false };
       } catch (err) {
         console.warn("Aviso ao salvar no Firestore (mantido localmente):", err);
+        return { ok: false, id: rowWithId.id, synced: false, queued: false, error: err?.message || String(err) };
       }
     }
+    return { ok: true, id: rowWithId.id, synced: false, queued: false };
   };
 
   const handleAddBatch = async (sheetName, newRows = []) => {

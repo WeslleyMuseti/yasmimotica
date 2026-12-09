@@ -13139,7 +13139,91 @@ async function runTests() {
     console.log('  ✅ Test 139 Passed: Edição de Clientes (timestamps, Delta Sync, aliases, sem quitação indevida, anexos e teto 1 MB) 100% validada!\n');
   }
 
-  console.log('🎉 ALL 139 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 140: Cadastro de Clientes — Reset Completo, Novo ID Exclusivo, Normalização, PDV Sem Duplicatas e handleAddRow Real ───
+  {
+    console.log('▶ Test 140: Cadastro de Clientes — Reset Completo, Novo ID Exclusivo, Normalização, PDV Sem Duplicatas e handleAddRow Real');
+
+    const {
+      checkClientDuplicate,
+      buildSanitizedClientUpdate,
+      normalizePersonName,
+      normalizeClientCityName,
+      formatCpfCnpjInput,
+      formatCepInput,
+      isValidCpfCnpj
+    } = await import('./src/clientEditUtils.js');
+
+    // 1. Normalização de espaços múltiplos, acentos e cidades da rede
+    if (normalizePersonName('  MERILUCE   AZEVEDO  ') !== 'MERILUCE AZEVEDO') {
+      throw new Error('normalizePersonName deve colapsar espaços duplos');
+    }
+    if (normalizeClientCityName('JACUPIRANGA') !== 'Jacupiranga' || normalizeClientCityName('cajati') !== 'Cajati' || normalizeClientCityName('REGISTRO') !== 'Registro') {
+      throw new Error('normalizeClientCityName deve padronizar Cajati, Registro e Jacupiranga');
+    }
+    if (formatCepInput('11950000') !== '11950-000') {
+      throw new Error('formatCepInput deve formatar CEP como 00000-000');
+    }
+    if (formatCpfCnpjInput('12345678000195') !== '12.345.678/0001-95') {
+      throw new Error('formatCpfCnpjInput deve suportar CNPJ completo de 18 caracteres');
+    }
+    if (isValidCpfCnpj('111.111.111-11') !== false || isValidCpfCnpj('') !== true) {
+      throw new Error('isValidCpfCnpj deve rejeitar dígitos repetidos e aceitar campo vazio');
+    }
+
+    // 2. checkClientDuplicate detecta duplicidade mesmo com espaços duplos e acentos e devolve matchedClient
+    const existingList = [
+      { id: 'cli_rillary', 'Nome Completo': 'Rillary  Joana de Freitas barreto', 'CPF / CNPJ': '390.342.128-66', Cidade: 'Registro' }
+    ];
+    const dupSpaces = checkClientDuplicate({ 'Nome Completo': 'RILLARY JOANA DE FREITAS BARRETO', 'CPF / CNPJ': '' }, null, existingList);
+    if (!dupSpaces.isDuplicate || dupSpaces.matchedClient?.id !== 'cli_rillary') {
+      throw new Error('checkClientDuplicate deve detectar duplicidade mesmo com espaços duplos e retornar matchedClient');
+    }
+
+    // 3. buildSanitizedClientUpdate normaliza nome com espaços múltiplos e cidade em caixa alta
+    const builtNew = buildSanitizedClientUpdate({}, {
+      id: 'client_novo_140',
+      'Nome Completo': '  MERILUCE   AZEVEDO ',
+      'Cidade': 'REGISTRO',
+      'WhatsApp': '(13) 99641-8427'
+    });
+    if (builtNew['Nome Completo'] !== 'MERILUCE AZEVEDO' || builtNew.Cidade !== 'Registro' || builtNew.CIDADE !== 'Registro') {
+      throw new Error(`Esperado nome e cidade normalizados, obtido nome="${builtNew['Nome Completo']}" cidade="${builtNew.Cidade}"`);
+    }
+
+    // 4. Verificações estruturais + AST nos arquivos corrigidos
+    const regCode140 = fs.readFileSync(path.join(__dirname, 'src/components/ClientRegistration.jsx'), 'utf-8');
+    const posCode140 = fs.readFileSync(path.join(__dirname, 'src/components/POSRegister.jsx'), 'utf-8');
+    const appCode140 = fs.readFileSync(path.join(__dirname, 'src/App.jsx'), 'utf-8');
+
+    if (!regCode140.includes('const resetClientForm =') || !regCode140.includes('const freshClientId =')) {
+      throw new Error('ClientRegistration.jsx deve implementar resetClientForm e gerar freshClientId exclusivo em novos cadastros');
+    }
+    if (regCode140.includes('id: formData.id || `client_')) {
+      throw new Error('ClientRegistration.jsx não deve reutilizar formData.id ao cadastrar novo cliente');
+    }
+    if (!regCode140.includes('min="1900-01-01"') || !regCode140.includes('yasmin-cidades-list')) {
+      throw new Error('ClientRegistration.jsx deve limitar ano de Data de Nascimento e oferecer sugestões de Cidade');
+    }
+    if (!posCode140.includes('quickClientMatchedExisting') || !posCode140.includes('checkClientDuplicate(')) {
+      throw new Error('POSRegister.jsx deve bloquear duplicatas no Cadastro Rápido e permitir selecionar o cliente existente');
+    }
+    if (!appCode140.includes('saveDocument(effectiveSheet, rowWithId, rowWithId.id, { returnStatus: true })')) {
+      throw new Error('App.jsx handleAddRow deve retornar o status real do saveDocument');
+    }
+
+    const parserMod140 = await import('@babel/parser');
+    const parser140 = parserMod140.default || parserMod140;
+    for (const f of ['src/clientEditUtils.js', 'src/App.jsx', 'src/components/ClientRegistration.jsx', 'src/components/POSRegister.jsx']) {
+      const ast = parser140.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${f}`);
+      }
+    }
+
+    console.log('  ✅ Test 140 Passed: Cadastro de Clientes (reset completo, novo ID exclusivo, normalização, PDV sem duplicatas e handleAddRow real) 100% validado!\n');
+  }
+
+  console.log('🎉 ALL 140 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 
