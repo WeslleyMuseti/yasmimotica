@@ -11,7 +11,9 @@ import {
   increment, 
   updateDoc, 
   getDoc,
-  writeBatch
+  writeBatch,
+  serverTimestamp,
+  Timestamp
 } from "firebase/firestore";
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword } from "firebase/auth";
 import { db, auth } from "./firebase.js";
@@ -152,6 +154,44 @@ if (typeof window !== 'undefined') {
 let manifestDebounceTimer = null;
 const pendingManifestUpdates = new Set();
 let pendingDeletedEntries = [];
+let knownCloudManifestState = {};
+
+/**
+ * Garante carimbo monotônico crescente mesmo quando o relógio do computador local
+ * está atrasado em relação à nuvem (ex.: PC de loja com data/hora errada).
+ */
+export const computeMonotonicTimestamp = (localNowMs, knownCloudTsMs = 0) => {
+  const localVal = Number(localNowMs || 0);
+  const cloudVal = Number(knownCloudTsMs || 0);
+  if (cloudVal > 0 && localVal <= cloudVal) {
+    return cloudVal + 1;
+  }
+  return localVal || Date.now();
+};
+
+/**
+ * Decide se uma coleção precisa rodar Delta Sync com base em revisão monotônica
+ * no servidor (`_rev_*`), carimbo de tempo e detecção de rollback por relógio atrasado.
+ */
+export const shouldTriggerCollectionDelta = ({
+  cloudTime = 0,
+  localTime = 0,
+  cloudRev = 0,
+  localRev = 0
+} = {}) => {
+  const cRev = Number(cloudRev || 0);
+  const lRev = Number(localRev || 0);
+  if (cRev > lRev) return true;
+
+  const cTime = Number(cloudTime || 0);
+  const lTime = Number(localTime || 0);
+  if (cTime > lTime) return true;
+
+  // Detecta se um terminal antigo com relógio atrasado recuou o carimbo no manifesto
+  if (cTime > 0 && lTime > 0 && cTime < lTime - 60000) return true;
+
+  return false;
+};
 
 /**
  * Faz merge incremental (upsert por id) de documentos alterados no array em memória.
@@ -188,7 +228,7 @@ export const mergeDeltaDocs = (existingDocs = [], deltaDocs = [], deletedIds = [
  */
 export const touchCollectionManifest = (collectionName, options = {}) => {
   if (!collectionName || collectionName === '_METADATA') return;
-  const nowImmediate = Date.now();
+  const nowImmediate = computeMonotonicTimestamp(Date.now(), knownCloudManifestState[collectionName]);
   pendingManifestUpdates.add(collectionName);
 
   if (options?.deletedDocId) {
@@ -211,19 +251,31 @@ export const touchCollectionManifest = (collectionName, options = {}) => {
   if (manifestDebounceTimer) clearTimeout(manifestDebounceTimer);
   manifestDebounceTimer = setTimeout(async () => {
     if (!db || pendingManifestUpdates.size === 0) return;
-    const now = Date.now();
-    const updateObj = {
-      _lastUpdated: now,
-      _lastOriginTab: TAB_INSTANCE_ID
-    };
+    const rawNow = Date.now();
     const colsToFlush = Array.from(pendingManifestUpdates);
-    colsToFlush.forEach(col => {
-      updateObj[col] = now;
-    });
     pendingManifestUpdates.clear();
 
+    const monotonicGlobal = computeMonotonicTimestamp(rawNow, knownCloudManifestState._lastUpdated);
+    const updateObj = {
+      _lastUpdated: monotonicGlobal,
+      _serverTs: serverTimestamp(),
+      _lastOriginTab: TAB_INSTANCE_ID
+    };
+
+    const nextColTimestamps = {};
+    colsToFlush.forEach(col => {
+      const colTs = computeMonotonicTimestamp(rawNow, Math.max(
+        Number(knownCloudManifestState[col] || 0),
+        Number(inMemoryLocalManifest?.[col] || 0)
+      ));
+      nextColTimestamps[col] = colTs;
+      updateObj[col] = colTs;
+      // Contador monotônico no servidor: imune a qualquer relógio atrasado ou adiantado!
+      updateObj[`_rev_${col}`] = increment(1);
+    });
+
     if (pendingDeletedEntries.length > 0) {
-      const cutoff = now - RECENT_DELETES_TTL_MS;
+      const cutoff = monotonicGlobal - RECENT_DELETES_TTL_MS;
       const mergedDeletes = [...recentDeletesCache, ...pendingDeletedEntries]
         .filter(entry => entry && entry.col && entry.id && Number(entry.ts || 0) >= cutoff)
         .slice(-RECENT_DELETES_MAX);
@@ -232,15 +284,23 @@ export const touchCollectionManifest = (collectionName, options = {}) => {
       updateObj._recentDeletes = mergedDeletes;
     }
 
-    // Sincroniza timestamp exato no manifesto local desta aba para impedir self-echo
+    // Sincroniza timestamp e revisão estimada no manifesto local desta aba para impedir self-echo
     try {
       const currentLocal = inMemoryLocalManifest || (await getLocalManifest());
       const nextLocal = { ...(currentLocal || {}) };
       colsToFlush.forEach(col => {
-        nextLocal[col] = Math.max(Number(nextLocal[col] || 0), now);
+        nextLocal[col] = Math.max(Number(nextLocal[col] || 0), nextColTimestamps[col]);
+        const baseRev = Math.max(
+          Number(knownCloudManifestState[`_rev_${col}`] || 0),
+          Number(nextLocal[`_rev_${col}`] || 0)
+        );
+        nextLocal[`_rev_${col}`] = baseRev + 1;
+        knownCloudManifestState[col] = nextLocal[col];
+        knownCloudManifestState[`_rev_${col}`] = nextLocal[`_rev_${col}`];
       });
+      knownCloudManifestState._lastUpdated = monotonicGlobal;
       if (updateObj._recentDeletes) {
-        nextLocal._lastDeleteTs = Math.max(Number(nextLocal._lastDeleteTs || 0), now);
+        nextLocal._lastDeleteTs = Math.max(Number(nextLocal._lastDeleteTs || 0), monotonicGlobal);
       }
       inMemoryLocalManifest = nextLocal;
       setLocalManifest(nextLocal).catch(() => {});
@@ -315,10 +375,10 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
     state[colName] = [];
   });
 
-  // 🛡️ Versão do esquema de manifesto: invalida caches truncados por versões legadas
-  const MANIFEST_SCHEMA_VERSION = 'v3_unlimited_stock';
+  // 🛡️ Versão do esquema de manifesto: v4 ativa Delta Sync por relógio do servidor (_serverUpdatedAt + _rev_*) imune a relógio local errado
+  const MANIFEST_SCHEMA_VERSION = 'v4_server_clock_delta';
 
-  const fetchCollectionDeltaOrFull = async (colName, localTime, forceFull = false) => {
+  const fetchCollectionDeltaOrFull = async (colName, localTime, forceFull = false, localServerMs = 0) => {
     if (!isSubscribed || isReadCircuitBreakerOpen()) return { changed: false, skipped: true };
     if (inFlightSyncs.has(colName)) return { changed: false, skipped: true };
 
@@ -331,20 +391,33 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
     lastSyncAttemptMs[colName] = nowMs;
 
     try {
-      const canUseDelta = !forceFull && loadedCollections.has(colName) && localTime > 0 && (nowMs - localTime) < FULL_RESYNC_MAX_AGE_MS;
+      const canUseDelta = !forceFull && loadedCollections.has(colName) && (localTime > 0 || localServerMs > 0) && (localTime === 0 || (nowMs - localTime) < FULL_RESYNC_MAX_AGE_MS);
 
       if (canUseDelta) {
-        const sinceMs = Math.max(0, localTime - 10000); // 10s de margem contra drift de relógio
+        const sinceMs = Math.max(0, localTime - 15000); // 15s de margem contra pequeno drift
         const deltaDocsMap = new Map();
 
-        // Query 1: documentos gravados com carimbo numérico `_updatedAtMs` (padrão rápido)
-        const qMs = query(collection(db, colName), where('_updatedAtMs', '>', sinceMs));
-        const snapMs = await withTimeout(getDocs(qMs), 6000, `Timeout delta sync (_updatedAtMs) em ${colName}`);
-        snapMs.forEach(d => deltaDocsMap.set(d.id, { id: d.id, ...d.data() }));
-        firestoreReadMetrics.deltaReads += snapMs.size;
+        // Query 1 (Principal — Imune a relógio errado no PC): usa `_serverUpdatedAt` carimbado pelo servidor Google Cloud
+        if (localServerMs > 0 && typeof Timestamp?.fromMillis === 'function') {
+          try {
+            const sinceServerTs = Timestamp.fromMillis(Math.max(0, localServerMs - 15000));
+            const qSrv = query(collection(db, colName), where('_serverUpdatedAt', '>', sinceServerTs));
+            const snapSrv = await withTimeout(getDocs(qSrv), 6000, `Timeout delta sync (_serverUpdatedAt) em ${colName}`);
+            snapSrv.forEach(d => deltaDocsMap.set(d.id, { id: d.id, ...d.data() }));
+            firestoreReadMetrics.deltaReads += snapSrv.size;
+          } catch {}
+        }
 
-        // Query 2 (compatibilidade com abas antigas): se nada veio em `_updatedAtMs`, checa `updatedAt` ISO
-        if (deltaDocsMap.size === 0) {
+        // Query 2 (Compatibilidade): documentos gravados com carimbo numérico `_updatedAtMs`
+        if (localTime > 0) {
+          const qMs = query(collection(db, colName), where('_updatedAtMs', '>', sinceMs));
+          const snapMs = await withTimeout(getDocs(qMs), 6000, `Timeout delta sync (_updatedAtMs) em ${colName}`);
+          snapMs.forEach(d => deltaDocsMap.set(d.id, { id: d.id, ...d.data() }));
+          firestoreReadMetrics.deltaReads += snapMs.size;
+        }
+
+        // Query 3 (Compatibilidade com abas antigas): se nada veio acima, checa `updatedAt` ISO
+        if (deltaDocsMap.size === 0 && localTime > 0) {
           try {
             const sinceIso = new Date(sinceMs).toISOString();
             const qIso = query(collection(db, colName), where('updatedAt', '>', sinceIso));
@@ -418,6 +491,11 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
         }
 
         const cloudManifest = manifestSnap.data() || {};
+        knownCloudManifestState = { ...knownCloudManifestState, ...cloudManifest };
+        const cloudServerMs = typeof cloudManifest._serverTs?.toMillis === 'function'
+          ? cloudManifest._serverTs.toMillis()
+          : (typeof cloudManifest._serverTs?.seconds === 'number' ? cloudManifest._serverTs.seconds * 1000 : 0);
+
         if (Array.isArray(cloudManifest._recentDeletes)) {
           recentDeletesCache = cloudManifest._recentDeletes;
         }
@@ -467,33 +545,46 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
 
           const cloudTime = Number(cloudManifest[colName] || 0);
           const localTime = Number(localManifest[colName] || 0);
+          const cloudRev = Number(cloudManifest[`_rev_${colName}`] || 0);
+          const localRev = Number(localManifest[`_rev_${colName}`] || 0);
+          const localServerMs = Number(localManifest[`_srv_${colName}`] || 0);
           const isLoaded = loadedCollections.has(colName);
 
           const needsFull = !isLoaded || localTime === 0 || isSchemaOutdated || (Date.now() - localTime > FULL_RESYNC_MAX_AGE_MS);
-          const needsDelta = !needsFull && cloudTime > localTime;
+          const needsDelta = !needsFull && shouldTriggerCollectionDelta({ cloudTime, localTime, cloudRev, localRev });
 
           if (!needsFull && !needsDelta) {
             firestoreReadMetrics.cacheHits++;
             continue;
           }
 
-          if (needsDelta && isSelfOrigin && cloudTime <= Number(inMemoryLocalManifest?.[colName] || 0)) {
+          if (
+            needsDelta &&
+            isSelfOrigin &&
+            cloudTime <= Number(inMemoryLocalManifest?.[colName] || 0) &&
+            cloudRev <= Number(inMemoryLocalManifest?.[`_rev_${colName}`] || 0)
+          ) {
             firestoreReadMetrics.skippedSelfWrites++;
             continue;
           }
 
-          const res = await fetchCollectionDeltaOrFull(colName, localTime, needsFull);
+          const res = await fetchCollectionDeltaOrFull(colName, localTime, needsFull, localServerMs);
           if (!res.error && !res.skipped) {
-            // Se era delta e não encontrou nenhum doc (ex: outro terminal antigo escreveu sem _updatedAtMs),
-            // para coleções pequenas (<= 250 itens) faz um único refresh de segurança; para catálogos grandes mantém o cache sem explodir cota.
-            if (res.mode === 'delta_empty' && !isSelfOrigin && (state[colName]?.length || 0) <= 250 && (!updatedLocalManifest._lastDeleteTs || cloudTime > updatedLocalManifest._lastDeleteTs)) {
-              const fallbackRes = await fetchCollectionDeltaOrFull(colName, 0, true);
+            // Se era delta e não encontrou nenhum doc (ex: outro terminal antigo com relógio atrasado gravou sem _serverUpdatedAt),
+            // para coleções operacionais (<= 500 itens: clientes, vendas, receber, caixa, vouchers) faz 1 refresh seguro;
+            // catálogos grandes (armações 1500+, lentes 1100+) permanecem em delta sem explodir cota.
+            if (res.mode === 'delta_empty' && !isSelfOrigin && (state[colName]?.length || 0) <= 500 && (!updatedLocalManifest._lastDeleteTs || cloudTime > updatedLocalManifest._lastDeleteTs || cloudRev > localRev)) {
+              const fallbackRes = await fetchCollectionDeltaOrFull(colName, 0, true, 0);
               if (!fallbackRes.error) {
-                updatedLocalManifest[colName] = Math.max(cloudTime, Date.now());
+                updatedLocalManifest[colName] = cloudTime > 0 ? Math.max(cloudTime, localTime) : Date.now();
+                if (cloudRev > 0) updatedLocalManifest[`_rev_${colName}`] = cloudRev;
+                if (cloudServerMs > 0) updatedLocalManifest[`_srv_${colName}`] = cloudServerMs;
                 manifestModified = true;
               }
             } else {
-              updatedLocalManifest[colName] = Math.max(cloudTime, localTime, Date.now());
+              updatedLocalManifest[colName] = cloudTime > 0 ? Math.max(cloudTime, localTime) : Math.max(localTime, Date.now());
+              if (cloudRev > 0) updatedLocalManifest[`_rev_${colName}`] = cloudRev;
+              if (cloudServerMs > 0) updatedLocalManifest[`_srv_${colName}`] = cloudServerMs;
               manifestModified = true;
             }
           }
@@ -605,13 +696,18 @@ export const getOfflineQueue = () => {
 export const enqueueOfflineOp = (type, collectionName, id, data) => {
   try {
     const queue = getOfflineQueue();
+    let serializableData = data;
+    if (data && typeof data === 'object' && '_serverUpdatedAt' in data) {
+      serializableData = { ...data };
+      delete serializableData._serverUpdatedAt;
+    }
     const op = {
       id: `${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       timestamp: new Date().toISOString(),
       type, // 'save', 'delete', 'decrement_stock'
       collectionName,
       docId: String(id),
-      data
+      data: serializableData
     };
     queue.push(op);
     localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(queue));
@@ -693,7 +789,7 @@ export const processOfflineQueue = async (options = {}) => {
             processed++;
           } else if (op.type === 'save') {
             const docRef = doc(db, op.collectionName, op.docId);
-            const queueNowMs = Date.now();
+            const queueNowMs = computeMonotonicTimestamp(Date.now(), knownCloudManifestState[op.collectionName]);
             const queueNowIso = new Date(queueNowMs).toISOString();
             const rawQueueData = op.collectionName === 'CLIENTES_CADASTRADOS'
               ? stripEphemeralClientFields(op.data || {})
@@ -702,6 +798,7 @@ export const processOfflineQueue = async (options = {}) => {
               ...rawQueueData,
               createdAt: rawQueueData.createdAt || rawQueueData.updatedAt || queueNowIso,
               _updatedAtMs: queueNowMs,
+              _serverUpdatedAt: serverTimestamp(),
               updatedAt: queueNowIso
             };
             await withTimeout(
@@ -882,7 +979,7 @@ export const saveDocument = async (collectionName, dataObj, customId = null, opt
   if (!dataObj) return options?.returnStatus ? { ok: false, synced: false, queued: false, error: 'Dados vazios' } : undefined;
   const id = String(customId || dataObj.id || dataObj['_id'] || (Date.now().toString() + Math.random().toString(36).substring(2, 9)));
   
-  const nowMs = Date.now();
+  const nowMs = computeMonotonicTimestamp(Date.now(), knownCloudManifestState[collectionName]);
   const nowIso = new Date(nowMs).toISOString();
   const baseData = collectionName === 'CLIENTES_CADASTRADOS'
     ? stripEphemeralClientFields(dataObj)
@@ -892,7 +989,8 @@ export const saveDocument = async (collectionName, dataObj, customId = null, opt
     id,
     createdAt: baseData.createdAt || baseData.updatedAt || nowIso,
     updatedAt: nowIso,
-    _updatedAtMs: nowMs
+    _updatedAtMs: nowMs,
+    _serverUpdatedAt: serverTimestamp()
   };
   delete cleanData._id;
   Object.keys(cleanData).forEach(key => {
@@ -949,7 +1047,7 @@ export const saveDocument = async (collectionName, dataObj, customId = null, opt
 export const saveBatch = async (items = []) => {
   if (!Array.isArray(items) || items.length === 0) return [];
 
-  const batchNowMs = Date.now();
+  const batchNowMs = computeMonotonicTimestamp(Date.now(), knownCloudManifestState._lastUpdated);
   const batchNowIso = new Date(batchNowMs).toISOString();
   const preparedItems = items.map(item => {
     const { collectionName, dataObj, customId } = item;
@@ -962,7 +1060,8 @@ export const saveBatch = async (items = []) => {
       id,
       createdAt: baseData.createdAt || baseData.updatedAt || batchNowIso,
       updatedAt: batchNowIso,
-      _updatedAtMs: batchNowMs
+      _updatedAtMs: batchNowMs,
+      _serverUpdatedAt: serverTimestamp()
     };
     delete cleanData._id;
     Object.keys(cleanData).forEach(key => {

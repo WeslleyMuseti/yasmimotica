@@ -13223,7 +13223,64 @@ async function runTests() {
     console.log('  ✅ Test 140 Passed: Cadastro de Clientes (reset completo, novo ID exclusivo, normalização, PDV sem duplicatas e handleAddRow real) 100% validado!\n');
   }
 
-  console.log('🎉 ALL 140 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 141: Blindagem do Delta Sync Contra Relógio Errado (Clock Skew Rollback, _rev_*, _serverUpdatedAt e Schema v4) ───
+  {
+    console.log('▶ Test 141: Blindagem do Delta Sync Contra Relógio Errado (Clock Skew Rollback, _rev_*, _serverUpdatedAt e Schema v4)');
+
+    const syncMod141 = await import('./src/firebaseSync.js');
+    const { computeMonotonicTimestamp, shouldTriggerCollectionDelta } = syncMod141;
+
+    // 1. computeMonotonicTimestamp jamais permite que um PC com relógio 24h atrasado recue o manifesto
+    const cloudTs = 1796910000000;
+    const slowPcTs = cloudTs - 24 * 60 * 60 * 1000; // 24 horas atrasado
+    const monoRes = computeMonotonicTimestamp(slowPcTs, cloudTs);
+    if (monoRes <= cloudTs) {
+      throw new Error(`computeMonotonicTimestamp deve retornar > cloudTs (${cloudTs}), retornou ${monoRes}`);
+    }
+    const normalPcTs = cloudTs + 5000;
+    if (computeMonotonicTimestamp(normalPcTs, cloudTs) !== normalPcTs) {
+      throw new Error('computeMonotonicTimestamp deve preservar o relógio local quando ele está à frente do cloudTs');
+    }
+
+    // 2. shouldTriggerCollectionDelta detecta atualização via _rev_* monotônico mesmo quando cloudTime <= localTime
+    if (!shouldTriggerCollectionDelta({ cloudTime: 1000, localTime: 5000, cloudRev: 2, localRev: 1 })) {
+      throw new Error('shouldTriggerCollectionDelta deve disparar quando cloudRev > localRev mesmo com cloudTime menor');
+    }
+    // Detecta rollback por terminal legado com relógio atrasado (> 60s para trás)
+    if (!shouldTriggerCollectionDelta({ cloudTime: 1796823084318, localTime: 1796848514392, cloudRev: 0, localRev: 0 })) {
+      throw new Error('shouldTriggerCollectionDelta deve detectar rollback de relógio atrasado no manifesto');
+    }
+    // Não dispara quando nada mudou (0 leituras)
+    if (shouldTriggerCollectionDelta({ cloudTime: 1796910000000, localTime: 1796910000000, cloudRev: 5, localRev: 5 })) {
+      throw new Error('shouldTriggerCollectionDelta não deve disparar quando cloudTime e cloudRev estão idênticos');
+    }
+
+    // 3. Verificações estruturais + AST em firebaseSync.js
+    const fsCode141 = fs.readFileSync(path.join(__dirname, 'src/firebaseSync.js'), 'utf-8');
+    if (!fsCode141.includes('serverTimestamp') || !fsCode141.includes('_serverUpdatedAt: serverTimestamp()')) {
+      throw new Error('firebaseSync.js deve carimbar _serverUpdatedAt: serverTimestamp() nos documentos');
+    }
+    if (!fsCode141.includes('`_rev_${col}`') || !fsCode141.includes('increment(1)')) {
+      throw new Error('firebaseSync.js deve usar contador monotônico _rev_${col}: increment(1) no sync_manifest');
+    }
+    if (!fsCode141.includes("MANIFEST_SCHEMA_VERSION = 'v4_server_clock_delta'")) {
+      throw new Error('firebaseSync.js deve atualizar MANIFEST_SCHEMA_VERSION para v4_server_clock_delta');
+    }
+    if (!fsCode141.includes("where('_serverUpdatedAt', '>', sinceServerTs)")) {
+      throw new Error('firebaseSync.js deve consultar delta incremental via _serverUpdatedAt');
+    }
+
+    const parserMod141 = await import('@babel/parser');
+    const parser141 = parserMod141.default || parserMod141;
+    const ast141 = parser141.parse(fsCode141, { sourceType: 'module', plugins: ['jsx'] });
+    if (!ast141 || ast141.type !== 'File') {
+      throw new Error('Falha ao parsear AST de src/firebaseSync.js');
+    }
+
+    console.log('  ✅ Test 141 Passed: Delta Sync blindado contra relógio atrasado/adiantado com _rev_*, _serverUpdatedAt e Schema v4!\n');
+  }
+
+  console.log('🎉 ALL 141 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 
