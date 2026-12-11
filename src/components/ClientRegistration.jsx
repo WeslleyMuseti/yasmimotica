@@ -1177,6 +1177,16 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
           'voucher': orderItem.voucher || primaryOrder.voucher || osData.voucher || clientSnapshot['VOUCHER'] || clientSnapshot['voucher'] || '',
           'DESCONTO_VOUCHER': orderItem.descontoVoucher || primaryOrder.descontoVoucher || osData.descontoVoucher || clientSnapshot['DESCONTO_VOUCHER'] || '',
           'descontoVoucher': orderItem.descontoVoucher || primaryOrder.descontoVoucher || osData.descontoVoucher || clientSnapshot['DESCONTO_VOUCHER'] || '',
+          'SUBTOTAL': isSecondary ? 0 : (orderItem.SUBTOTAL ?? orderItem.subtotal ?? primaryOrder.SUBTOTAL ?? primaryOrder.subtotal ?? osData.SUBTOTAL ?? osData.subtotal ?? 0),
+          'subtotal': isSecondary ? 0 : (orderItem.SUBTOTAL ?? orderItem.subtotal ?? primaryOrder.SUBTOTAL ?? primaryOrder.subtotal ?? osData.SUBTOTAL ?? osData.subtotal ?? 0),
+          'DESCONTO': isSecondary ? 0 : (orderItem.DESCONTO ?? orderItem.desconto ?? primaryOrder.DESCONTO ?? primaryOrder.desconto ?? osData.DESCONTO ?? osData.desconto ?? 0),
+          'desconto': isSecondary ? 0 : (orderItem.DESCONTO ?? orderItem.desconto ?? primaryOrder.DESCONTO ?? primaryOrder.desconto ?? osData.DESCONTO ?? osData.desconto ?? 0),
+          'DESCONTO_PERCENTUAL': isSecondary ? 0 : (orderItem.DESCONTO_PERCENTUAL ?? orderItem.descontoPercentual ?? primaryOrder.DESCONTO_PERCENTUAL ?? primaryOrder.descontoPercentual ?? osData.DESCONTO_PERCENTUAL ?? osData.descontoPercentual ?? 0),
+          'descontoPercentual': isSecondary ? 0 : (orderItem.DESCONTO_PERCENTUAL ?? orderItem.descontoPercentual ?? primaryOrder.DESCONTO_PERCENTUAL ?? primaryOrder.descontoPercentual ?? osData.DESCONTO_PERCENTUAL ?? osData.descontoPercentual ?? 0),
+          'TIPO_DESCONTO': isSecondary ? '' : (orderItem.TIPO_DESCONTO ?? orderItem.descontoTipo ?? primaryOrder.TIPO_DESCONTO ?? primaryOrder.descontoTipo ?? osData.TIPO_DESCONTO ?? ''),
+          'tipo_desconto': isSecondary ? '' : (orderItem.TIPO_DESCONTO ?? orderItem.descontoTipo ?? primaryOrder.TIPO_DESCONTO ?? primaryOrder.descontoTipo ?? osData.TIPO_DESCONTO ?? ''),
+          'isCortesia': isSecondary ? false : Boolean(orderItem.isCortesia ?? orderItem.CORTESIA ?? primaryOrder.isCortesia ?? primaryOrder.CORTESIA ?? osData.isCortesia ?? osData.CORTESIA),
+          'CORTESIA': isSecondary ? false : Boolean(orderItem.isCortesia ?? orderItem.CORTESIA ?? primaryOrder.isCortesia ?? primaryOrder.CORTESIA ?? osData.isCortesia ?? osData.CORTESIA),
           'OBSERVACOES': itemObservacoes
         };
 

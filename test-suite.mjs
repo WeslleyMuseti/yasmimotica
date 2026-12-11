@@ -13280,7 +13280,104 @@ async function runTests() {
     console.log('  ✅ Test 141 Passed: Delta Sync blindado contra relógio atrasado/adiantado com _rev_*, _serverUpdatedAt e Schema v4!\n');
   }
 
-  console.log('🎉 ALL 141 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 142: Desconto em Porcentagem (%) / R$ e Cortesia (100%) na Edição e Geração de OS (EditOSModal, OSGeneratorModal & ClientRegistration) ───
+  {
+    console.log('▶ Test 142: Desconto em Porcentagem (%) / R$ e Cortesia (100%) na Edição e Geração de OS (EditOSModal, OSGeneratorModal & ClientRegistration)');
+
+    const { calculateDiscountedOrderTotals, resolveOSFinancials: resolveFin142 } = await import('./src/reparcelamentoUtils.js');
+
+    // 1. Desconto em Porcentagem (%) — ex: 15% sobre R$ 400,00 -> -R$ 60,00 -> Total R$ 340,00
+    const pctRes = calculateDiscountedOrderTotals({
+      subtotal: 400,
+      discountType: 'PORCENTAGEM',
+      discountInput: '15',
+      voucherDiscount: 0,
+      isCortesia: false
+    });
+    if (pctRes.discountAmount !== 60 || pctRes.discountPercent !== 15 || pctRes.totalFinal !== 340 || pctRes.effectiveIsCortesia || pctRes.discountTipo !== 'PORCENTAGEM') {
+      throw new Error(`Desconto 15% sobre R$ 400 deveria gerar desconto=60, total=340, obtido: ${JSON.stringify(pctRes)}`);
+    }
+
+    // 2. Desconto em Reais (R$) — ex: R$ 80,00 sobre R$ 400,00 -> 20% -> Total R$ 320,00
+    const valRes = calculateDiscountedOrderTotals({
+      subtotal: 400,
+      discountType: 'VALOR',
+      discountInput: '80,00',
+      voucherDiscount: 0,
+      isCortesia: false
+    });
+    if (valRes.discountAmount !== 80 || valRes.discountPercent !== 20 || valRes.totalFinal !== 320 || valRes.discountTipo !== 'VALOR') {
+      throw new Error(`Desconto R$ 80 sobre R$ 400 deveria gerar 20% e total=320, obtido: ${JSON.stringify(valRes)}`);
+    }
+
+    // 3. Modo Cortesia (100% Desconto) — zera totalFinal para 0 e marca effectiveIsCortesia=true
+    const cortRes = calculateDiscountedOrderTotals({
+      subtotal: 450,
+      discountType: 'VALOR',
+      discountInput: '',
+      voucherDiscount: 0,
+      isCortesia: true
+    });
+    if (cortRes.totalFinal !== 0 || cortRes.discountAmount !== 450 || cortRes.discountPercent !== 100 || !cortRes.effectiveIsCortesia || cortRes.discountTipo !== 'CORTESIA') {
+      throw new Error(`Modo Cortesia sobre R$ 450 deveria zerar totalFinal e marcar 100%, obtido: ${JSON.stringify(cortRes)}`);
+    }
+
+    // 4. 100% em Porcentagem também ativa effectiveIsCortesia=true e totalFinal=0
+    const pct100Res = calculateDiscountedOrderTotals({
+      subtotal: 300,
+      discountType: 'PORCENTAGEM',
+      discountInput: '100',
+      isCortesia: false
+    });
+    if (pct100Res.totalFinal !== 0 || !pct100Res.effectiveIsCortesia || pct100Res.discountTipo !== 'CORTESIA') {
+      throw new Error(`100% em porcentagem deveria ativar Cortesia e zerar totalFinal, obtido: ${JSON.stringify(pct100Res)}`);
+    }
+
+    // 5. Compatibilidade com resolveOSFinancials após salvar OS editada com Cortesia ou %
+    const finCort = resolveFin142({
+      SUBTOTAL: 450,
+      DESCONTO: 450,
+      DESCONTO_PERCENTUAL: 100,
+      TIPO_DESCONTO: 'CORTESIA',
+      isCortesia: true,
+      CORTESIA: true,
+      'VALOR TOTAL': '0,00',
+      'VALOR ENTRADA': '0,00',
+      RESTANTE: '0,00',
+      FORMAS_PAGAMENTO: '🎁 Cortesia (100% Desconto)'
+    }, {});
+    if (!finCort.isCortesia || finCort.total !== 0 || finCort.descontoPercentual !== 100) {
+      throw new Error('resolveOSFinancials deve reconhecer OS editada em Cortesia com total=0 e 100%');
+    }
+
+    // 6. Verificações estruturais + AST em EditOSModal.jsx, OSGeneratorModal.jsx, ClientRegistration.jsx e reparcelamentoUtils.js
+    const editOsCode142 = fs.readFileSync(path.join(__dirname, 'src/components/EditOSModal.jsx'), 'utf-8');
+    const genOsCode142 = fs.readFileSync(path.join(__dirname, 'src/components/OSGeneratorModal.jsx'), 'utf-8');
+    const cliRegCode142 = fs.readFileSync(path.join(__dirname, 'src/components/ClientRegistration.jsx'), 'utf-8');
+
+    if (!editOsCode142.includes('applyEditDiscountOrCortesia') || !editOsCode142.includes("'DESCONTO_PERCENTUAL': discountCalc.discountPercent") || !editOsCode142.includes('🎁 Cortesia (100% Desconto)')) {
+      throw new Error('EditOSModal.jsx deve implementar controles de desconto R$/%, Cortesia 100% e persistir DESCONTO_PERCENTUAL/isCortesia');
+    }
+    if (!genOsCode142.includes('applyOSDiscountOrCortesia') || !genOsCode142.includes('osIsCortesia')) {
+      throw new Error('OSGeneratorModal.jsx deve implementar controles interativos de desconto R$/% e Cortesia 100%');
+    }
+    if (!cliRegCode142.includes("'DESCONTO_PERCENTUAL':") || !cliRegCode142.includes("'isCortesia':")) {
+      throw new Error('ClientRegistration.jsx handleSaveAndPrintOS deve persistir DESCONTO_PERCENTUAL e isCortesia');
+    }
+
+    const parserMod142 = await import('@babel/parser');
+    const parser142 = parserMod142.default || parserMod142;
+    for (const f of ['src/reparcelamentoUtils.js', 'src/components/EditOSModal.jsx', 'src/components/OSGeneratorModal.jsx', 'src/components/ClientRegistration.jsx']) {
+      const ast = parser142.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${f}`);
+      }
+    }
+
+    console.log('  ✅ Test 142 Passed: Porcentagem (%) / R$ e Cortesia (100%) na edição e geração de OS validados com sucesso!\n');
+  }
+
+  console.log('🎉 ALL 142 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

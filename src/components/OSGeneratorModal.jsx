@@ -4,7 +4,7 @@ import {
   X, Save, Printer, User, Eye, FileText, Calendar, DollarSign, 
   Activity, CheckCircle2, AlertTriangle, Trash2, Plus, CreditCard, 
   QrCode, Glasses, Layers, Copy, Info, MapPin, Tag, FlaskConical, ClipboardList,
-  AlertOctagon, Sparkles, Ticket, Users
+  AlertOctagon, Sparkles, Ticket, Users, Gift, Percent
 } from 'lucide-react';
 import { 
   resolveOSUnit, 
@@ -14,7 +14,8 @@ import {
   getCityPrefix,
   calculateNextBaseOS,
   enforceCityOSPrefix,
-  resolveDistinctResponsible
+  resolveDistinctResponsible,
+  calculateDiscountedOrderTotals
 } from '../reparcelamentoUtils';
 import {
   findMatchingVoucher,
@@ -217,6 +218,13 @@ const OSGeneratorModal = ({
   const [voucherCodeInput, setVoucherCodeInput] = useState('');
   const [voucherError, setVoucherError] = useState('');
   const [appliedVoucherInfo, setAppliedVoucherInfo] = useState(null);
+
+  // 🏷️ Desconto em R$ / Porcentagem (%) e Modo Cortesia (100% Desconto) direto no modal de OS
+  const [osSubtotalBase, setOsSubtotalBase] = useState(0);
+  const [osSubtotalInput, setOsSubtotalInput] = useState('');
+  const [osDiscountType, setOsDiscountType] = useState('VALOR'); // 'VALOR' | 'PORCENTAGEM'
+  const [osDiscountInput, setOsDiscountInput] = useState('');
+  const [osIsCortesia, setOsIsCortesia] = useState(false);
 
   const isVendor = currentUser?.role === 'vendedor';
   const isExternalVendor = isVendor && (
@@ -926,6 +934,25 @@ const OSGeneratorModal = ({
       const effectiveEntrada = resolvedFinEff.entradaFmt;
       const effectiveRestante = resolvedFinEff.restanteFmt;
 
+      const initCortesiaFlag = Boolean(resolvedFinEff.isCortesia || initialIsCortesia);
+      const initBaseSub = Number(resolvedFinEff.subtotal || initialSubtotal || resolvedFinEff.total || 0);
+      const initDType = (String(initialTipoDesconto || '').toUpperCase() === 'PORCENTAGEM' || String(initialTipoDesconto || '').toUpperCase() === 'PERCENTUAL' || initialTipoDesconto === '%')
+        ? 'PORCENTAGEM'
+        : 'VALOR';
+      setOsSubtotalBase(initBaseSub);
+      setOsSubtotalInput(initBaseSub > 0 ? formatCurrency(initBaseSub) : '');
+      setOsIsCortesia(initCortesiaFlag);
+      setOsDiscountType(initDType);
+      if (initCortesiaFlag) {
+        setOsDiscountInput('');
+      } else if (initDType === 'PORCENTAGEM' && (resolvedFinEff.descontoPercentual || initialDescontoPct) > 0) {
+        setOsDiscountInput(String(resolvedFinEff.descontoPercentual || initialDescontoPct).replace('.', ','));
+      } else if ((resolvedFinEff.desconto || initialDesconto) > 0) {
+        setOsDiscountInput(formatCurrency(resolvedFinEff.desconto || initialDesconto));
+      } else {
+        setOsDiscountInput('');
+      }
+
       setFormData(prev => ({
         ...prev,
         medico: clientData['medico'] || clientData['MEDICO'] || '',
@@ -1379,12 +1406,78 @@ const OSGeneratorModal = ({
     const total = parseCurrency(formData.valorTotal) || 0;
     const entrada = parseCurrency(formData.valorEntrada) || 0;
     const rest = Math.max(0, total - entrada);
+    if (!osIsCortesia && !osDiscountInput) {
+      setOsSubtotalBase(total);
+      setOsSubtotalInput(total > 0 ? formatCurrency(total) : '');
+    }
     setFormData(prev => ({
       ...prev,
       valorTotal: total > 0 ? formatCurrency(total) : prev.valorTotal,
       valorEntrada: entrada > 0 ? formatCurrency(entrada) : prev.valorEntrada,
       restante: rest > 0 ? formatCurrency(rest) : '0,00'
     }));
+  };
+
+  // 🏷️ Aplica Desconto em R$ / % (Porcentagem) ou Modo Cortesia (100%) na OS
+  const applyOSDiscountOrCortesia = (nextSubtotal, nextType, nextInput, nextCortesia) => {
+    const voucherDiscVal = parseCurrency(formData.descontoVoucher || formData.DESCONTO_VOUCHER || 0);
+    const calc = calculateDiscountedOrderTotals({
+      subtotal: nextSubtotal,
+      discountType: nextType,
+      discountInput: nextInput,
+      voucherDiscount: voucherDiscVal,
+      isCortesia: nextCortesia
+    });
+    setOsSubtotalBase(calc.subtotal);
+    setOsDiscountType(nextType);
+    setOsDiscountInput(nextInput);
+    setOsIsCortesia(nextCortesia);
+    setIsManualTotal(true);
+
+    if (nextCortesia || calc.effectiveIsCortesia) {
+      setPayments([]);
+      setFormData(prev => ({
+        ...prev,
+        subtotal: calc.subtotal,
+        SUBTOTAL: calc.subtotal,
+        desconto: calc.discountAmount,
+        DESCONTO: calc.discountAmount,
+        descontoPercentual: 100,
+        DESCONTO_PERCENTUAL: 100,
+        descontoTipo: 'CORTESIA',
+        TIPO_DESCONTO: 'CORTESIA',
+        isCortesia: true,
+        CORTESIA: true,
+        valorTotal: '0,00',
+        valorEntrada: '0,00',
+        restante: '0,00',
+        formaPagamentoEntrada: '',
+        formaPagamentoRestante: '',
+        formasPagamento: '🎁 Cortesia (100% Desconto)',
+        parcelas: []
+      }));
+    } else {
+      const curEntrada = parseCurrency(formData.valorEntrada) || 0;
+      const nextEntrada = Math.min(curEntrada, calc.totalFinal);
+      const nextRest = Math.max(0, +(calc.totalFinal - nextEntrada).toFixed(2));
+      setFormData(prev => ({
+        ...prev,
+        subtotal: calc.subtotal,
+        SUBTOTAL: calc.subtotal,
+        desconto: calc.discountAmount,
+        DESCONTO: calc.discountAmount,
+        descontoPercentual: calc.discountPercent,
+        DESCONTO_PERCENTUAL: calc.discountPercent,
+        descontoTipo: calc.discountTipo,
+        TIPO_DESCONTO: calc.discountTipo,
+        isCortesia: false,
+        CORTESIA: false,
+        valorTotal: formatCurrency(calc.totalFinal),
+        valorEntrada: formatCurrency(nextEntrada),
+        restante: formatCurrency(nextRest),
+        formasPagamento: /cortesia/i.test(String(prev.formasPagamento || '')) ? '' : prev.formasPagamento
+      }));
+    }
   };
 
   // 🎟️ Aplicação de Voucher / Cupom Promocional na OS
@@ -1721,15 +1814,15 @@ const OSGeneratorModal = ({
         descontoVoucher: activeOS.descontoVoucher || formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
         VOUCHER: activeOS.voucher || formData.voucher || safeClient['VOUCHER'] || safeClient['voucher'] || saleData?.['VOUCHER'] || saleData?.voucher || '',
         DESCONTO_VOUCHER: activeOS.descontoVoucher || formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
-        subtotal: formData.subtotal || safeClient['SUBTOTAL'] || safeClient['subtotal'] || saleData?.['SUBTOTAL'] || saleData?.subtotal || 0,
-        SUBTOTAL: formData.subtotal || safeClient['SUBTOTAL'] || safeClient['subtotal'] || saleData?.['SUBTOTAL'] || saleData?.subtotal || 0,
-        desconto: formData.desconto || safeClient['DESCONTO'] || safeClient['desconto'] || saleData?.['DESCONTO'] || saleData?.desconto || 0,
-        DESCONTO: formData.desconto || safeClient['DESCONTO'] || safeClient['desconto'] || saleData?.['DESCONTO'] || saleData?.desconto || 0,
-        descontoPercentual: formData.descontoPercentual || safeClient['DESCONTO_PERCENTUAL'] || safeClient['descontoPercentual'] || saleData?.['DESCONTO_PERCENTUAL'] || saleData?.descontoPercentual || 0,
-        DESCONTO_PERCENTUAL: formData.descontoPercentual || safeClient['DESCONTO_PERCENTUAL'] || safeClient['descontoPercentual'] || saleData?.['DESCONTO_PERCENTUAL'] || saleData?.descontoPercentual || 0,
-        TIPO_DESCONTO: formData.descontoTipo || safeClient['TIPO_DESCONTO'] || saleData?.['TIPO_DESCONTO'] || '',
-        isCortesia: Boolean(formData.isCortesia || safeClient['isCortesia'] || safeClient['CORTESIA'] || saleData?.['isCortesia'] || saleData?.['CORTESIA']),
-        CORTESIA: Boolean(formData.isCortesia || safeClient['isCortesia'] || safeClient['CORTESIA'] || saleData?.['isCortesia'] || saleData?.['CORTESIA'])
+        subtotal: formData.subtotal ?? 0,
+        SUBTOTAL: formData.subtotal ?? 0,
+        desconto: formData.desconto ?? 0,
+        DESCONTO: formData.desconto ?? 0,
+        descontoPercentual: formData.descontoPercentual ?? 0,
+        DESCONTO_PERCENTUAL: formData.descontoPercentual ?? 0,
+        TIPO_DESCONTO: formData.descontoTipo || '',
+        isCortesia: Boolean(osIsCortesia || formData.isCortesia),
+        CORTESIA: Boolean(osIsCortesia || formData.isCortesia)
       };
       onSaveAndPrint(singleData);
     } else {
@@ -1780,15 +1873,15 @@ const OSGeneratorModal = ({
         descontoVoucher: formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
         VOUCHER: formData.voucher || safeClient['VOUCHER'] || safeClient['voucher'] || saleData?.['VOUCHER'] || saleData?.voucher || '',
         DESCONTO_VOUCHER: formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
-        subtotal: formData.subtotal || safeClient['SUBTOTAL'] || safeClient['subtotal'] || saleData?.['SUBTOTAL'] || saleData?.subtotal || 0,
-        SUBTOTAL: formData.subtotal || safeClient['SUBTOTAL'] || safeClient['subtotal'] || saleData?.['SUBTOTAL'] || saleData?.subtotal || 0,
-        desconto: formData.desconto || safeClient['DESCONTO'] || safeClient['desconto'] || saleData?.['DESCONTO'] || saleData?.desconto || 0,
-        DESCONTO: formData.desconto || safeClient['DESCONTO'] || safeClient['desconto'] || saleData?.['DESCONTO'] || saleData?.desconto || 0,
-        descontoPercentual: formData.descontoPercentual || safeClient['DESCONTO_PERCENTUAL'] || safeClient['descontoPercentual'] || saleData?.['DESCONTO_PERCENTUAL'] || saleData?.descontoPercentual || 0,
-        DESCONTO_PERCENTUAL: formData.descontoPercentual || safeClient['DESCONTO_PERCENTUAL'] || safeClient['descontoPercentual'] || saleData?.['DESCONTO_PERCENTUAL'] || saleData?.descontoPercentual || 0,
-        TIPO_DESCONTO: formData.descontoTipo || safeClient['TIPO_DESCONTO'] || saleData?.['TIPO_DESCONTO'] || '',
-        isCortesia: Boolean(formData.isCortesia || safeClient['isCortesia'] || safeClient['CORTESIA'] || saleData?.['isCortesia'] || saleData?.['CORTESIA']),
-        CORTESIA: Boolean(formData.isCortesia || safeClient['isCortesia'] || safeClient['CORTESIA'] || saleData?.['isCortesia'] || saleData?.['CORTESIA']),
+        subtotal: formData.subtotal ?? 0,
+        SUBTOTAL: formData.subtotal ?? 0,
+        desconto: formData.desconto ?? 0,
+        DESCONTO: formData.desconto ?? 0,
+        descontoPercentual: formData.descontoPercentual ?? 0,
+        DESCONTO_PERCENTUAL: formData.descontoPercentual ?? 0,
+        TIPO_DESCONTO: formData.descontoTipo || '',
+        isCortesia: Boolean(osIsCortesia || formData.isCortesia),
+        CORTESIA: Boolean(osIsCortesia || formData.isCortesia),
         RESPONSAVEL_LEGAL: effectiveRespName,
         RESPONSAVEL_NOME: effectiveRespName,
         RESPONSAVEL: effectiveRespName,
@@ -2880,6 +2973,114 @@ const OSGeneratorModal = ({
                           <div className="text-[11px] text-rose-400 font-medium flex items-center gap-1">
                             <AlertTriangle size={11} className="shrink-0" />
                             <span>{voucherError}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 🏷️ DESCONTO EM R$ / PORCENTAGEM (%) & CORTESIA (100%) */}
+                  <div className="bg-slate-950/70 border border-sky-500/30 rounded-xl p-3 space-y-2.5 shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-sky-400">
+                        <Percent size={14} />
+                        <span>Desconto (%) / R$ &amp; Cortesia (100%)</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextCortesia = !osIsCortesia;
+                          const base = osSubtotalBase > 0 ? osSubtotalBase : parseCurrency(formData.valorTotal);
+                          applyOSDiscountOrCortesia(base, osDiscountType, nextCortesia ? '' : osDiscountInput, nextCortesia);
+                        }}
+                        className={`px-3 py-1 rounded-lg text-[11px] font-black transition-all flex items-center gap-1 border cursor-pointer ${
+                          osIsCortesia
+                            ? 'bg-pink-500 text-white border-pink-400 shadow-md shadow-pink-500/30'
+                            : 'bg-pink-500/10 hover:bg-pink-500/20 text-pink-300 border-pink-500/30'
+                        }`}
+                      >
+                        <Gift size={12} />
+                        <span>{osIsCortesia ? '🎁 Cortesia Ativa (100%)' : '🎁 Cortesia (100%)'}</span>
+                      </button>
+                    </div>
+
+                    {osIsCortesia ? (
+                      <div className="flex items-center justify-between gap-2 bg-pink-500/15 border border-pink-500/40 rounded-lg px-3 py-2 text-xs text-pink-200 font-bold">
+                        <span>🎁 Cortesia (100% Desconto) — OS zerada para R$ 0,00 (sem cobrança).</span>
+                        <button
+                          type="button"
+                          onClick={() => applyOSDiscountOrCortesia(osSubtotalBase, osDiscountType, '', false)}
+                          className="px-2 py-0.5 rounded bg-slate-900 text-pink-200 border border-pink-400/30 text-[10px] font-black shrink-0 cursor-pointer"
+                        >
+                          Desativar
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                        <div className="sm:col-span-4">
+                          <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Subtotal Bruto (R$)</label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={osSubtotalInput}
+                            onChange={e => {
+                              const raw = e.target.value;
+                              setOsSubtotalInput(raw);
+                              applyOSDiscountOrCortesia(parseCurrency(raw), osDiscountType, osDiscountInput, false);
+                            }}
+                            onBlur={e => {
+                              const v = parseCurrency(e.target.value);
+                              if (v > 0) setOsSubtotalInput(formatCurrency(v));
+                            }}
+                            className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono font-bold text-slate-200 focus:outline-none focus:border-sky-500/60"
+                            placeholder="0,00"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Tipo</label>
+                          <div className="grid grid-cols-2 gap-1 bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => applyOSDiscountOrCortesia(osSubtotalBase > 0 ? osSubtotalBase : parseCurrency(formData.valorTotal), 'VALOR', osDiscountInput, false)}
+                              className={`py-1 rounded text-[11px] font-black transition-all cursor-pointer ${
+                                osDiscountType === 'VALOR' ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              R$
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyOSDiscountOrCortesia(osSubtotalBase > 0 ? osSubtotalBase : parseCurrency(formData.valorTotal), 'PORCENTAGEM', osDiscountInput, false)}
+                              className={`py-1 rounded text-[11px] font-black transition-all cursor-pointer ${
+                                osDiscountType === 'PORCENTAGEM' ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              %
+                            </button>
+                          </div>
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">
+                            {osDiscountType === 'PORCENTAGEM' ? 'Desconto (%)' : 'Desconto (R$)'}
+                          </label>
+                          <div className="relative">
+                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-sky-400 text-[11px] font-black">
+                              {osDiscountType === 'PORCENTAGEM' ? '%' : 'R$'}
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={osDiscountInput}
+                              onChange={e => applyOSDiscountOrCortesia(osSubtotalBase > 0 ? osSubtotalBase : parseCurrency(formData.valorTotal), osDiscountType, e.target.value, false)}
+                              placeholder={osDiscountType === 'PORCENTAGEM' ? 'Ex: 10, 15, 20' : 'Ex: 50,00'}
+                              className="w-full bg-slate-900 border border-slate-800 rounded-lg pl-8 pr-2.5 py-1.5 text-xs font-mono font-bold text-white focus:outline-none focus:border-sky-500/60"
+                            />
+                          </div>
+                        </div>
+                        {Number(formData.desconto || 0) > 0 && (
+                          <div className="sm:col-span-12 flex items-center justify-between text-[11px] bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-2.5 py-1.5 text-emerald-300 font-bold">
+                            <span>🏷️ Desconto ({formData.descontoPercentual || 0}%): -R$ {formatCurrency(formData.desconto)}</span>
+                            <span className="font-mono font-black text-emerald-200">Total Final: R$ {formData.valorTotal}</span>
                           </div>
                         )}
                       </div>

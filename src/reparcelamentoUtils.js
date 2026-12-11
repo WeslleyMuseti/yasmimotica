@@ -2021,6 +2021,68 @@ export const resolveDistinctResponsible = (osData = {}, clientData = {}) => {
   };
 };
 
+/**
+ * Calcula valores financeiros líquidos de uma OS / Venda com suporte unificado a:
+ * - Desconto em Valor Fixo (R$)
+ * - Desconto em Porcentagem (%)
+ * - Desconto de Voucher
+ * - Modo Cortesia (100% de desconto -> totalFinal = 0)
+ */
+export const calculateDiscountedOrderTotals = ({
+  subtotal = 0,
+  discountType = 'VALOR',
+  discountInput = '',
+  voucherDiscount = 0,
+  isCortesia = false
+} = {}) => {
+  const gross = Math.max(0, +(parseCurrencyValue(subtotal) || 0).toFixed(2));
+  const rawInput = Math.max(0, parseCurrencyValue(discountInput) || 0);
+  const vDesc = Math.max(0, +(parseCurrencyValue(voucherDiscount) || 0).toFixed(2));
+  const normalizedType = String(discountType || 'VALOR').toUpperCase();
+  const isPctMode = normalizedType === 'PORCENTAGEM' || normalizedType === 'PERCENTUAL' || normalizedType === '%';
+
+  if (isCortesia) {
+    return {
+      subtotal: gross,
+      discountAmount: gross,
+      discountPercent: 100,
+      voucherDiscount: 0,
+      totalFinal: 0,
+      effectiveIsCortesia: true,
+      discountTipo: 'CORTESIA'
+    };
+  }
+
+  let discountAmount = 0;
+  let discountPercent = 0;
+
+  if (isPctMode) {
+    const clampedPct = Math.min(100, Math.max(0, rawInput));
+    discountPercent = Math.round(clampedPct * 100) / 100;
+    discountAmount = Math.round((gross * (clampedPct / 100)) * 100) / 100;
+  } else {
+    discountAmount = Math.min(gross, Math.round(rawInput * 100) / 100);
+    discountPercent = gross > 0 && discountAmount > 0
+      ? Math.round((discountAmount / gross) * 10000) / 100
+      : 0;
+  }
+
+  const effectiveVoucher = Math.min(Math.max(0, +(gross - discountAmount).toFixed(2)), vDesc);
+  const totalFinal = Math.max(0, +(gross - discountAmount - effectiveVoucher).toFixed(2));
+  const effectiveIsCortesia = Boolean(gross > 0 && discountAmount >= gross - 0.005 && effectiveVoucher <= 0);
+
+  return {
+    subtotal: gross,
+    discountAmount,
+    discountPercent: effectiveIsCortesia ? 100 : discountPercent,
+    voucherDiscount: effectiveVoucher,
+    totalFinal: effectiveIsCortesia ? 0 : totalFinal,
+    effectiveIsCortesia,
+    discountTipo: effectiveIsCortesia ? 'CORTESIA' : (isPctMode ? 'PORCENTAGEM' : 'VALOR')
+  };
+};
+
+
 
 
 

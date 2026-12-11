@@ -24,7 +24,9 @@ import {
   Clock,
   AlertOctagon,
   Sparkles,
-  Users
+  Users,
+  Gift,
+  Percent
 } from 'lucide-react';
 import { buildNormalizedDateTime } from '../dateSyncUtils';
 import { 
@@ -34,7 +36,8 @@ import {
   getCityPrefix, 
   calculateNextBaseOS, 
   enforceCityOSPrefix,
-  resolveDistinctResponsible 
+  resolveDistinctResponsible,
+  calculateDiscountedOrderTotals
 } from '../reparcelamentoUtils';
 
 const cleanVal = (v) => {
@@ -299,6 +302,14 @@ const EditOSModal = ({
   const [customDueDates, setCustomDueDates] = useState({});
   const [cashTendered, setCashTendered] = useState('');
 
+  // 🏷️ Desconto Extra (R$ ou %) e Modo Cortesia (100% de Desconto) — Idêntico ao PDV
+  const [subtotalBase, setSubtotalBase] = useState(0);
+  const [subtotalInput, setSubtotalInput] = useState('');
+  const [discountType, setDiscountType] = useState('VALOR'); // 'VALOR' | 'PORCENTAGEM'
+  const [discountInput, setDiscountInput] = useState('');
+  const [isCortesia, setIsCortesia] = useState(false);
+  const [voucherDiscountBase, setVoucherDiscountBase] = useState(0);
+
   // 🛡️ Guarda de sessão aberta: impede que atualizações em segundo plano do Firestore apaguem os campos enquanto o operador edita a OS
   const initializedOsKeyRef = useRef(null);
 
@@ -327,6 +338,38 @@ const EditOSModal = ({
       const entradaNum = resolvedFin.entrada;
       const restanteNum = resolvedFin.restante;
       const fpStr = osData['FORMAS_PAGAMENTO'] || osData['FORMA_PAGTO'] || osData['FORMA DE PAGAMENTO'] || osData['MEIO_PAGAMENTO'] || '';
+
+      // Inicializa estado de Desconto (R$ / %) e Cortesia (100%)
+      const initIsCortesia = Boolean(
+        resolvedFin.isCortesia ||
+        osData.isCortesia === true ||
+        osData.CORTESIA === true ||
+        String(osData.CORTESIA || '').toLowerCase() === 'sim' ||
+        String(fpStr).toLowerCase().includes('cortesia')
+      );
+      const initVoucherDesc = Number(resolvedFin.descontoVoucher || 0);
+      const initSubtotal = Number(resolvedFin.subtotal || totalNum || 0);
+      const rawTipoDesc = String(osData['TIPO_DESCONTO'] || osData['tipo_desconto'] || osData['descontoTipo'] || '').toUpperCase();
+      const initDescType = (rawTipoDesc === 'PORCENTAGEM' || rawTipoDesc === 'PERCENTUAL' || rawTipoDesc === '%')
+        ? 'PORCENTAGEM'
+        : 'VALOR';
+      const initDescVal = Number(resolvedFin.desconto || 0);
+      const initDescPct = Number(resolvedFin.descontoPercentual || 0);
+
+      setSubtotalBase(initSubtotal);
+      setSubtotalInput(initSubtotal > 0 ? formatMoney(initSubtotal) : '');
+      setVoucherDiscountBase(initVoucherDesc);
+      setIsCortesia(initIsCortesia);
+      setDiscountType(initDescType);
+      if (initIsCortesia) {
+        setDiscountInput('');
+      } else if (initDescType === 'PORCENTAGEM' && initDescPct > 0) {
+        setDiscountInput(String(initDescPct).replace('.', ','));
+      } else if (initDescVal > 0) {
+        setDiscountInput(formatMoney(initDescVal));
+      } else {
+        setDiscountInput('');
+      }
       const rawFormaEntrada = osData['FORMA_ENTRADA'] || osData['formaPagamentoEntrada'] || '';
       const rawFormaRestante = osData['FORMA_RESTANTE'] || osData['formaPagamentoRestante'] || '';
       const rawPaciente = osData['PACIENTE'] || osData['NOME_BENEFICIARIO'] || osData['CLIENTE_BENEFICIARIO'] || osData['nomePessoa'] || osData['beneficiario'] || '';
@@ -511,10 +554,49 @@ const EditOSModal = ({
   if (!isOpen || !osData) return null;
 
   // Cálculos de Cobertura e Valores
-  const totalFinal = cleanVal(formData.valorTotal);
-  const covered = payments.reduce((acc, p) => acc + (cleanVal(p.valor) || 0), 0);
-  const remaining = Math.max(0, totalFinal - covered);
-  const isFullyCovered = Math.abs(covered - totalFinal) < 0.01 && totalFinal > 0;
+  const discountCalc = calculateDiscountedOrderTotals({
+    subtotal: subtotalBase > 0 ? subtotalBase : cleanVal(formData.valorTotal),
+    discountType,
+    discountInput,
+    voucherDiscount: voucherDiscountBase,
+    isCortesia
+  });
+  const totalFinal = isCortesia ? 0 : cleanVal(formData.valorTotal);
+  const covered = isCortesia ? 0 : payments.reduce((acc, p) => acc + (cleanVal(p.valor) || 0), 0);
+  const remaining = isCortesia ? 0 : Math.max(0, totalFinal - covered);
+  const isFullyCovered = Boolean(isCortesia || (Math.abs(covered - totalFinal) < 0.01 && totalFinal > 0));
+
+  const applyEditDiscountOrCortesia = (nextSubtotal, nextType, nextInput, nextCortesia) => {
+    const calc = calculateDiscountedOrderTotals({
+      subtotal: nextSubtotal,
+      discountType: nextType,
+      discountInput: nextInput,
+      voucherDiscount: voucherDiscountBase,
+      isCortesia: nextCortesia
+    });
+    setSubtotalBase(calc.subtotal);
+    setDiscountType(nextType);
+    setDiscountInput(nextInput);
+    setIsCortesia(nextCortesia);
+    if (nextCortesia) {
+      setPayments([]);
+      setFormData(prev => ({
+        ...prev,
+        valorTotal: '0,00',
+        valorEntrada: '0,00',
+        restante: '0,00',
+        formaPagamentoEntrada: '',
+        formaPagamentoRestante: '',
+        formasPagamento: '🎁 Cortesia (100% Desconto)'
+      }));
+    } else {
+      setFormData(prev => ({
+        ...prev,
+        valorTotal: formatMoney(calc.totalFinal),
+        formasPagamento: /cortesia/i.test(String(prev.formasPagamento || '')) ? '' : prev.formasPagamento
+      }));
+    }
+  };
 
   const totalPagoImediato = payments.reduce((acc, p) => {
     const m = String(p.metodo || '').toLowerCase();
@@ -605,7 +687,7 @@ const EditOSModal = ({
 
     const osNumSubmitStr = String(formData.numeroOS || osData?.['OS DA VENDA'] || osData?.['OS'] || osData?.numeroOS || '').trim();
     const isPrimaryOSByNum = Number(osData?.osIndex) === 1 || /-1$/.test(osNumSubmitStr);
-    const isCortesiaEdit = Boolean(osData?.isCortesia || osData?.CORTESIA || String(osData?.['FORMAS_PAGAMENTO'] || osData?.['FORMA_PAGTO'] || '').toLowerCase().includes('cortesia'));
+    const isCortesiaEdit = Boolean(isCortesia || discountCalc.effectiveIsCortesia);
     const isSecondary = !isPrimaryOSByNum && Boolean(
       osData?.isSecondaryOS || 
       (!isCortesiaEdit && osData?.FINANCEIRO_UNIFICADO && (cleanVal(osData?.['VALOR TOTAL']) === 0 || osData?.['VALOR TOTAL'] === '0,00'))
@@ -831,16 +913,16 @@ const EditOSModal = ({
       return;
     }
 
-    const totalVal = cleanVal(formData.valorTotal);
+    const totalVal = isCortesiaEdit ? 0 : cleanVal(formData.valorTotal);
     if (totalVal <= 0 && !isCortesiaEdit) {
-      alert('Por favor, informe um Valor Total válido para a OS.');
+      alert('Por favor, informe um Valor Total válido para a OS ou ative o modo Cortesia (100%).');
       setActiveTab('financeiro');
       return;
     }
 
     // Se nenhum pagamento adicionado, tenta auto-gerar cobrindo 100%
     let effectivePayments = [...payments];
-    if (isCortesiaEdit && totalVal === 0) {
+    if (isCortesiaEdit) {
       effectivePayments = [];
     } else if (effectivePayments.length === 0) {
       const valDigitado = cleanVal(paymentInputVal);
@@ -1038,15 +1120,27 @@ const EditOSModal = ({
       'valorEntrada': formatMoney(entradaFinal),
       'RESTANTE': formatMoney(restanteFinal),
       'restante': formatMoney(restanteFinal),
-      'FORMA_ENTRADA': finalFormaEntrada,
-      'formaPagamentoEntrada': finalFormaEntrada,
-      'FORMA_RESTANTE': finalFormaRestante,
-      'formaPagamentoRestante': finalFormaRestante,
-      'FORMAS_PAGAMENTO': effectivePayments.map(p => p.texto).join(' + '),
-      'FORMA_PAGTO': effectivePayments.map(p => p.texto).join(' + '),
-      'PARCELAS_JSON': JSON.stringify(allBoletoParcelas),
-      'parcelas': allBoletoParcelas,
-      'payments': effectivePayments,
+      'SUBTOTAL': discountCalc.subtotal || totalVal,
+      'subtotal': discountCalc.subtotal || totalVal,
+      'DESCONTO': discountCalc.discountAmount || 0,
+      'desconto': discountCalc.discountAmount || 0,
+      'VALOR_DESCONTO': discountCalc.discountAmount || 0,
+      'DESCONTO_PERCENTUAL': discountCalc.discountPercent || 0,
+      'descontoPercentual': discountCalc.discountPercent || 0,
+      'TIPO_DESCONTO': discountCalc.discountTipo || 'VALOR',
+      'tipo_desconto': discountCalc.discountTipo || 'VALOR',
+      'descontoTipo': discountCalc.discountTipo || 'VALOR',
+      'isCortesia': isCortesiaEdit,
+      'CORTESIA': isCortesiaEdit,
+      'FORMA_ENTRADA': isCortesiaEdit ? '' : finalFormaEntrada,
+      'formaPagamentoEntrada': isCortesiaEdit ? '' : finalFormaEntrada,
+      'FORMA_RESTANTE': isCortesiaEdit ? '' : finalFormaRestante,
+      'formaPagamentoRestante': isCortesiaEdit ? '' : finalFormaRestante,
+      'FORMAS_PAGAMENTO': isCortesiaEdit ? '🎁 Cortesia (100% Desconto)' : effectivePayments.map(p => p.texto).join(' + '),
+      'FORMA_PAGTO': isCortesiaEdit ? '🎁 Cortesia (100% Desconto)' : effectivePayments.map(p => p.texto).join(' + '),
+      'PARCELAS_JSON': JSON.stringify(isCortesiaEdit ? [] : allBoletoParcelas),
+      'parcelas': isCortesiaEdit ? [] : allBoletoParcelas,
+      'payments': isCortesiaEdit ? [] : effectivePayments,
       'OD_ESF': formData.odEsf,
       'OD_CIL': formData.odCil,
       'OD_EIXO': formData.odEixo,
@@ -2016,6 +2110,134 @@ const EditOSModal = ({
                   </div>
                 )}
 
+                {/* Bloco 0: Desconto em R$ / Porcentagem (%) e Botão Cortesia (100%) — Idêntico ao PDV */}
+                {!(osData?.isSecondaryOS) && (
+                  <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Percent size={14} className="text-sky-400" />
+                        <span className="text-xs font-black uppercase tracking-wider text-slate-300">
+                          Desconto (%) / R$ &amp; Cortesia (100%)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextCortesia = !isCortesia;
+                          const base = subtotalBase > 0 ? subtotalBase : cleanVal(formData.valorTotal);
+                          applyEditDiscountOrCortesia(base, discountType, nextCortesia ? '' : discountInput, nextCortesia);
+                        }}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 border cursor-pointer ${
+                          isCortesia
+                            ? 'bg-pink-500 text-white border-pink-400 shadow-lg shadow-pink-500/30'
+                            : 'bg-pink-500/10 hover:bg-pink-500/20 text-pink-300 border-pink-500/30'
+                        }`}
+                      >
+                        <Gift size={14} />
+                        <span>{isCortesia ? '🎁 Cortesia Ativa (100% OFF)' : '🎁 Aplicar Cortesia (100%)'}</span>
+                      </button>
+                    </div>
+
+                    {isCortesia ? (
+                      <div className="p-3 rounded-xl bg-pink-500/15 border border-pink-500/40 text-pink-200 text-xs font-bold flex items-center justify-between gap-2">
+                        <span>🎁 Modo Cortesia ativado — Valor Final da OS zerado para <strong>R$ 0,00</strong> (100% de desconto sobre {fmtMoeda(discountCalc.subtotal)}).</span>
+                        <button
+                          type="button"
+                          onClick={() => applyEditDiscountOrCortesia(subtotalBase, discountType, '', false)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-pink-200 border border-pink-400/30 text-[11px] font-black shrink-0 cursor-pointer"
+                        >
+                          Remover Cortesia
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                        <div className="sm:col-span-4">
+                          <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+                            Valor Bruto / Subtotal (R$)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={subtotalInput}
+                            onChange={e => {
+                              const raw = e.target.value;
+                              setSubtotalInput(raw);
+                              const nextSub = cleanVal(raw);
+                              applyEditDiscountOrCortesia(nextSub, discountType, discountInput, false);
+                            }}
+                            onBlur={e => {
+                              const v = cleanVal(e.target.value);
+                              if (v > 0) setSubtotalInput(formatMoney(v));
+                            }}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 font-bold font-mono focus:outline-none focus:border-sky-500"
+                            placeholder="0,00"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-3">
+                          <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+                            Tipo de Desconto
+                          </label>
+                          <div className="grid grid-cols-2 gap-1 bg-slate-900 p-1 rounded-xl border border-slate-700">
+                            <button
+                              type="button"
+                              onClick={() => applyEditDiscountOrCortesia(subtotalBase > 0 ? subtotalBase : cleanVal(formData.valorTotal), 'VALOR', discountInput, false)}
+                              className={`py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                                discountType === 'VALOR' ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              R$
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyEditDiscountOrCortesia(subtotalBase > 0 ? subtotalBase : cleanVal(formData.valorTotal), 'PORCENTAGEM', discountInput, false)}
+                              className={`py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer ${
+                                discountType === 'PORCENTAGEM' ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              %
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="sm:col-span-5">
+                          <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+                            {discountType === 'PORCENTAGEM' ? 'Desconto em Porcentagem (%)' : 'Desconto em Reais (R$)'}
+                          </label>
+                          <div className="relative">
+                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sky-400 text-xs font-black">
+                              {discountType === 'PORCENTAGEM' ? '%' : 'R$'}
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={discountInput}
+                              onChange={e => {
+                                const valStr = e.target.value;
+                                const base = subtotalBase > 0 ? subtotalBase : cleanVal(formData.valorTotal);
+                                applyEditDiscountOrCortesia(base, discountType, valStr, false);
+                              }}
+                              placeholder={discountType === 'PORCENTAGEM' ? 'Ex: 10, 15, 20...' : 'Ex: 50,00'}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-white font-bold font-mono focus:outline-none focus:border-sky-500"
+                            />
+                          </div>
+                        </div>
+
+                        {discountCalc.discountAmount > 0 && (
+                          <div className="sm:col-span-12 flex items-center justify-between text-xs bg-emerald-500/10 border border-emerald-500/30 rounded-xl px-3 py-2 text-emerald-300 font-bold">
+                            <span>
+                              🏷️ Desconto aplicado ({discountCalc.discountPercent}%): <strong>- {fmtMoeda(discountCalc.discountAmount)}</strong>
+                            </span>
+                            <span className="font-mono font-black text-emerald-200">
+                              Total Líquido: {fmtMoeda(discountCalc.totalFinal)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Bloco 1: Valor Total e Resumo de Entrada / Restante */}
                 {(() => {
                   const entradaMethodLabel = [...new Set(payments.filter(p => p.metodo !== 'carne' && p.metodo !== 'boleto' && p.stage !== 'restante').map(p => formatEditMethodLabel(p.metodo, p.installments || (p.parcelas?.length || 1))).filter(Boolean))].join(' + ') || formData.formaPagamentoEntrada || '';
@@ -2030,13 +2252,26 @@ const EditOSModal = ({
                         <input
                           type="text"
                           inputMode="decimal"
-                          value={formData.valorTotal}
-                          onChange={e => handleChange('valorTotal', e.target.value)}
+                          value={isCortesia ? '0,00' : formData.valorTotal}
+                          disabled={isCortesia}
+                          onChange={e => {
+                            handleChange('valorTotal', e.target.value);
+                            if (!discountInput) {
+                              setSubtotalBase(cleanVal(e.target.value));
+                              setSubtotalInput(e.target.value);
+                            }
+                          }}
                           onBlur={e => {
                             const v = cleanVal(e.target.value);
-                            if (v > 0) handleChange('valorTotal', formatMoney(v));
+                            if (v > 0) {
+                              handleChange('valorTotal', formatMoney(v));
+                              if (!discountInput) {
+                                setSubtotalBase(v);
+                                setSubtotalInput(formatMoney(v));
+                              }
+                            }
                           }}
-                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-emerald-400 font-black focus:outline-none focus:border-emerald-500"
+                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-emerald-400 font-black focus:outline-none focus:border-emerald-500 disabled:opacity-60"
                           placeholder="0,00"
                         />
                       </div>
@@ -2084,39 +2319,47 @@ const EditOSModal = ({
 
                 {/* Banner de Validação da Soma das Formas de Pagamento */}
                 <div className={`p-3.5 rounded-2xl border flex items-center justify-between text-xs font-bold transition-all ${
-                  isFullyCovered
+                  isCortesia
+                    ? 'bg-pink-500/15 border-pink-500/40 text-pink-200'
+                    : isFullyCovered
                     ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
                     : covered > totalFinal + 0.01
                     ? 'bg-rose-500/15 border-rose-500/30 text-rose-300'
                     : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
                 }`}>
                   <div className="flex items-center gap-2">
-                    {isFullyCovered ? (
+                    {isCortesia ? (
+                      <Gift size={18} className="text-pink-400 shrink-0" />
+                    ) : isFullyCovered ? (
                       <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
                     ) : (
                       <AlertTriangle size={18} className={covered > totalFinal + 0.01 ? 'text-rose-400 shrink-0' : 'text-amber-400 shrink-0'} />
                     )}
                     <div>
                       <p className="font-black text-sm">
-                        {isFullyCovered 
+                        {isCortesia
+                          ? '🎁 OS em Cortesia (100% Desconto) — Pronta para Salvar!'
+                          : isFullyCovered 
                           ? '✅ Valor Total da OS 100% Coberto!' 
                           : covered > totalFinal + 0.01
                           ? `⚠️ Valor Lançado Excede o Total da OS!`
                           : `⚠️ Falta Cobrir: ${fmtMoeda(remaining)}`}
                       </p>
                       <p className="text-[11px] opacity-80 mt-0.5">
-                        Lançado: <strong>{fmtMoeda(covered)}</strong> de <strong>{fmtMoeda(totalFinal)}</strong>
-                        {covered > totalFinal + 0.01 && ` (Excesso de ${fmtMoeda(covered - totalFinal)})`}
+                        {isCortesia
+                          ? 'Sem cobrança nem geração de parcelas/boletos.'
+                          : <>Lançado: <strong>{fmtMoeda(covered)}</strong> de <strong>{fmtMoeda(totalFinal)}</strong>{covered > totalFinal + 0.01 && ` (Excesso de ${fmtMoeda(covered - totalFinal)})`}</>}
                       </p>
                     </div>
                   </div>
 
                   <span className="text-xs font-mono font-black px-3 py-1 rounded-xl bg-black/30 border border-white/10">
-                    {isFullyCovered ? 'R$ 0,00' : fmtMoeda(remaining)}
+                    {isCortesia || isFullyCovered ? 'R$ 0,00' : fmtMoeda(remaining)}
                   </span>
                 </div>
 
-                {/* Seletor de Método de Pagamento (Idêntico ao PDV) */}
+                {/* Seletor de Método de Pagamento (oculto em modo Cortesia) */}
+                {!isCortesia && (
                 <div className="space-y-3 bg-slate-950/70 p-4 rounded-2xl border border-slate-800">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -2339,9 +2582,10 @@ const EditOSModal = ({
                     </button>
                   </div>
                 </div>
+                )}
 
                 {/* Lista de Pagamentos Lançados */}
-                {payments.length > 0 && (
+                {!isCortesia && payments.length > 0 && (
                   <div className="space-y-2 bg-slate-950/70 p-4 rounded-2xl border border-slate-800">
                     <div className="flex justify-between items-center">
                       <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
