@@ -228,22 +228,32 @@ export const CLIENT_FIELD_ALIAS_GROUPS = [
   {
     canonical: 'Foto Documento Cliente',
     syncAll: ['Foto Documento Cliente'],
-    legacyAliases: ['fotoDocumentoCliente', 'FOTO_DOCUMENTO_CLIENTE']
+    legacyAliases: ['fotoDocumentoCliente', 'FOTO_DOCUMENTO_CLIENTE'],
+    singleBlobKey: true
   },
   {
     canonical: 'Foto Comprovante Residência Cliente',
     syncAll: ['Foto Comprovante Residência Cliente'],
-    legacyAliases: ['fotoComprovanteResidenciaCliente', 'FOTO_COMPROVANTE_CLIENTE']
+    legacyAliases: ['fotoComprovanteResidenciaCliente', 'FOTO_COMPROVANTE_CLIENTE'],
+    singleBlobKey: true
   },
   {
     canonical: 'Foto Documento Responsável',
     syncAll: ['Foto Documento Responsável'],
-    legacyAliases: ['fotoDocumentoResponsavel', 'FOTO_DOCUMENTO_RESPONSAVEL']
+    legacyAliases: ['fotoDocumentoResponsavel', 'FOTO_DOCUMENTO_RESPONSAVEL'],
+    singleBlobKey: true
   },
   {
     canonical: 'Foto Comprovante Residência Responsável',
     syncAll: ['Foto Comprovante Residência Responsável'],
-    legacyAliases: ['fotoComprovanteResidenciaResponsavel', 'FOTO_COMPROVANTE_RESPONSAVEL']
+    legacyAliases: ['fotoComprovanteResidenciaResponsavel', 'FOTO_COMPROVANTE_RESPONSAVEL'],
+    singleBlobKey: true
+  },
+  {
+    canonical: 'Foto da Receita',
+    syncAll: ['Foto da Receita'],
+    legacyAliases: ['RECEITA_FOTO', 'FOTO_RECEITA', 'fotoReceita', 'receitaFoto'],
+    singleBlobKey: true
   },
   {
     canonical: 'Marca de Lente',
@@ -352,6 +362,7 @@ export const extractClientEditFormValues = (client = {}, lastSale = null) => ({
   'Foto Comprovante Residência Cliente': client['Foto Comprovante Residência Cliente'] || client['fotoComprovanteResidenciaCliente'] || client['FOTO_COMPROVANTE_CLIENTE'] || '',
   'Foto Documento Responsável': client['Foto Documento Responsável'] || client['fotoDocumentoResponsavel'] || client['FOTO_DOCUMENTO_RESPONSAVEL'] || '',
   'Foto Comprovante Residência Responsável': client['Foto Comprovante Residência Responsável'] || client['fotoComprovanteResidenciaResponsavel'] || client['FOTO_COMPROVANTE_RESPONSAVEL'] || '',
+  'Foto da Receita': client['Foto da Receita'] || client['RECEITA_FOTO'] || client['FOTO_RECEITA'] || client['fotoReceita'] || client['receitaFoto'] || '',
   'Marca de Lente': client['Marca de Lente'] || client['LENTE'] || client['MARCA DE LENTE'] || client['Lente'] || lastSale?.['LENTE'] || lastSale?.['PRODUTO'] || '',
   'Modelo de Armação': client['Modelo de Armação'] || client['ARMAÇÃO'] || client['MODELO DE ARMAÇÃO'] || client['ARMACAO'] || client['Armação'] || lastSale?.['ARMAÇÃO'] || '',
   'Status de Pagamento': client['Status de Pagamento'] || client['STATUS'] || client['status'] || 'Em dia',
@@ -472,7 +483,7 @@ export const buildSanitizedClientUpdate = (baseClient = {}, formValues = {}, now
     ...cleanForm
   };
 
-  CLIENT_FIELD_ALIAS_GROUPS.forEach(({ canonical, syncAll, legacyAliases }) => {
+  CLIENT_FIELD_ALIAS_GROUPS.forEach(({ canonical, syncAll, legacyAliases, singleBlobKey }) => {
     if (Object.prototype.hasOwnProperty.call(cleanForm, canonical)) {
       const rawVal = cleanForm[canonical];
       const nextVal = rawVal === undefined || rawVal === null ? '' : rawVal;
@@ -482,7 +493,8 @@ export const buildSanitizedClientUpdate = (baseClient = {}, formValues = {}, now
       });
       legacyAliases.forEach((legacyKey) => {
         if (Object.prototype.hasOwnProperty.call(merged, legacyKey)) {
-          merged[legacyKey] = nextVal;
+          // Para anexos Base64 (singleBlobKey), nunca duplica o blob em chaves legadas — limpa para economizar o limite de 1 MB do Firestore
+          merged[legacyKey] = singleBlobKey ? '' : nextVal;
         }
       });
     }

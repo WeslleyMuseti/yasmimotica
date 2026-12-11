@@ -93,6 +93,7 @@ const createEmptyClientFormData = (defaultCity = '') => ({
   'Foto Comprovante Residência Cliente': '',
   'Foto Documento Responsável': '',
   'Foto Comprovante Residência Responsável': '',
+  'Foto da Receita': '',
   'Marca de Lente': '',
   'Modelo de Armação': '',
   'Status de Pagamento': 'Em dia',
@@ -1187,6 +1188,10 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
           'tipo_desconto': isSecondary ? '' : (orderItem.TIPO_DESCONTO ?? orderItem.descontoTipo ?? primaryOrder.TIPO_DESCONTO ?? primaryOrder.descontoTipo ?? osData.TIPO_DESCONTO ?? ''),
           'isCortesia': isSecondary ? false : Boolean(orderItem.isCortesia ?? orderItem.CORTESIA ?? primaryOrder.isCortesia ?? primaryOrder.CORTESIA ?? osData.isCortesia ?? osData.CORTESIA),
           'CORTESIA': isSecondary ? false : Boolean(orderItem.isCortesia ?? orderItem.CORTESIA ?? primaryOrder.isCortesia ?? primaryOrder.CORTESIA ?? osData.isCortesia ?? osData.CORTESIA),
+          'RECEITA_FOTO': orderItem.fotoReceita || orderItem.RECEITA_FOTO || primaryOrder.fotoReceita || primaryOrder.RECEITA_FOTO || osData.fotoReceita || osData.RECEITA_FOTO || clientSnapshot['Foto da Receita'] || clientSnapshot['RECEITA_FOTO'] || '',
+          'FOTO_RECEITA': '',
+          'Foto da Receita': '',
+          'fotoReceita': '',
           'OBSERVACOES': itemObservacoes
         };
 
@@ -1834,6 +1839,18 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
                       value={formData['Foto Documento Cliente']}
                       onChange={(val) => setFormData(prev => ({ ...prev, 'Foto Documento Cliente': val }))}
                       accentColor="indigo"
+                      clientName={formData['Nome Completo'] || ''}
+                    />
+                  </div>
+
+                  {/* Anexo: Foto / PDF da Receita Médica */}
+                  <div className="md:col-span-2 pt-1">
+                    <DocumentAttachmentInput
+                      label="Foto / PDF da Receita Médica"
+                      helperText="Anexe a foto ou PDF da receita oftalmológica do cliente"
+                      value={formData['Foto da Receita']}
+                      onChange={(val) => setFormData(prev => ({ ...prev, 'Foto da Receita': val }))}
+                      accentColor="amber"
                       clientName={formData['Nome Completo'] || ''}
                     />
                   </div>

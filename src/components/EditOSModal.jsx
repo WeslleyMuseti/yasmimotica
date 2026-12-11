@@ -29,6 +29,7 @@ import {
   Percent
 } from 'lucide-react';
 import { buildNormalizedDateTime } from '../dateSyncUtils';
+import DocumentAttachmentInput from './DocumentAttachmentInput';
 import { 
   resolveOSFinancials, 
   resolveOSUnit,
@@ -233,6 +234,7 @@ const EditOSModal = ({
     formaPagamentoRestante: '',
     formasPagamento: '',
     observacoes: '',
+    fotoReceita: '',
     odEsf: '',
     odCil: '',
     odEixo: '',
@@ -454,7 +456,8 @@ const EditOSModal = ({
         tiktok: osData['TikTok'] || osData['tiktok'] || osData['TIKTOK'] || clientData?.['TikTok'] || clientData?.['tiktok'] || clientData?.['TIKTOK'] || '',
         responsavelInstagram: osData['Responsável Instagram'] || osData['responsavelInstagram'] || osData['RESPONSAVEL_INSTAGRAM'] || clientData?.['Responsável Instagram'] || clientData?.['RESPONSAVEL_INSTAGRAM'] || '',
         responsavelFacebook: osData['Responsável Facebook'] || osData['responsavelFacebook'] || osData['RESPONSAVEL_FACEBOOK'] || clientData?.['Responsável Facebook'] || clientData?.['RESPONSAVEL_FACEBOOK'] || '',
-        responsavelTiktok: osData['Responsável TikTok'] || osData['responsavelTiktok'] || osData['RESPONSAVEL_TIKTOK'] || clientData?.['Responsável TikTok'] || clientData?.['RESPONSAVEL_TIKTOK'] || ''
+        responsavelTiktok: osData['Responsável TikTok'] || osData['responsavelTiktok'] || osData['RESPONSAVEL_TIKTOK'] || clientData?.['Responsável TikTok'] || clientData?.['RESPONSAVEL_TIKTOK'] || '',
+        fotoReceita: osData['RECEITA_FOTO'] || osData['FOTO_RECEITA'] || osData['Foto da Receita'] || osData.fotoReceita || clientData?.['Foto da Receita'] || clientData?.['RECEITA_FOTO'] || clientData?.['FOTO_RECEITA'] || clientData?.fotoReceita || ''
       });
 
       // Inicializa pagamentos a partir dos dados existentes da OS
@@ -903,6 +906,10 @@ const EditOSModal = ({
         'OE_PERTO_OPA': formData.oePertoOpa || '',
         'ADICAO': formData.adicao,
         'OBSERVACOES': formData.observacoes,
+        'RECEITA_FOTO': formData.fotoReceita || '',
+        'FOTO_RECEITA': '',
+        'Foto da Receita': '',
+        'fotoReceita': '',
         'DATA_EDICAO': new Date().toISOString(),
         'EDITADO_POR': currentUser?.username || 'Usuário'
       };
@@ -1171,6 +1178,10 @@ const EditOSModal = ({
       'OE_PERTO_OPA': formData.oePertoOpa || '',
       'ADICAO': formData.adicao,
       'OBSERVACOES': formData.observacoes,
+      'RECEITA_FOTO': formData.fotoReceita || '',
+      'FOTO_RECEITA': '',
+      'Foto da Receita': '',
+      'fotoReceita': '',
       'DATA_EDICAO': new Date().toISOString(),
       'EDITADO_POR': currentUser?.username || 'Usuário'
     };
@@ -2090,6 +2101,18 @@ const EditOSModal = ({
                       />
                     </div>
                   </div>
+                </div>
+
+                {/* Anexo da Receita Médica (Foto ou PDF) */}
+                <div className="bg-slate-950/60 border border-amber-500/25 rounded-2xl p-4">
+                  <DocumentAttachmentInput
+                    label="Foto / PDF da Receita Médica"
+                    helperText="Anexe foto ou PDF da receita oftalmológica desta OS (JPG, PNG ou PDF)"
+                    value={formData.fotoReceita || ''}
+                    onChange={(val) => handleChange('fotoReceita', val)}
+                    accentColor="amber"
+                    clientName={clientName}
+                  />
                 </div>
 
               </div>

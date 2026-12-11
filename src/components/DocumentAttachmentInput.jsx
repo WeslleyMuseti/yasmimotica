@@ -11,14 +11,17 @@ import { motion, AnimatePresence } from 'framer-motion';
  * garantindo que até 4 documentos anexados no mesmo cliente fiquem sempre abaixo do limite de 1 MB do Firestore.
  */
 const MAX_SINGLE_IMAGE_BASE64_CHARS = 220 * 1024;
-const MAX_PDF_RAW_BYTES = 650 * 1024; // ~870 KB em Base64 (abaixo do limite de 1 MB do Firestore)
+export const MAX_PDF_RAW_BYTES = 650 * 1024; // ~870 KB em Base64 (abaixo do limite de 1 MB do Firestore)
 
-const compressImageFile = (file) => {
+export const isPdfUploadFile = (file) =>
+  Boolean(file && (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '')));
+
+export const compressImageFile = (file) => {
   return new Promise((resolve, reject) => {
     if (!file) return reject(new Error('Nenhum arquivo fornecido'));
 
     // Se for PDF, valida limite seguro para o teto de 1 MB do Firestore
-    if (file.type === 'application/pdf') {
+    if (isPdfUploadFile(file)) {
       const reader = new FileReader();
       reader.onload = () => resolve(reader.result);
       reader.onerror = reject;
@@ -81,13 +84,15 @@ const compressImageFile = (file) => {
   });
 };
 
+export const compressAttachmentFile = compressImageFile;
+
 export default function DocumentAttachmentInput({
   label,
   helperText,
   value,
   onChange,
   icon: Icon = FileText,
-  accentColor = 'sky', // 'sky' | 'indigo' | 'emerald' | 'violet' | 'teal'
+  accentColor = 'sky', // 'sky' | 'indigo' | 'emerald' | 'violet' | 'teal' | 'amber'
   readOnly = false,
   clientName = ''
 }) {
@@ -104,7 +109,7 @@ export default function DocumentAttachmentInput({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.type === 'application/pdf' && file.size > MAX_PDF_RAW_BYTES) {
+    if (isPdfUploadFile(file) && file.size > MAX_PDF_RAW_BYTES) {
       const sizeKB = Math.round(file.size / 1024);
       alert(`O arquivo PDF possui ${sizeKB} KB. O limite máximo para PDF é 650 KB para respeitar o teto de 1 MB do banco de dados. Converta para foto/imagem (JPG/PNG) ou comprima o PDF antes de anexar.`);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -144,7 +149,7 @@ export default function DocumentAttachmentInput({
     document.body.removeChild(a);
   };
 
-  const colorStyles = {
+  const COLOR_STYLES = {
     sky: {
       border: 'border-sky-500/30 hover:border-sky-500/60',
       badge: 'bg-sky-500/10 text-sky-400 border-sky-500/30',
@@ -174,8 +179,15 @@ export default function DocumentAttachmentInput({
       badge: 'bg-teal-500/10 text-teal-400 border-teal-500/30',
       icon: 'text-teal-400',
       btn: 'hover:bg-teal-500/20 text-teal-400'
+    },
+    amber: {
+      border: 'border-amber-500/30 hover:border-amber-500/60',
+      badge: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
+      icon: 'text-amber-400',
+      btn: 'hover:bg-amber-500/20 text-amber-400'
     }
-  }[accentColor] || colorStyles.sky;
+  };
+  const colorStyles = COLOR_STYLES[accentColor] || COLOR_STYLES.sky;
 
   return (
     <div className="space-y-1.5 w-full">
@@ -210,7 +222,6 @@ export default function DocumentAttachmentInput({
           ref={fileInputRef}
           type="file"
           accept="image/*,application/pdf"
-          capture="environment"
           onChange={handleFileSelect}
           className="hidden"
           disabled={readOnly || isProcessing}
@@ -326,6 +337,10 @@ export default function DocumentAttachmentInput({
             {!readOnly && (
               <button
                 type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!isProcessing) fileInputRef.current?.click();
+                }}
                 disabled={isProcessing}
                 className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold transition-all flex items-center gap-1.5 shrink-0"
               >

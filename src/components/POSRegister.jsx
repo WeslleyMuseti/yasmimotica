@@ -2570,6 +2570,10 @@ const POSRegister = ({
         'OE_PERTO_OPA': singleData.oePertoOpa || '',
         'ADICAO': singleData.adicao || '',
         'MEDICO': singleData.medico || '',
+        'RECEITA_FOTO': singleData.RECEITA_FOTO || singleData.fotoReceita || completedSale?.RECEITA_FOTO || savedClientForOS?.['Foto da Receita'] || savedClientForOS?.['RECEITA_FOTO'] || '',
+        'FOTO_RECEITA': '',
+        'Foto da Receita': '',
+        'fotoReceita': '',
         'OBSERVACOES': singleData.observacoes || completedSale?.OBSERVACOES || ''
       };
 
@@ -2608,7 +2612,12 @@ const POSRegister = ({
             'valorTotal': singleData.valorTotal || targetClient['valorTotal'] || '',
             'valorEntrada': singleData.valorEntrada || targetClient['valorEntrada'] || '',
             'restante': singleData.restante || targetClient['restante'] || '',
-            'formasPagamento': mergedSaleData.FORMAS_PAGAMENTO || targetClient['formasPagamento'] || ''
+            'formasPagamento': mergedSaleData.FORMAS_PAGAMENTO || targetClient['formasPagamento'] || '',
+            ...(mergedSaleData.RECEITA_FOTO && (JSON.stringify(targetClient).length + String(mergedSaleData.RECEITA_FOTO).length) < 920 * 1024 ? {
+              'Foto da Receita': mergedSaleData.RECEITA_FOTO,
+              'RECEITA_FOTO': '',
+              'FOTO_RECEITA': ''
+            } : {})
           };
           onUpdateRow('CLIENTES_CADASTRADOS', targetClient, updatedClient).catch(() => {});
         }
@@ -3031,6 +3040,10 @@ const POSRegister = ({
       'OE_OPA': primaryOS.oeOpa || '',
       'ADICAO': primaryOS.adicao || '',
       'MEDICO': primaryOS.medico || '',
+      'RECEITA_FOTO': primaryOS.RECEITA_FOTO || primaryOS.fotoReceita || completedSale?.RECEITA_FOTO || savedClientForOS?.['Foto da Receita'] || savedClientForOS?.['RECEITA_FOTO'] || '',
+      'FOTO_RECEITA': '',
+      'Foto da Receita': '',
+      'fotoReceita': '',
       'OBSERVACOES': primaryOS.observacoes || completedSale?.OBSERVACOES || ''
     };
 
@@ -3154,6 +3167,10 @@ const POSRegister = ({
       ADICAO: secOS.adicao || '',
       DIOPTRIA: `OD: ${secOS.odEsf || ''}/${secOS.odCil || ''} OE: ${secOS.oeEsf || ''}/${secOS.oeCil || ''} AD: ${secOS.adicao || ''}`,
       MEDICO: secOS.medico || '',
+      RECEITA_FOTO: secOS.RECEITA_FOTO || secOS.fotoReceita || primaryOS.RECEITA_FOTO || primaryOS.fotoReceita || '',
+      FOTO_RECEITA: '',
+      'Foto da Receita': '',
+      fotoReceita: '',
       OBSERVACOES: secOS.observacoes || '',
       PREVISAO_ENTREGA: secOS.dataEntrega || todayStr,
       // Faturamento e Cobrança Unificada (não duplica faturamento no Dashboard nem boleto)

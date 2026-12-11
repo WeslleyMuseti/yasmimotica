@@ -13377,7 +13377,108 @@ async function runTests() {
     console.log('  ✅ Test 142 Passed: Porcentagem (%) / R$ e Cortesia (100%) na edição e geração de OS validados com sucesso!\n');
   }
 
-  console.log('🎉 ALL 142 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // --- TEST 143: Anexo de Receita Médica (Foto/PDF) em OS, Conferência, Clientes e PDV + Remoção de capture="environment" + Single-Blob Anti-1MB ---
+  console.log('Test 143: Anexo de Receita Médica ponta a ponta (DocumentAttachmentInput, OSManagement, EditOSModal, OSGeneratorModal, ClientRegistration, ClientProfileModal, POSRegister)...');
+  {
+    const {
+      extractClientEditFormValues: extract143,
+      buildSanitizedClientUpdate: sanitize143,
+      estimateFirestoreDocBytes: estimateBytes143
+    } = await import('./src/clientEditUtils.js');
+
+    // 1. Extração e sanitização de 'Foto da Receita' em clientEditUtils.js sem duplicar Base64 em aliases legados
+    const fakeReceita = 'data:image/webp;base64,' + 'A'.repeat(120 * 1024); // ~120 KB
+    const legacyClient143 = {
+      id: 'cli_rec_1',
+      'Nome Completo': 'Paciente Receita Teste',
+      RECEITA_FOTO: 'data:image/jpeg;base64,OLD_LEGACY',
+      FOTO_RECEITA: 'data:image/jpeg;base64,OLD_LEGACY_2'
+    };
+    const extracted143 = extract143(legacyClient143);
+    if (extracted143['Foto da Receita'] !== 'data:image/jpeg;base64,OLD_LEGACY') {
+      throw new Error('extractClientEditFormValues deve extrair Foto da Receita de aliases legados (RECEITA_FOTO)');
+    }
+
+    const updated143 = sanitize143(legacyClient143, {
+      ...extracted143,
+      'Foto da Receita': fakeReceita
+    });
+    if (updated143['Foto da Receita'] !== fakeReceita) {
+      throw new Error('buildSanitizedClientUpdate deve salvar o anexo em Foto da Receita');
+    }
+    if (updated143.RECEITA_FOTO !== '' || updated143.FOTO_RECEITA !== '') {
+      throw new Error('buildSanitizedClientUpdate deve limpar aliases legados de anexo para evitar duplicação Base64 (limite 1 MB do Firestore)');
+    }
+    const docBytes143 = estimateBytes143(updated143);
+    if (docBytes143 > 160 * 1024) {
+      throw new Error(`Documento com 1 receita de 120 KB não deveria ultrapassar 160 KB (obtido: ${Math.round(docBytes143 / 1024)} KB)`);
+    }
+
+    // 2. Remover anexo limpa o campo canônico e aliases legados
+    const cleared143 = sanitize143(updated143, { 'Foto da Receita': '' });
+    if (cleared143['Foto da Receita'] !== '' || cleared143.RECEITA_FOTO !== '') {
+      throw new Error('Limpar Foto da Receita deve zerar o campo canônico e aliases');
+    }
+
+    // 3. Verificações estruturais nos componentes de anexo e telas de OS/Cliente/PDV
+    const docInputSrc = fs.readFileSync(path.join(__dirname, 'src/components/DocumentAttachmentInput.jsx'), 'utf-8');
+    const osMgmtSrc = fs.readFileSync(path.join(__dirname, 'src/components/OSManagement.jsx'), 'utf-8');
+    const editOsSrc = fs.readFileSync(path.join(__dirname, 'src/components/EditOSModal.jsx'), 'utf-8');
+    const genOsSrc = fs.readFileSync(path.join(__dirname, 'src/components/OSGeneratorModal.jsx'), 'utf-8');
+    const cliRegSrc = fs.readFileSync(path.join(__dirname, 'src/components/ClientRegistration.jsx'), 'utf-8');
+    const cliProfSrc = fs.readFileSync(path.join(__dirname, 'src/components/ClientProfileModal.jsx'), 'utf-8');
+    const posSrc = fs.readFileSync(path.join(__dirname, 'src/components/POSRegister.jsx'), 'utf-8');
+
+    if (docInputSrc.includes('capture="environment"')) {
+      throw new Error('DocumentAttachmentInput.jsx não deve forçar capture="environment" (bloqueia galeria e PDF em dispositivos móveis/navegadores)');
+    }
+    if (!docInputSrc.includes('export const compressAttachmentFile') || !docInputSrc.includes('export const MAX_PDF_RAW_BYTES') || !docInputSrc.includes('amber:')) {
+      throw new Error('DocumentAttachmentInput.jsx deve exportar compressAttachmentFile, MAX_PDF_RAW_BYTES e suportar accentColor="amber"');
+    }
+    if (!osMgmtSrc.includes('handleAuditReceitaFileChange') || !osMgmtSrc.includes('handleAuditReceitaRemove') || !osMgmtSrc.includes('auditReceitaInputRef')) {
+      throw new Error('OSManagement.jsx deve permitir anexar, trocar e remover a Receita Médica diretamente no card Doc 5 da Conferência');
+    }
+    const editReceitaOccurrences = (editOsSrc.match(/Foto \/ PDF da Receita Médica/g) || []).length;
+    if (editReceitaOccurrences !== 1 || !editOsSrc.includes("'RECEITA_FOTO': formData.fotoReceita")) {
+      throw new Error(`EditOSModal.jsx deve renderizar exatamente 1 DocumentAttachmentInput de receita (encontrados: ${editReceitaOccurrences}) e salvar RECEITA_FOTO`);
+    }
+    if (!genOsSrc.includes('Foto / PDF da Receita Médica') || !genOsSrc.includes('RECEITA_FOTO: activeOS.fotoReceita')) {
+      throw new Error('OSGeneratorModal.jsx deve renderizar anexo de Receita Médica e persistir RECEITA_FOTO em Single-OS e Multi-OS');
+    }
+    if (!cliRegSrc.includes('Foto / PDF da Receita Médica') || !cliRegSrc.includes("'RECEITA_FOTO':")) {
+      throw new Error('ClientRegistration.jsx deve oferecer anexo de Receita Médica no cadastro e persistir RECEITA_FOTO na OS');
+    }
+    if (!cliProfSrc.includes("handleInlineDocumentChange('Foto da Receita'") || !cliProfSrc.includes("editFormData['Foto da Receita']")) {
+      throw new Error('ClientProfileModal.jsx deve permitir anexar Receita Médica tanto no modo visualização quanto no modo edição');
+    }
+    if (!posSrc.includes("'RECEITA_FOTO': singleData.RECEITA_FOTO") || !posSrc.includes("'RECEITA_FOTO': primaryOS.RECEITA_FOTO")) {
+      throw new Error('POSRegister.jsx deve preservar RECEITA_FOTO ao salvar Single-OS e Multi-OS no PDV');
+    }
+
+    // 4. Validação AST (JSX) de todos os arquivos alterados
+    const parserMod143 = await import('@babel/parser');
+    const parser143 = parserMod143.default || parserMod143;
+    const files143 = [
+      'src/clientEditUtils.js',
+      'src/components/DocumentAttachmentInput.jsx',
+      'src/components/OSManagement.jsx',
+      'src/components/EditOSModal.jsx',
+      'src/components/OSGeneratorModal.jsx',
+      'src/components/ClientRegistration.jsx',
+      'src/components/ClientProfileModal.jsx',
+      'src/components/POSRegister.jsx'
+    ];
+    for (const f of files143) {
+      const ast = parser143.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${f}`);
+      }
+    }
+
+    console.log('  ✅ Test 143 Passed: Anexo de Receita Médica (Foto/PDF) validado em todas as telas sem duplicação Base64!\n');
+  }
+
+  console.log('🎉 ALL 143 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

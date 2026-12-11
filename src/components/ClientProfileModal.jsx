@@ -1734,6 +1734,16 @@ const ClientProfileModal = ({
                           clientName={editFormData['Responsável Nome'] || ''}
                         />
                       </div>
+                      <div className="md:col-span-2 pt-1">
+                        <DocumentAttachmentInput
+                          label="Foto / PDF da Receita Médica"
+                          helperText="Anexe a foto ou PDF da receita oftalmológica do cliente"
+                          value={editFormData['Foto da Receita'] || ''}
+                          onChange={(val) => setEditFormData(prev => ({ ...prev, 'Foto da Receita': val }))}
+                          accentColor="amber"
+                          clientName={editFormData['Nome Completo'] || ''}
+                        />
+                      </div>
                     </div>
                   </div>
 
@@ -2117,6 +2127,18 @@ const ClientProfileModal = ({
                         accentColor="teal"
                         clientName={currentClient['Responsável Nome'] || currentClient['RESPONSAVEL'] || ''}
                       />
+
+                      {/* Receita Médica (Foto ou PDF) */}
+                      <div className="md:col-span-2">
+                        <DocumentAttachmentInput
+                          label="Foto / PDF da Receita Médica"
+                          helperText="Receita oftalmológica do cliente (JPG, PNG ou PDF)"
+                          value={currentClient['Foto da Receita'] || currentClient['RECEITA_FOTO'] || currentClient['FOTO_RECEITA'] || currentClient['fotoReceita'] || ''}
+                          onChange={(val) => handleInlineDocumentChange('Foto da Receita', val)}
+                          accentColor="amber"
+                          clientName={currentClient['Nome Completo'] || currentClient['NOME'] || ''}
+                        />
+                      </div>
                     </div>
                   </div>
 

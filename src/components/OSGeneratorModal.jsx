@@ -23,6 +23,7 @@ import {
   formatVoucherValidityBr,
   isVoucherExpired
 } from '../voucherUtils';
+import DocumentAttachmentInput from './DocumentAttachmentInput';
 
 const parseCurrency = (val) => {
   if (val === null || val === undefined || val === '') return 0;
@@ -874,6 +875,7 @@ const OSGeneratorModal = ({
           ponte: i === 0 ? (clientData['PONTE'] || clientData['ponte'] || '') : '',
           aro: i === 0 ? (clientData['ARO'] || clientData['aro'] || '') : '',
           observacoes: i === 0 ? (clientData['observacoes'] || clientData['OBSERVACOES'] || '') : '',
+          fotoReceita: i === 0 ? (saleData?.['RECEITA_FOTO'] || saleData?.['FOTO_RECEITA'] || saleData?.['Foto da Receita'] || saleData?.fotoReceita || clientData?.['Foto da Receita'] || clientData?.['RECEITA_FOTO'] || clientData?.['FOTO_RECEITA'] || clientData?.fotoReceita || '') : '',
           selectedCity: targetCity,
           unidade: targetCity,
           valorTotal: ''
@@ -1143,6 +1145,7 @@ const OSGeneratorModal = ({
       oePertoEsf: '', oePertoCil: '', oePertoEixo: '', oePertoDnp: '', oePertoAlt: '', oePertoDp: '', oePertoOpa: '',
       adicao: '',
       observacoes: '',
+      fotoReceita: '',
       valorTotal: ''
     };
 
@@ -1223,6 +1226,7 @@ const OSGeneratorModal = ({
         alturaVertical: source.alturaVertical,
         ponte: source.ponte,
         aro: source.aro,
+        fotoReceita: source.fotoReceita || os.fotoReceita || '',
         laboratorio: source.laboratorio || os.laboratorio
       };
     }));
@@ -1822,7 +1826,11 @@ const OSGeneratorModal = ({
         DESCONTO_PERCENTUAL: formData.descontoPercentual ?? 0,
         TIPO_DESCONTO: formData.descontoTipo || '',
         isCortesia: Boolean(osIsCortesia || formData.isCortesia),
-        CORTESIA: Boolean(osIsCortesia || formData.isCortesia)
+        CORTESIA: Boolean(osIsCortesia || formData.isCortesia),
+        fotoReceita: '',
+        RECEITA_FOTO: activeOS.fotoReceita || formData.fotoReceita || '',
+        FOTO_RECEITA: '',
+        'Foto da Receita': ''
       };
       onSaveAndPrint(singleData);
     } else {
@@ -2012,7 +2020,11 @@ const OSGeneratorModal = ({
             parcelasRestante: idx === 0 ? (formData.parcelasRestante || '1') : '1',
             parcelas: idx === 0 ? (finalParcelas.length > 0 ? finalParcelas : (formData.parcelas || [])) : [],
             PARCELAS_JSON: idx === 0 ? JSON.stringify(finalParcelas.length > 0 ? finalParcelas : (formData.parcelas || [])) : '[]',
-            laboratorio: item.laboratorio || ''
+            laboratorio: item.laboratorio || '',
+            fotoReceita: '',
+            RECEITA_FOTO: item.fotoReceita || osList[0]?.fotoReceita || formData.fotoReceita || '',
+            FOTO_RECEITA: '',
+            'Foto da Receita': ''
           };
         })
       };
@@ -2619,6 +2631,18 @@ const OSGeneratorModal = ({
                       </tbody>
                     </table>
                   </div>
+                </div>
+
+                {/* Anexo: Foto / PDF da Receita Médica */}
+                <div className="pt-2">
+                  <DocumentAttachmentInput
+                    label="Foto / PDF da Receita Médica"
+                    helperText="Anexe a foto ou PDF da receita oftalmológica para conferência e laboratório"
+                    value={currentOS.fotoReceita || ''}
+                    onChange={(val) => handleCurrentOSChange('fotoReceita', val)}
+                    accentColor="amber"
+                    clientName={currentOS.nomePessoa || clientData?.['Nome Completo'] || ''}
+                  />
                 </div>
 
               </div>

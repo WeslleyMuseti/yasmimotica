@@ -1,17 +1,19 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useRef } from "react";
 import { 
   ClipboardList, Search, Filter, Calendar, Clock, AlertTriangle, 
   CheckCircle, RefreshCw, Printer, MessageCircle, User, Eye, 
   Trash2, MapPin, ArrowLeft, ArrowUpDown, ChevronRight, ShieldAlert,
   Sparkles, CheckCircle2, AlertCircle, ShoppingBag, Phone, X, Check, PackageCheck, Tag,
   Glasses, ChevronDown, ChevronUp, LayoutGrid, Table as TableIcon, CreditCard, DollarSign,
-  ShieldCheck, XCircle, FileText, Receipt, FlaskConical, Layers, Link, Edit2, Users
+  ShieldCheck, XCircle, FileText, Receipt, FlaskConical, Layers, Link, Edit2, Users, Upload
 } from "lucide-react";
 import PrintableOS from "./PrintableOS";
 import PrintableLabOS from "./PrintableLabOS";
 import PrintableReceipt from "./PrintableReceipt";
 import { PrintableLabelModal } from "./PrintableLabel";
 import EditOSModal from "./EditOSModal";
+import { compressAttachmentFile, MAX_PDF_RAW_BYTES, isPdfUploadFile } from "./DocumentAttachmentInput";
+import { estimateFirestoreDocBytes, FIRESTORE_SAFE_DOC_BYTES } from "../clientEditUtils";
 import { resolveOSFinancials, resolveDistinctResponsible } from "../reparcelamentoUtils";
 import { isSameClient, normalizeSearchText } from "../firebaseSync";
 import { findOSRelatedEntities, executeOSCascadeDeletion } from "../osDeletionUtils";
@@ -458,6 +460,168 @@ const OSManagement = ({
   // Modal de Conferência de Dados do Cliente, Responsável & Documentos
   const [auditModalOrder, setAuditModalOrder] = useState(null);
   const [auditImagePreview, setAuditImagePreview] = useState(null);
+  const [isUploadingReceita, setIsUploadingReceita] = useState(false);
+  const auditReceitaInputRef = useRef(null);
+
+  const handleAuditReceitaFileChange = async (e, order, auditClient) => {
+    const file = e.target.files?.[0];
+    if (!file || !order) return;
+
+    if (isPdfUploadFile(file) && file.size > MAX_PDF_RAW_BYTES) {
+      const sizeKB = Math.round(file.size / 1024);
+      alert(`O arquivo PDF possui ${sizeKB} KB. O limite máximo para PDF é 650 KB. Converta para foto/imagem (JPG/PNG) ou comprima o PDF antes de anexar.`);
+      if (auditReceitaInputRef.current) auditReceitaInputRef.current.value = '';
+      return;
+    }
+
+    if (file.size > 8 * 1024 * 1024) {
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(1);
+      alert(`O arquivo selecionado possui ${sizeMB}MB. O limite máximo de entrada é de 8MB.`);
+      if (auditReceitaInputRef.current) auditReceitaInputRef.current.value = '';
+      return;
+    }
+
+    setIsUploadingReceita(true);
+    try {
+      const base64 = await compressAttachmentFile(file);
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const sheetName = data?.['Registro_Vendas'] ? 'Registro_Vendas' : 'BD MARKETING';
+
+      const updatedSale = {
+        ...(order.raw || {}),
+        RECEITA_FOTO: base64,
+        FOTO_RECEITA: '',
+        'Foto da Receita': '',
+        fotoReceita: '',
+        updatedAt: nowIso,
+        _updatedAtMs: nowMs
+      };
+
+      const estimatedSaleBytes = estimateFirestoreDocBytes(updatedSale);
+      if (estimatedSaleBytes > FIRESTORE_SAFE_DOC_BYTES) {
+        alert(`O anexo ultrapassou o limite seguro de armazenamento (${Math.round(estimatedSaleBytes / 1024)} KB / 950 KB). Tente uma foto menor.`);
+        return;
+      }
+
+      if (onUpdateRow && order.raw) {
+        const res = await onUpdateRow(sheetName, order.raw, updatedSale);
+        if (res && res.ok === false) {
+          alert(`Não foi possível salvar a receita na OS: ${res.error || 'erro de sincronização.'}`);
+          return;
+        }
+      }
+
+      let updatedClient = null;
+      const isRealClient = Boolean(
+        auditClient &&
+        auditClient !== order.raw &&
+        (auditClient.id || auditClient._id) &&
+        Array.isArray(clientsData) &&
+        clientsData.some(c => c === auditClient || (auditClient.id && c.id === auditClient.id))
+      );
+      if (isRealClient && onUpdateRow) {
+        const candidateClient = {
+          ...auditClient,
+          'Foto da Receita': base64,
+          RECEITA_FOTO: '',
+          FOTO_RECEITA: '',
+          fotoReceita: '',
+          updatedAt: nowIso,
+          _updatedAtMs: nowMs
+        };
+        if (estimateFirestoreDocBytes(candidateClient) <= FIRESTORE_SAFE_DOC_BYTES) {
+          await onUpdateRow('CLIENTES_CADASTRADOS', auditClient, candidateClient);
+          updatedClient = candidateClient;
+        }
+      }
+
+      setAuditModalOrder((prev) =>
+        prev
+          ? {
+              ...prev,
+              raw: updatedSale,
+              clientData: updatedClient || prev.clientData,
+              matchedClient: updatedClient || prev.matchedClient
+            }
+          : prev
+      );
+      setSuccessToast('✅ Receita médica anexada e salva com sucesso!');
+      setTimeout(() => setSuccessToast(''), 3500);
+    } catch (err) {
+      console.error('Erro ao anexar receita médica:', err);
+      alert('Não foi possível processar o arquivo da receita. Tente outra imagem JPG, PNG ou PDF.');
+    } finally {
+      setIsUploadingReceita(false);
+      if (auditReceitaInputRef.current) auditReceitaInputRef.current.value = '';
+    }
+  };
+
+  const handleAuditReceitaRemove = async (order, auditClient) => {
+    if (!order) return;
+    if (!window.confirm('Deseja remover a receita médica anexada nesta OS?')) return;
+
+    setIsUploadingReceita(true);
+    try {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const sheetName = data?.['Registro_Vendas'] ? 'Registro_Vendas' : 'BD MARKETING';
+
+      const updatedSale = {
+        ...(order.raw || {}),
+        RECEITA_FOTO: '',
+        FOTO_RECEITA: '',
+        'Foto da Receita': '',
+        fotoReceita: '',
+        updatedAt: nowIso,
+        _updatedAtMs: nowMs
+      };
+
+      if (onUpdateRow && order.raw) {
+        await onUpdateRow(sheetName, order.raw, updatedSale);
+      }
+
+      let updatedClient = null;
+      const isRealClient = Boolean(
+        auditClient &&
+        auditClient !== order.raw &&
+        (auditClient.id || auditClient._id) &&
+        Array.isArray(clientsData) &&
+        clientsData.some(c => c === auditClient || (auditClient.id && c.id === auditClient.id))
+      );
+      if (isRealClient && onUpdateRow) {
+        const candidateClient = {
+          ...auditClient,
+          'Foto da Receita': '',
+          RECEITA_FOTO: '',
+          FOTO_RECEITA: '',
+          fotoReceita: '',
+          updatedAt: nowIso,
+          _updatedAtMs: nowMs
+        };
+        await onUpdateRow('CLIENTES_CADASTRADOS', auditClient, candidateClient);
+        updatedClient = candidateClient;
+      }
+
+      setAuditModalOrder((prev) =>
+        prev
+          ? {
+              ...prev,
+              raw: updatedSale,
+              clientData: updatedClient || prev.clientData,
+              matchedClient: updatedClient || prev.matchedClient
+            }
+          : prev
+      );
+      setSuccessToast('Receita médica removida da OS.');
+      setTimeout(() => setSuccessToast(''), 3000);
+    } catch (err) {
+      console.error('Erro ao remover receita médica:', err);
+      alert('Não foi possível remover a receita médica.');
+    } finally {
+      setIsUploadingReceita(false);
+    }
+  };
 
   const handleSaveEditedOS = async (finalizedRow) => {
     if (!editingOrder) return;
@@ -5302,7 +5466,16 @@ const OSManagement = ({
         const compCliente = auditClient['Foto Comprovante Residência Cliente'] || auditClient['fotoComprovanteResidenciaCliente'] || auditModalOrder.raw?.['Foto Comprovante Residência Cliente'] || auditModalOrder.raw?.['FOTO_COMPROVANTE_CLIENTE'] || '';
         const docResp = auditClient['Foto Documento Responsável'] || auditClient['fotoDocumentoResponsavel'] || auditModalOrder.raw?.['Foto Documento Responsável'] || auditModalOrder.raw?.['FOTO_DOCUMENTO_RESPONSAVEL'] || '';
         const compResp = auditClient['Foto Comprovante Residência Responsável'] || auditClient['fotoComprovanteResidenciaResponsavel'] || auditModalOrder.raw?.['Foto Comprovante Residência Responsável'] || auditModalOrder.raw?.['FOTO_COMPROVANTE_RESPONSAVEL'] || '';
-        const fotoReceita = auditModalOrder.raw?.['RECEITA_FOTO'] || auditModalOrder.raw?.['FOTO_RECEITA'] || auditModalOrder.raw?.['Foto da Receita'] || auditClient['RECEITA_FOTO'] || '';
+        const fotoReceita =
+          auditModalOrder.raw?.['RECEITA_FOTO'] ||
+          auditModalOrder.raw?.['FOTO_RECEITA'] ||
+          auditModalOrder.raw?.['Foto da Receita'] ||
+          auditModalOrder.raw?.['fotoReceita'] ||
+          auditClient['Foto da Receita'] ||
+          auditClient['RECEITA_FOTO'] ||
+          auditClient['FOTO_RECEITA'] ||
+          auditClient['fotoReceita'] ||
+          '';
 
         const clientCleanPhone = String(auditClient['WhatsApp'] || auditClient['TELEFONE'] || auditModalOrder.clientPhone || '').replace(/\D/g, '');
         const respCleanPhone = String(auditClient['Telefone do Responsável'] || auditClient['telefoneResponsavel'] || auditClient['WhatsApp do Responsável'] || auditModalOrder.raw?.['TEL_RESPONSAVEL'] || '').replace(/\D/g, '');
@@ -5685,6 +5858,14 @@ const OSManagement = ({
 
                   {/* Doc 5: Receita Médica */}
                   <div className="bg-white/[0.02] border border-white/10 rounded-2xl p-3 flex flex-col justify-between space-y-2">
+                    <input
+                      ref={auditReceitaInputRef}
+                      type="file"
+                      accept="image/*,application/pdf"
+                      onChange={(e) => handleAuditReceitaFileChange(e, auditModalOrder, auditClient)}
+                      className="hidden"
+                      disabled={isUploadingReceita}
+                    />
                     <div>
                       <span className="text-[10px] font-black uppercase text-slate-400 block mb-1">Receita Médica</span>
                       {fotoReceita ? (
@@ -5702,16 +5883,55 @@ const OSManagement = ({
                           </div>
                         </div>
                       ) : (
-                        <div className="h-28 rounded-xl bg-white/[0.02] border border-dashed border-white/10 flex flex-col items-center justify-center p-2 text-center text-slate-500">
-                          <span className="text-[10px] font-bold">Sem foto da receita</span>
+                        <div
+                          onClick={() => !isUploadingReceita && auditReceitaInputRef.current?.click()}
+                          className="h-28 rounded-xl bg-amber-500/5 hover:bg-amber-500/10 border border-dashed border-amber-500/40 hover:border-amber-400/70 flex flex-col items-center justify-center p-2 text-center text-amber-300 cursor-pointer transition-all"
+                          title="Clique para anexar foto ou PDF da receita médica"
+                        >
+                          <Upload size={20} className="mb-1 text-amber-400" />
+                          <span className="text-[10px] font-bold leading-tight">
+                            {isUploadingReceita ? 'Enviando...' : 'Anexar Receita'}
+                          </span>
+                          <span className="text-[8px] text-slate-400 mt-0.5">JPG, PNG ou PDF</span>
                         </div>
                       )}
                     </div>
-                    <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full text-center block ${
-                      fotoReceita ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30' : 'bg-white/5 text-slate-500'
-                    }`}>
-                      {fotoReceita ? '✅ Anexada' : '—'}
-                    </span>
+                    {fotoReceita ? (
+                      <div className="space-y-1.5">
+                        <span className="text-[9px] font-bold px-2 py-0.5 rounded-full text-center block bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                          ✅ Anexada
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={isUploadingReceita}
+                            onClick={() => auditReceitaInputRef.current?.click()}
+                            className="flex-1 px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-[9px] font-bold transition-all flex items-center justify-center gap-1"
+                            title="Trocar arquivo da receita"
+                          >
+                            <Upload size={10} /> {isUploadingReceita ? '...' : 'Trocar'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isUploadingReceita}
+                            onClick={() => handleAuditReceitaRemove(auditModalOrder, auditClient)}
+                            className="px-2 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-400 text-[9px] font-bold transition-all flex items-center justify-center"
+                            title="Remover receita anexada"
+                          >
+                            <Trash2 size={10} />
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isUploadingReceita}
+                        onClick={() => auditReceitaInputRef.current?.click()}
+                        className="w-full text-[9px] font-black uppercase tracking-wider px-2 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 transition-all flex items-center justify-center gap-1"
+                      >
+                        <Upload size={10} /> {isUploadingReceita ? 'Salvando...' : 'Anexar'}
+                      </button>
+                    )}
                   </div>
 
                 </div>
