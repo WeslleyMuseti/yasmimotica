@@ -334,10 +334,17 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
     const isVenda = tipo === 'VENDA' || tipo.startsWith('VENDA');
 
     const rawValor = parseMovementNum(m.valor ?? m.VALOR ?? 0);
-    const restBoleto = parseMovementNum(m.valorRestanteBoleto ?? m.RESTANTE ?? m['RESTANTE'] ?? 0);
+    const forma = String(m.formaPagamento || m.forma || m.FORMA_PAGTO || m['FORMA DE PAGAMENTO'] || '').trim();
+    const isCortesiaMov = Boolean(
+      m.isCortesia === true ||
+      m.CORTESIA === true ||
+      String(m.TIPO_DESCONTO || m.tipo_desconto || '').toUpperCase() === 'CORTESIA' ||
+      /cortesia/i.test(forma)
+    );
+    const restBoleto = isCortesiaMov ? 0 : parseMovementNum(m.valorRestanteBoleto ?? m.RESTANTE ?? m['RESTANTE'] ?? 0);
 
     // 🌟 1. Extração robusta do VALOR TOTAL DA VENDA (não a entrada!)
-    let totalOS = parseMovementNum(
+    let totalOS = isCortesiaMov ? 0 : parseMovementNum(
       m.valorTotalOS ?? m['VALOR TOTAL'] ?? m['VALOR_TOTAL'] ?? m['VALOR DA VENDA'] ??
       m.valorTotal ?? m.totalVenda ?? m.totalOS ?? m.total ?? m['TOTAL'] ??
       (m.matchedSale && (m.matchedSale['VALOR TOTAL'] || m.matchedSale['VALOR DA VENDA'] || m.matchedSale.valorTotal || m.matchedSale.VALOR)) ??
@@ -345,8 +352,8 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
       0
     );
 
-    // 2. Extração via Regex em detalhes/motivo/descricao caso venha apenas texto formatado
-    const textToScan = `${m.detalhes || ''} ${m.motivo || ''} ${m.descricao || ''}`;
+    // 2. Extração via Regex em detalhes/motivo/descricao caso venha apenas texto formatado (nunca sobrescrever Cortesia ou OS já sincronizada)
+    const textToScan = (!isCortesiaMov && !m._syncedFromSale) ? `${m.detalhes || ''} ${m.motivo || ''} ${m.descricao || ''}` : '';
     let extractedRestante = 0;
     if (textToScan) {
       if (totalOS === 0) {
@@ -363,10 +370,10 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
       }
     }
 
-    const effectiveRestBoleto = restBoleto > 0 ? restBoleto : extractedRestante;
+    const effectiveRestBoleto = isCortesiaMov ? 0 : (restBoleto > 0 ? restBoleto : extractedRestante);
 
     // 3. Se temos entrada e restante desta venda específica, o valor total é entrada + restante
-    if (totalOS === 0 && effectiveRestBoleto > 0 && rawValor > 0) {
+    if (!isCortesiaMov && totalOS === 0 && effectiveRestBoleto > 0 && rawValor > 0) {
       totalOS = rawValor + effectiveRestBoleto;
     }
 
@@ -374,14 +381,13 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
     // Vendas com valor R$ 0,00 (cortesia, garantia ou retorno de receita, ex: Rosana Davies CAJ-018) devem permanecer R$ 0,00
     // e jamais absorver o faturamento acumulado do turno/histórico inteiro.
 
-    const entradaSinal = parseMovementNum(
+    const entradaSinal = isCortesiaMov ? 0 : parseMovementNum(
       m.valorEntrada ?? m.valorEntradaOS ?? m['VALOR ENTRADA'] ?? m.ENTRADA ?? m['ENTRADA'] ??
       (m.matchedSale && (m.matchedSale['VALOR ENTRADA'] ?? m.matchedSale['ENTRADA'] ?? m.matchedSale['SINAL'])) ??
       0
     );
 
-    const forma = String(m.formaPagamento || m.forma || m.FORMA_PAGTO || m['FORMA DE PAGAMENTO'] || '').trim();
-    const hasBoletoDebt = effectiveRestBoleto > 0 || /boleto|carn[eê]|carne|crediario|crediário|a prazo/i.test(forma);
+    const hasBoletoDebt = !isCortesiaMov && (effectiveRestBoleto > 0 || /boleto|carn[eê]|carne|crediario|crediário|a prazo/i.test(forma));
     const isPureBoleto = isVenda && hasBoletoDebt && (entradaSinal === 0 || entradaSinal === null || entradaSinal === undefined) && (
       effectiveRestBoleto >= totalOS || rawValor === 0 || effectiveRestBoleto === rawValor || (totalOS > 0 && effectiveRestBoleto === 0)
     );
@@ -600,6 +606,14 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
         dinheiroEntradasCalculadas += val;
       }
     } else if (tipo === 'VENDA' || tipo.startsWith('VENDA')) {
+      const isCortesiaDetail = Boolean(
+        m.isCortesia === true ||
+        m.CORTESIA === true ||
+        String(m.TIPO_DESCONTO || m.tipo_desconto || '').toUpperCase() === 'CORTESIA' ||
+        /cortesia/i.test(fp)
+      );
+      if (isCortesiaDetail) return;
+
       const hasBoleto = restBoleto > 0 || /boleto|carn[eê]|carne|crediario|crediário|a prazo/i.test(fp);
       let vRec = 0;
 

@@ -1,4 +1,4 @@
-import { resolveOSUnit, normalizeInstallmentDateIso } from './reparcelamentoUtils.js';
+import { resolveOSUnit, resolveOSFinancials, normalizeInstallmentDateIso } from './reparcelamentoUtils.js';
 
 export const parseCurrency = (val) => {
   if (val === null || val === undefined || val === '') return 0;
@@ -131,27 +131,377 @@ export const parseItemDate = (item) => {
   return null;
 };
 
+const normalizePaymentMethodLabel = (fp) => {
+  const up = String(fp || '').trim().toUpperCase();
+  if (!up) return 'DINHEIRO';
+  if (up.includes('CORTESIA')) return 'CORTESIA';
+  if (up.includes('PIX') || up.includes('TRANSFERENCIA') || up.includes('TRANSFERÊNCIA')) return 'PIX';
+  if (up.includes('DEBITO') || up.includes('DÉBITO')) return 'DEBITO';
+  if (up.includes('CREDITO') || up.includes('CRÉDITO') || up.includes('CARTAO') || up.includes('CARTÃO')) return 'CREDITO';
+  if (up.includes('BOLETO') || up.includes('CARNE') || up.includes('CARNÊ') || up.includes('CREDIARIO') || up.includes('CREDIÁRIO')) return 'BOLETO';
+  if (up.includes('DINHEIRO') || up.includes('ESPECIE') || up.includes('ESPÉCIE')) return 'DINHEIRO';
+  return up;
+};
+
+const formatFriendlyMethodLabel = (metodo, installments = 1) => {
+  const m = String(metodo || '').toLowerCase().trim();
+  if (m === 'dinheiro' || m.includes('dinheiro') || m.includes('espécie') || m.includes('especie')) return 'Dinheiro';
+  if (m === 'pix' || m.includes('pix')) return 'PIX';
+  if (m === 'debito' || m.includes('débito') || m.includes('debito')) return 'Cartão de Débito';
+  if (m === 'credito' || m.includes('crédito') || m.includes('credito') || m.includes('cartão') || m.includes('cartao')) {
+    return installments > 1 ? `Cartão de Crédito (${installments}x)` : 'Cartão de Crédito';
+  }
+  if (m === 'carne' || m === 'boleto' || m.includes('boleto') || m.includes('carnê') || m.includes('carne')) {
+    return installments > 1 ? `Boleto (${installments}x)` : 'Boleto';
+  }
+  if (m === 'combinar' || m.includes('combinar') || m.includes('retirada')) return 'A Combinar';
+  return String(metodo || '').trim() || 'Dinheiro';
+};
+
+const cleanOSKeyForCash = (v) =>
+  String(v || '')
+    .replace(/^#/, '')
+    .replace(/^os[-_\s]?/i, '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toLowerCase();
+
+/**
+ * 🛡️ Verifica de forma robusta se um lançamento de FLUXO_CAIXA (tipo VENDA/ENTRADA/SINAL)
+ * pertence a uma determinada OS (verificando saleId, osNumero, OS DA VENDA, motivo, detalhes, etc.).
+ * Nunca casa lançamentos de RECEBIMENTO (parcela), ABERTURA, SANGRIA, SUPRIMENTO, SAÍDA ou FECHAMENTO.
+ */
+export const isCashMovementMatchingOS = (mov, { saleId = '', oldOSNum = '', newOSNum = '' } = {}) => {
+  if (!mov || typeof mov !== 'object') return false;
+  const tipo = String(mov.tipo || mov.TIPO || '').toUpperCase().trim();
+  if (tipo && !(tipo === 'VENDA' || tipo.startsWith('VENDA') || tipo === 'ENTRADA' || tipo === 'SINAL')) {
+    return false;
+  }
+
+  const targetSaleId = String(saleId || '').trim();
+  if (targetSaleId && mov.saleId && String(mov.saleId).trim() === targetSaleId) {
+    return true;
+  }
+
+  const targets = [oldOSNum, newOSNum].map(cleanOSKeyForCash).filter(Boolean);
+  if (targets.length === 0) return false;
+
+  const directCandidates = [
+    mov.osNumero,
+    mov['OS DA VENDA'],
+    mov['OS da VENDA'],
+    mov['Nº DA OS'],
+    mov['Num OS'],
+    mov.OS,
+    mov.os,
+    mov.VENDA_OS,
+    mov.venda_os,
+    mov.numeroOS
+  ].map(cleanOSKeyForCash).filter(Boolean);
+
+  for (const c of directCandidates) {
+    if (targets.includes(c)) return true;
+  }
+
+  const textPool = `${mov.motivo || ''} ${mov.detalhes || ''} ${mov.DOCUMENTO || ''} ${mov.DESCRICAO || ''}`;
+  const osMatches = [...textPool.matchAll(/OS\s*#?\s*([A-Z0-9][A-Z0-9\-_]*)/gi)];
+  for (const m of osMatches) {
+    const extracted = cleanOSKeyForCash(m[1]);
+    if (extracted && targets.includes(extracted)) return true;
+  }
+
+  return false;
+};
+
+/**
+ * 🛡️ Extrai os splits de pagamento imediato (excluindo Boleto/Carnê/Restante) diretamente da OS (`saleRow`).
+ */
+export const extractImmediatePaymentSplitsFromSale = (saleRow = {}) => {
+  if (!saleRow || typeof saleRow !== 'object') return [];
+  const fin = resolveOSFinancials(saleRow);
+  const isCortesia = Boolean(
+    fin.isCortesia ||
+    saleRow.isCortesia === true ||
+    saleRow.CORTESIA === true ||
+    String(saleRow.TIPO_DESCONTO || saleRow.tipo_desconto || saleRow.descontoTipo || '').toUpperCase() === 'CORTESIA'
+  );
+  if (isCortesia) return [];
+
+  let rawPayments = saleRow.payments;
+  if (typeof rawPayments === 'string') {
+    try { rawPayments = JSON.parse(rawPayments); } catch { rawPayments = []; }
+  }
+
+  if (Array.isArray(rawPayments) && rawPayments.length > 0) {
+    const splits = [];
+    rawPayments.forEach((p) => {
+      if (!p || typeof p !== 'object') return;
+      const m = String(p.metodo || p.method || p.forma || '').toLowerCase().trim();
+      const isDeferred = m === 'carne' || m === 'boleto' || m === 'combinar' || p.stage === 'restante';
+      if (isDeferred) return;
+      const val = parseCurrency(p.valor ?? p.amount ?? 0);
+      if (val <= 0) return;
+      const normMethod = normalizePaymentMethodLabel(m || p.texto);
+      if (normMethod === 'BOLETO' || normMethod === 'CORTESIA') return;
+      const friendly = formatFriendlyMethodLabel(m || p.forma || normMethod, p.installments || 1);
+      splits.push({
+        forma: normMethod,
+        formaRaw: friendly,
+        valor: Number(val.toFixed(2))
+      });
+    });
+    if (splits.length > 0) return splits;
+  }
+
+  if (Array.isArray(saleRow.paymentSplits) && saleRow.paymentSplits.length > 0) {
+    const splits = saleRow.paymentSplits
+      .map((sp) => ({
+        forma: normalizePaymentMethodLabel(sp.forma || sp.metodo || sp.formaPagamento),
+        formaRaw: String(sp.formaRaw || sp.forma || sp.metodo || '').trim(),
+        valor: Number(parseCurrency(sp.valor).toFixed(2))
+      }))
+      .filter((sp) => sp.valor > 0 && sp.forma !== 'BOLETO' && sp.forma !== 'CORTESIA');
+    if (splits.length > 0) return splits;
+  }
+
+  return [];
+};
+
+/**
+ * 🛡️ Projeta todos os campos atualizados de uma OS (`saleRow`) sobre um movimento de FLUXO_CAIXA
+ * (ou gera um movimento de VENDA completo quando `existingMov` é nulo), garantindo que edições de
+ * valor, entrada, restante, desconto/cortesia, forma de pagamento, paymentSplits, nº da OS,
+ * unidade/loja, cliente e data reflitam 100% no Histórico do PDV, Fechamento e Ficha Contábil.
+ */
+export const buildSyncedCashMovementFromSale = (saleRow = {}, existingMov = null, options = {}) => {
+  if (!saleRow || typeof saleRow !== 'object') return existingMov;
+  const { preserveLegacyPartialLeg = false } = options;
+
+  const resolvedFin = resolveOSFinancials(saleRow);
+  const isCortesia = Boolean(
+    resolvedFin.isCortesia ||
+    saleRow.isCortesia === true ||
+    saleRow.CORTESIA === true ||
+    String(saleRow.TIPO_DESCONTO || saleRow.tipo_desconto || saleRow.descontoTipo || '').toUpperCase() === 'CORTESIA' ||
+    /cortesia/i.test(String(saleRow.FORMAS_PAGAMENTO || saleRow.FORMA_PAGTO || ''))
+  );
+
+  const osNum = String(
+    saleRow['OS DA VENDA'] || saleRow['OS da VENDA'] || saleRow['Nº DA OS'] || saleRow['Num OS'] ||
+    saleRow.OS || saleRow.os || saleRow.numeroOS || saleRow.osNumero || existingMov?.osNumero || ''
+  ).trim();
+
+  const clientName = String(
+    saleRow.CLIENTE || saleRow['NOME CLIENTE'] || saleRow['NOME DO CLIENTE'] || saleRow.NOME ||
+    saleRow.Cliente || existingMov?.cliente || 'Consumidor Final'
+  ).trim();
+
+  const resolvedUnit = resolveOSUnit({ numeroOS: osNum, ...saleRow });
+  const unitName = String(
+    saleRow.UNIDADE || saleRow.CIDADE || saleRow.LOJA || saleRow.unidade || saleRow.cidade || saleRow.loja ||
+    resolvedUnit || existingMov?.unidade || existingMov?.cidade || existingMov?.loja || 'Cajati'
+  ).trim();
+
+  const rawTotalOS = parseCurrency(
+    saleRow['VALOR TOTAL'] ?? saleRow['VALOR_TOTAL'] ?? saleRow['VALOR DA VENDA'] ?? saleRow.valorTotal ?? saleRow.VALOR ?? 0
+  );
+  const totalOS = isCortesia ? 0 : (resolvedFin.total > 0 ? resolvedFin.total : rawTotalOS);
+  const rawEntradaOS = isCortesia
+    ? 0
+    : (resolvedFin.total > 0
+        ? resolvedFin.entrada
+        : parseCurrency(saleRow['VALOR ENTRADA'] ?? saleRow.ENTRADA ?? saleRow.SINAL ?? saleRow.valorEntrada ?? 0));
+  const rawRestanteOS = isCortesia
+    ? 0
+    : (resolvedFin.total > 0
+        ? resolvedFin.restante
+        : parseCurrency(saleRow.RESTANTE ?? saleRow['VALOR RESTANTE'] ?? saleRow.restante ?? 0));
+
+  const immediateSplits = extractImmediatePaymentSplitsFromSale(saleRow);
+  const hasExplicitPayments = Array.isArray(saleRow.payments)
+    ? saleRow.payments.length > 0
+    : (typeof saleRow.payments === 'string' && saleRow.payments.trim().startsWith('[') && saleRow.payments.trim() !== '[]');
+  const wasEdited = Boolean(
+    saleRow.DATA_EDICAO || saleRow.FOI_AJUSTADA || saleRow.AJUSTE_REALIZADO || isCortesia || hasExplicitPayments
+  );
+
+  const formaRaw = String(
+    saleRow.FORMAS_PAGAMENTO || saleRow.FORMA_PAGTO || saleRow['FORMA DE PAGAMENTO'] ||
+    saleRow.MEIO_PAGAMENTO || saleRow.formaPagamento || existingMov?.formaPagamento || ''
+  ).trim();
+  const formaEntradaExplicit = String(
+    saleRow.FORMA_ENTRADA || saleRow.formaPagamentoEntrada || ''
+  ).trim();
+  const formaRestanteExplicit = String(
+    saleRow.FORMA_RESTANTE || saleRow.formaPagamentoRestante || ''
+  ).trim();
+
+  const isBoletoMethod = /boleto|carn[eê]|carne|crediario|crediário/i.test(formaRaw);
+  const hasBoleto = !isCortesia && (isBoletoMethod || rawRestanteOS > 0);
+
+  let entradaOS = rawEntradaOS;
+  let restanteOS = rawRestanteOS;
+  if (isCortesia) {
+    entradaOS = 0;
+    restanteOS = 0;
+  } else if (immediateSplits.length > 0) {
+    const sumSplits = Number(immediateSplits.reduce((acc, sp) => acc + sp.valor, 0).toFixed(2));
+    entradaOS = sumSplits;
+    if (restanteOS === 0 && totalOS > sumSplits + 0.01 && hasBoleto) {
+      restanteOS = Number((totalOS - sumSplits).toFixed(2));
+    }
+  } else if (hasBoleto) {
+    if (restanteOS > 0) {
+      entradaOS = entradaOS > 0 ? entradaOS : Math.max(0, Number((totalOS - restanteOS).toFixed(2)));
+    } else if (entradaOS > 0 && entradaOS < totalOS) {
+      restanteOS = Number((totalOS - entradaOS).toFixed(2));
+    } else {
+      entradaOS = 0;
+      restanteOS = totalOS;
+    }
+  } else if (entradaOS === 0 && restanteOS === 0 && totalOS > 0) {
+    entradaOS = totalOS;
+  }
+
+  // Preservar perna parcial legada SOMENTE quando a OS NÃO foi editada e NÃO possui array `payments` estruturado
+  const existingVal = parseCurrency(existingMov?.valor ?? existingMov?.VALOR ?? 0);
+  const isUneditedPartialLegacyLeg = Boolean(
+    preserveLegacyPartialLeg &&
+    existingMov &&
+    !wasEdited &&
+    !isCortesia &&
+    existingVal > 0 &&
+    entradaOS > existingVal + 0.05 &&
+    (!Array.isArray(existingMov.paymentSplits) || existingMov.paymentSplits.length <= 1)
+  );
+
+  const effectiveValor = isCortesia
+    ? 0
+    : (isUneditedPartialLegacyLeg ? existingVal : Number(entradaOS.toFixed(2)));
+
+  let effectiveFormaPagamento = '';
+  if (isCortesia) {
+    effectiveFormaPagamento = '🎁 Cortesia (100% Desconto)';
+  } else if (isUneditedPartialLegacyLeg) {
+    effectiveFormaPagamento = String(existingMov.formaPagamento || existingMov.forma || formaEntradaExplicit || formaRaw || 'Dinheiro').trim();
+  } else if (immediateSplits.length > 1) {
+    effectiveFormaPagamento = immediateSplits.map(sp => `${sp.forma} (R$ ${formatCurrency(sp.valor)})`).join(' + ');
+  } else if (immediateSplits.length === 1) {
+    effectiveFormaPagamento = immediateSplits[0].formaRaw || immediateSplits[0].forma;
+  } else if (entradaOS === 0 && restanteOS > 0) {
+    effectiveFormaPagamento = formaRestanteExplicit ? `${formaRestanteExplicit.toUpperCase()} (A PRAZO)` : 'BOLETO (A PRAZO)';
+  } else if (formaEntradaExplicit) {
+    effectiveFormaPagamento = formaEntradaExplicit;
+  } else {
+    const existingFp = String(existingMov?.formaPagamento || existingMov?.forma || '').trim();
+    const existingNorm = normalizePaymentMethodLabel(existingFp);
+    const saleFpNorm = normalizePaymentMethodLabel(formaRaw);
+    if (existingFp && !wasEdited && formaRaw && formaRaw.toUpperCase().includes(existingNorm) && isBoletoMethod) {
+      effectiveFormaPagamento = existingFp;
+    } else {
+      effectiveFormaPagamento = formaRaw || existingFp || (saleFpNorm === 'DINHEIRO' ? 'Dinheiro' : saleFpNorm);
+    }
+  }
+
+  const effectiveSplits = isCortesia
+    ? []
+    : (isUneditedPartialLegacyLeg
+        ? (Array.isArray(existingMov?.paymentSplits) ? existingMov.paymentSplits : [])
+        : (immediateSplits.length > 0
+            ? immediateSplits
+            : (effectiveValor > 0 && !effectiveFormaPagamento.includes('+')
+                ? [{
+                    forma: normalizePaymentMethodLabel(effectiveFormaPagamento),
+                    formaRaw: effectiveFormaPagamento,
+                    valor: effectiveValor
+                  }]
+                : [])));
+
+  const saleBrDate = saleRow['DATA  DA VENDA'] || saleRow['DATA DA VENDA'] || saleRow.DATA_VENDA || saleRow['Data da Venda'] || saleRow.DATA || saleRow.data || existingMov?.DATA || existingMov?.data || '';
+  const saleDataHora = saleRow.dataHora || saleRow.DATA_HORA || existingMov?.dataHora || saleBrDate;
+  const saleHora = saleRow.HORA || saleRow.hora || existingMov?.HORA || existingMov?.hora || '';
+  const saleTimestamp = saleRow.timestamp || existingMov?.timestamp || (parseItemDate({ data: saleBrDate, dataHora: saleDataHora, hora: saleHora })?.getTime() || Date.now());
+
+  const labelRestante = formaRestanteExplicit && !/boleto|carn[eê]|carne/i.test(formaRestanteExplicit)
+    ? `Restante (${formaRestanteExplicit})`
+    : 'Parcelado Boleto';
+
+  const produto = String(saleRow.PRODUTO || saleRow['SERVIÇO'] || [saleRow['ARMAÇÃO'], saleRow['LENTE']].filter(Boolean).join(' + ') || '').trim();
+
+  const motivo = osNum
+    ? `Venda OS #${osNum} - ${clientName}${isCortesia ? ' (Cortesia 100%)' : ''}`
+    : (existingMov?.motivo || `Venda PDV - ${clientName}`);
+
+  const detalhes = isCortesia
+    ? `OS #${osNum || '—'} • Cliente: ${clientName} • Total OS: R$ 0,00 (🎁 Cortesia 100% Desconto)`
+    : (restanteOS > 0
+        ? `OS #${osNum || '—'} • Cliente: ${clientName} • Total OS: R$ ${formatCurrency(totalOS)} (Entrada: R$ ${formatCurrency(entradaOS)}${formaEntradaExplicit ? ` [${formaEntradaExplicit}]` : ''} | ${labelRestante}: R$ ${formatCurrency(restanteOS)})`
+        : `OS #${osNum || '—'} • Cliente: ${clientName} • Total OS: R$ ${formatCurrency(totalOS)} (${effectiveFormaPagamento || formaRaw || 'À Vista'})${produto ? ` | ${produto}` : ''}`);
+
+  const base = existingMov ? { ...existingMov } : {};
+
+  return {
+    ...base,
+    id: base.id || `mov_sale_${saleRow.id || cleanOSKeyForCash(osNum) || Date.now()}`,
+    saleId: saleRow.id || saleRow._id || base.saleId || '',
+    tipo: 'VENDA',
+    osNumero: osNum,
+    'OS DA VENDA': osNum,
+    cliente: clientName,
+    unidade: unitName,
+    cidade: unitName,
+    loja: unitName,
+    CIDADE: unitName,
+    LOJA: unitName,
+    UNIDADE: unitName,
+    operador: saleRow.VENDEDOR || saleRow.OPERADOR || base.operador || 'Caixa',
+    vendedor: saleRow.VENDEDOR || saleRow.OPERADOR || base.vendedor || base.operador || 'Caixa',
+    data: saleBrDate,
+    DATA: saleBrDate,
+    dataHora: saleDataHora,
+    DATA_HORA: saleRow.DATA_HORA || base.DATA_HORA || '',
+    hora: saleHora,
+    HORA: saleHora,
+    timestamp: saleTimestamp,
+    valor: effectiveValor,
+    VALOR: effectiveValor,
+    valorTotalOS: Number(totalOS.toFixed(2)),
+    'VALOR TOTAL': Number(totalOS.toFixed(2)),
+    valorEntradaOS: Number(entradaOS.toFixed(2)),
+    valorEntrada: Number(entradaOS.toFixed(2)),
+    valorRestanteBoleto: Number(restanteOS.toFixed(2)),
+    RESTANTE: Number(restanteOS.toFixed(2)),
+    formaEntradaOS: isCortesia ? '' : (formaEntradaExplicit || (effectiveSplits.length > 0 ? effectiveSplits.map(s => s.formaRaw || s.forma).join(' + ') : '')),
+    formaRestanteOS: isCortesia ? '' : (formaRestanteExplicit || (restanteOS > 0 ? 'Boleto' : '')),
+    formaPagamento: effectiveFormaPagamento,
+    forma: effectiveFormaPagamento,
+    FORMA_PAGAMENTO: effectiveFormaPagamento,
+    paymentSplits: effectiveSplits,
+    payments: Array.isArray(saleRow.payments) ? saleRow.payments : (base.payments || []),
+    isCortesia,
+    CORTESIA: isCortesia,
+    subtotal: parseCurrency(saleRow.SUBTOTAL ?? saleRow.subtotal ?? resolvedFin.subtotal ?? totalOS),
+    desconto: parseCurrency(saleRow.DESCONTO ?? saleRow.desconto ?? resolvedFin.desconto ?? 0),
+    descontoPercentual: Number(saleRow.DESCONTO_PERCENTUAL ?? saleRow.descontoPercentual ?? resolvedFin.descontoPercentual ?? 0),
+    motivo,
+    detalhes,
+    _syncedFromSale: !isUneditedPartialLegacyLeg,
+    _saleUpdatedAtMs: Number(saleRow._updatedAtMs || (saleRow.DATA_EDICAO ? new Date(saleRow.DATA_EDICAO).getTime() : 0) || 0)
+  };
+};
+
 /**
  * 🛡️ Consolida e desduplica movimentações de VENDA da mesma OS / saleId
  * - Evita que uma venda paga com 2+ formas imediatas (ex: Dinheiro + Crédito) apareça duplicada,
  *   duplique o Valor Total da OS, duplique o Saldo de Boleto ou some a entrada inteira em cada método.
  * - Preserva `paymentSplits: [{ forma, valor }]` com os valores exatos de cada forma de pagamento.
  * - Remove duplicatas exatas (mesmo id ou mesma OS + método + valor).
+ * - Quando o registro já foi sincronizado diretamente da OS editada (`_syncedFromSale`), respeita
+ *   seus valores soberanos (inclusive reduções por desconto ou conversão para Cortesia R$ 0,00).
  */
 export const consolidateSplitSalesMovements = (movements = []) => {
   if (!Array.isArray(movements) || movements.length === 0) return [];
 
   const cleanSaleKey = (val) => String(val || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-  const normalizePaymentMethodLabel = (fp) => {
-    const up = String(fp || '').trim().toUpperCase();
-    if (!up) return 'DINHEIRO';
-    if (up.includes('PIX') || up.includes('TRANSFERENCIA') || up.includes('TRANSFERÊNCIA')) return 'PIX';
-    if (up.includes('DEBITO') || up.includes('DÉBITO')) return 'DEBITO';
-    if (up.includes('CREDITO') || up.includes('CRÉDITO') || up.includes('CARTAO') || up.includes('CARTÃO')) return 'CREDITO';
-    if (up.includes('BOLETO') || up.includes('CARNE') || up.includes('CARNÊ') || up.includes('CREDIARIO') || up.includes('CREDIÁRIO')) return 'BOLETO';
-    if (up.includes('DINHEIRO') || up.includes('ESPECIE') || up.includes('ESPÉCIE')) return 'DINHEIRO';
-    return up;
-  };
 
   const seenExactIds = new Set();
   const result = [];
@@ -233,6 +583,22 @@ export const consolidateSplitSalesMovements = (movements = []) => {
       existing._mergedRawItems = [existing.rawItem || existing];
     }
     existing._mergedRawItems.push(m.rawItem || m);
+
+    // 🛡️ Se qualquer perna já traz o estado soberano sincronizado da OS editada (`_syncedFromSale`),
+    // não somar nem aplicar Math.max sobre pernas antigas (permite reduções de valor, descontos e Cortesia R$ 0,00!)
+    if (existing._syncedFromSale || m._syncedFromSale) {
+      const winner = (m._syncedFromSale && (!existing._syncedFromSale || (Number(m._saleUpdatedAtMs || 0) > Number(existing._saleUpdatedAtMs || 0))))
+        ? m
+        : existing;
+      result[targetIdx] = {
+        ...winner,
+        _mergedRawItems: existing._mergedRawItems,
+        _splitLegs: Array.isArray(winner.paymentSplits)
+          ? winner.paymentSplits.map((sp, spIdx) => ({ ...sp, _legId: `${winner.id || 'sync'}_${spIdx}` }))
+          : []
+      };
+      return;
+    }
 
     if (!Array.isArray(existing._splitLegs)) {
       existing._splitLegs = [];
@@ -348,6 +714,14 @@ export const buildCombinedShiftMovements = (movList = [], salesList = [], unitNa
                         (cpfK && salesByCpf.get(cpfK)) ||
                         null;
 
+    if (mTipo === 'VENDA' && matchedSale) {
+      const synced = buildSyncedCashMovementFromSale(matchedSale, m, { preserveLegacyPartialLeg: true });
+      return {
+        ...synced,
+        matchedSale
+      };
+    }
+
     const resolvedUnit = resolveOSUnit({ numeroOS: osRaw, ...m });
     const clienteNome = m.cliente || (matchedSale && (matchedSale.CLIENTE || matchedSale.NOME || matchedSale['NOME CLIENTE'] || matchedSale.Cliente)) || m.motivo || m.descricao || m.favorecido;
 
@@ -407,15 +781,8 @@ export const buildCombinedShiftMovements = (movList = [], salesList = [], unitNa
     if (idK) seenSaleKeys.add(idK);
     if (digK) seenSaleKeys.add(digK);
 
-    const totalVal = parseCurrency(s['VALOR TOTAL'] || s['VALOR DA VENDA'] || s.valorTotal || s.VALOR || 0);
-    const entradaVal = parseCurrency(s['VALOR ENTRADA'] ?? s['ENTRADA'] ?? s['SINAL'] ?? s['valorEntrada'] ?? s['sinal'] ?? 0);
-    const restanteVal = parseCurrency(s['RESTANTE'] ?? s['VALOR RESTANTE'] ?? s['restante'] ?? 0);
-    const fp = String(s['FORMA_PAGTO'] || s['FORMAS_PAGAMENTO'] || s.formaPagamento || s['MEIO_PAGAMENTO'] || 'Dinheiro');
-    const hasBoleto = /boleto|carn[eê]|crediario/i.test(fp) || restanteVal > 0;
-    const valorCaixa = hasBoleto ? (entradaVal > 0 ? entradaVal : (restanteVal > 0 ? Math.max(0, totalVal - restanteVal) : 0)) : totalVal;
-    const saldoBoleto = hasBoleto ? (restanteVal > 0 ? restanteVal : Math.max(0, totalVal - valorCaixa)) : 0;
-    const resolvedUnit = resolveOSUnit({ numeroOS: osRaw, ...s });
-    const sUnit = s.UNIDADE || s.CIDADE || s.LOJA || s.unidade || s.cidade || resolvedUnit || unitName;
+    const syncedFromSale = buildSyncedCashMovementFromSale(s, null);
+    const sUnit = syncedFromSale.unidade || unitName;
 
     // 🛡️ Filtro estrito por loja/unidade: se unitName foi informado, nunca incorporar vendas de outra cidade (ex: Cajati em relatório de Registro)
     if (unitName && unitName !== 'Central' && unitName !== 'Todas' && unitName !== 'Todas as Lojas' && unitName !== 'ALL') {
@@ -429,18 +796,8 @@ export const buildCombinedShiftMovements = (movList = [], salesList = [], unitNa
 
     mappedMovs.push({
       ...s,
-      unidade: sUnit,
-      tipo: 'VENDA',
-      valor: valorCaixa,
-      valorTotalOS: totalVal,
-      valorEntradaOS: entradaVal,
-      valorRestanteBoleto: saldoBoleto,
-      'VALOR TOTAL': totalVal,
-      forma: fp,
-      formaPagamento: fp,
-      dataHora: s.dataHora || s.timestamp || s.DATA_HORA || s['DATA  DA VENDA'] || s['DATA DA VENDA'] || s['DATA_VENDA'] || s.dataVenda || s.DATA || s.data || new Date().toISOString(),
-      cliente: s.CLIENTE || s.NOME || s['NOME CLIENTE'] || s.Cliente || 'Consumidor Final',
-      vendedor: s.VENDEDOR || s.OPERADOR || s.Vendedor || defaultOp,
+      ...syncedFromSale,
+      vendedor: syncedFromSale.vendedor || defaultOp,
       osNumero: osRaw || idRaw
     });
   });

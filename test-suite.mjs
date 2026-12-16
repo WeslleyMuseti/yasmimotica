@@ -13478,7 +13478,210 @@ async function runTests() {
     console.log('  ✅ Test 143 Passed: Anexo de Receita Médica (Foto/PDF) validado em todas as telas sem duplicação Base64!\n');
   }
 
-  console.log('🎉 ALL 143 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // --- TEST 144: Sincronização Completa de Edições de OS -> FLUXO_CAIXA -> Histórico do PDV, Fechamento e Ficha Contábil ---
+  console.log('Test 144: Edições de OS refletindo 100% no Histórico do PDV (valor, formaPagamento, paymentSplits, desconto/cortesia, loja, nº OS e data)...');
+  {
+    const {
+      isCashMovementMatchingOS,
+      extractImmediatePaymentSplitsFromSale,
+      buildSyncedCashMovementFromSale,
+      consolidateSplitSalesMovements,
+      buildCombinedShiftMovements
+    } = await import('./src/cashShiftUtils.js');
+    const { prepareCashMovementRows } = await import('./src/cashMovementUtils.js');
+
+    // 1. isCashMovementMatchingOS encontra lançamentos VENDA por osNumero/motivo/saleId e NUNCA toca RECEBIMENTO/SANGRIA
+    const movVendaOs = { id: 'fc_1', tipo: 'VENDA', osNumero: 'CAJ-050', valor: 500, formaPagamento: 'Dinheiro' };
+    const movRecebimentoOs = { id: 'fc_2', tipo: 'RECEBIMENTO', osNumero: 'CAJ-050', valor: 100, formaPagamento: 'Dinheiro' };
+    const movSangria = { id: 'fc_3', tipo: 'SANGRIA', motivo: 'Retirada CAJ-050', valor: 50 };
+    if (!isCashMovementMatchingOS(movVendaOs, { oldOSNum: 'CAJ-050' })) {
+      throw new Error('isCashMovementMatchingOS deve encontrar lançamento VENDA por osNumero');
+    }
+    if (isCashMovementMatchingOS(movRecebimentoOs, { oldOSNum: 'CAJ-050' })) {
+      throw new Error('isCashMovementMatchingOS NÃO deve casar lançamentos de RECEBIMENTO de parcela');
+    }
+    if (isCashMovementMatchingOS(movSangria, { oldOSNum: 'CAJ-050' })) {
+      throw new Error('isCashMovementMatchingOS NÃO deve casar lançamentos de SANGRIA');
+    }
+
+    // 2. Edição de OS com desconto %, troca de forma de pagamento (Dinheiro -> PIX + Crédito), loja, data e nº OS
+    const oldCashMov = {
+      id: 'fc_old_50',
+      saleId: 'sale_50',
+      tipo: 'VENDA',
+      osNumero: 'CAJ-050',
+      cliente: 'Cliente Antigo',
+      unidade: 'Cajati',
+      loja: 'Cajati',
+      data: '10/12/2026',
+      DATA: '10/12/2026',
+      dataHora: '2026-12-10T10:00:00.000Z',
+      valor: 500,
+      valorTotalOS: 500,
+      valorEntradaOS: 500,
+      valorRestanteBoleto: 0,
+      formaPagamento: 'Dinheiro',
+      paymentSplits: [{ forma: 'DINHEIRO', formaRaw: 'Dinheiro', valor: 500 }],
+      motivo: 'Venda OS #CAJ-050 - Cliente Antigo (Dinheiro)',
+      detalhes: 'OS #CAJ-050 • Total da OS: R$ 500,00'
+    };
+
+    const editedSale50 = {
+      id: 'sale_50',
+      'OS DA VENDA': 'JAC-050',
+      CLIENTE: 'Cliente Editado',
+      UNIDADE: 'Jacupiranga',
+      CIDADE: 'Jacupiranga',
+      LOJA: 'Jacupiranga',
+      DATA: '15/12/2026',
+      'DATA  DA VENDA': '15/12/2026',
+      dataHora: '2026-12-15T14:30:00.000Z',
+      SUBTOTAL: 500,
+      DESCONTO: 100,
+      DESCONTO_PERCENTUAL: 20,
+      'VALOR TOTAL': '400,00',
+      'VALOR ENTRADA': '250,00',
+      'RESTANTE': '150,00',
+      FORMA_ENTRADA: 'PIX + Cartão de Crédito',
+      FORMA_RESTANTE: 'Boleto (2x)',
+      FORMAS_PAGAMENTO: 'PIX (R$ 150,00) + Crédito (R$ 100,00) + Boleto (R$ 150,00)',
+      payments: [
+        { metodo: 'pix', stage: 'entrada', valor: 150, installments: 1 },
+        { metodo: 'credito', stage: 'entrada', valor: 100, installments: 2 },
+        { metodo: 'carne', stage: 'restante', valor: 150, installments: 2 }
+      ],
+      DATA_EDICAO: '2026-12-16T10:00:00.000Z',
+      _updatedAtMs: 1797415200000
+    };
+
+    const splits50 = extractImmediatePaymentSplitsFromSale(editedSale50);
+    if (splits50.length !== 2 || splits50[0].forma !== 'PIX' || splits50[0].valor !== 150 || splits50[1].forma !== 'CREDITO' || splits50[1].valor !== 100) {
+      throw new Error(`extractImmediatePaymentSplitsFromSale retornou splits incorretos: ${JSON.stringify(splits50)}`);
+    }
+
+    const synced50 = buildSyncedCashMovementFromSale(editedSale50, oldCashMov);
+    if (
+      synced50.osNumero !== 'JAC-050' ||
+      synced50.unidade !== 'Jacupiranga' ||
+      synced50.loja !== 'Jacupiranga' ||
+      synced50.valor !== 250 ||
+      synced50.valorTotalOS !== 400 ||
+      synced50.valorEntradaOS !== 250 ||
+      synced50.valorRestanteBoleto !== 150 ||
+      synced50.DATA !== '15/12/2026' ||
+      synced50.paymentSplits.length !== 2 ||
+      !synced50._syncedFromSale
+    ) {
+      throw new Error(`buildSyncedCashMovementFromSale não propagou todos os campos editados: ${JSON.stringify(synced50)}`);
+    }
+
+    // 3. consolidateSplitSalesMovements respeita redução de valor (500 -> 400) quando _syncedFromSale=true
+    const consolidatedReduced = consolidateSplitSalesMovements([synced50, { ...oldCashMov, id: 'fc_stale_leg', osNumero: 'JAC-050' }]);
+    if (consolidatedReduced.length !== 1 || consolidatedReduced[0].valorTotalOS !== 400 || consolidatedReduced[0].valor !== 250) {
+      throw new Error(`consolidateSplitSalesMovements não respeitou redução de valor da OS editada: ${JSON.stringify(consolidatedReduced)}`);
+    }
+
+    // 4. Conversão de OS para Cortesia (100% Desconto) zera tudo sem ressuscitar valor antigo no Histórico e na Ficha A4
+    const cortesiaSale = {
+      id: 'sale_51',
+      'OS DA VENDA': 'CAJ-051',
+      CLIENTE: 'Paciente Cortesia',
+      UNIDADE: 'Cajati',
+      DATA: '16/12/2026',
+      'DATA  DA VENDA': '16/12/2026',
+      SUBTOTAL: 600,
+      DESCONTO: 600,
+      DESCONTO_PERCENTUAL: 100,
+      TIPO_DESCONTO: 'CORTESIA',
+      isCortesia: true,
+      CORTESIA: true,
+      'VALOR TOTAL': '0,00',
+      'VALOR ENTRADA': '0,00',
+      'RESTANTE': '0,00',
+      FORMAS_PAGAMENTO: '🎁 Cortesia (100% Desconto)',
+      payments: [],
+      DATA_EDICAO: '2026-12-16T10:15:00.000Z'
+    };
+    const oldNonCortesiaMov = {
+      id: 'fc_51',
+      saleId: 'sale_51',
+      tipo: 'VENDA',
+      osNumero: 'CAJ-051',
+      cliente: 'Paciente Cortesia',
+      unidade: 'Cajati',
+      valor: 600,
+      valorTotalOS: 600,
+      valorEntradaOS: 600,
+      formaPagamento: 'Dinheiro',
+      paymentSplits: [{ forma: 'DINHEIRO', valor: 600 }],
+      detalhes: 'OS #CAJ-051 • Total: R$ 600,00'
+    };
+    const combinedCortesia = buildCombinedShiftMovements([oldNonCortesiaMov], [cortesiaSale], 'Cajati', 'Caixa');
+    if (combinedCortesia.length !== 1 || combinedCortesia[0].valor !== 0 || combinedCortesia[0].valorTotalOS !== 0 || !combinedCortesia[0].isCortesia) {
+      throw new Error(`buildCombinedShiftMovements deveria zerar OS editada para Cortesia: ${JSON.stringify(combinedCortesia)}`);
+    }
+    const sheetCortesia144 = prepareCashMovementRows({ unidade: 'Cajati', fundoInicial: 0 }, combinedCortesia, 16);
+    if (sheetCortesia144.totalVendasFinal !== 0 || sheetCortesia144.totalDinheiroDetalhes !== 0 || sheetCortesia144.totalBoletoDetalhes !== 0) {
+      throw new Error(`prepareCashMovementRows não deve ressuscitar valores antigos em OS editada para Cortesia: ${JSON.stringify(sheetCortesia144)}`);
+    }
+
+    // 5. buildCombinedShiftMovements atualiza movimento antigo com OS editada (valor, PIX+Crédito, loja, data)
+    const combinedEdited = buildCombinedShiftMovements([oldCashMov], [editedSale50], 'Jacupiranga', 'Caixa');
+    if (
+      combinedEdited.length !== 1 ||
+      combinedEdited[0].valor !== 250 ||
+      combinedEdited[0].valorTotalOS !== 400 ||
+      combinedEdited[0].valorRestanteBoleto !== 150 ||
+      combinedEdited[0].unidade !== 'Jacupiranga' ||
+      combinedEdited[0].paymentSplits.length !== 2
+    ) {
+      throw new Error(`buildCombinedShiftMovements deveria projetar OS editada sobre movimento antigo: ${JSON.stringify(combinedEdited)}`);
+    }
+
+    // 6. Verificações estruturais + AST de todos os arquivos alterados
+    const osMgmt144 = fs.readFileSync(path.join(__dirname, 'src/components/OSManagement.jsx'), 'utf-8');
+    const cliProf144 = fs.readFileSync(path.join(__dirname, 'src/components/ClientProfileModal.jsx'), 'utf-8');
+    const pos144 = fs.readFileSync(path.join(__dirname, 'src/components/POSRegister.jsx'), 'utf-8');
+    const hist144 = fs.readFileSync(path.join(__dirname, 'src/components/CashHistoryModal.jsx'), 'utf-8');
+    const app144 = fs.readFileSync(path.join(__dirname, 'src/App.jsx'), 'utf-8');
+
+    if (!osMgmt144.includes('isCashMovementMatchingOS') || !osMgmt144.includes('buildSyncedCashMovementFromSale')) {
+      throw new Error('OSManagement.jsx deve usar isCashMovementMatchingOS e buildSyncedCashMovementFromSale na edição de OS');
+    }
+    if (!cliProf144.includes('isCashMovementMatchingOS') || !cliProf144.includes('buildSyncedCashMovementFromSale')) {
+      throw new Error('ClientProfileModal.jsx deve sincronizar FLUXO_CAIXA via buildSyncedCashMovementFromSale na edição de OS');
+    }
+    if (!pos144.includes('isCashMovementMatchingOS') || !pos144.includes('buildSyncedCashMovementFromSale') || pos144.includes('...mergedPrimarySale,')) {
+      throw new Error('POSRegister.jsx deve usar buildSyncedCashMovementFromSale com mergedPrimarySaleData (sem identificador indefinido)');
+    }
+    if (!hist144.includes('buildSyncedCashMovementFromSale')) {
+      throw new Error('CashHistoryModal.jsx deve projetar OS editada via buildSyncedCashMovementFromSale');
+    }
+    if (!app144.includes('getFreshnessMs')) {
+      throw new Error('App.jsx unifiedSalesData deve priorizar o registro mais recente entre Registro_Vendas e BD MARKETING');
+    }
+
+    const parserMod144 = await import('@babel/parser');
+    const parser144 = parserMod144.default || parserMod144;
+    for (const f of [
+      'src/cashShiftUtils.js',
+      'src/cashMovementUtils.js',
+      'src/components/OSManagement.jsx',
+      'src/components/ClientProfileModal.jsx',
+      'src/components/POSRegister.jsx',
+      'src/components/CashHistoryModal.jsx',
+      'src/App.jsx'
+    ]) {
+      const ast = parser144.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${f}`);
+      }
+    }
+
+    console.log('  ✅ Test 144 Passed: Edições de OS 100% sincronizadas com FLUXO_CAIXA, Histórico do PDV, Fechamento e Ficha Contábil!\n');
+  }
+
+  console.log('🎉 ALL 144 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

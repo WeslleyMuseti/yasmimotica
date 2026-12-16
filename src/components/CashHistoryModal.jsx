@@ -9,7 +9,7 @@ import {
 import { PrintableCashVoucher } from './CashManagementModal';
 import PrintableCashClosingReport from './PrintableCashClosingReport';
 import PrintableCashMovementSheet from './PrintableCashMovementSheet';
-import { buildCombinedShiftMovements, consolidateSplitSalesMovements, parseItemDate, extractItemDateIso } from '../cashShiftUtils';
+import { buildCombinedShiftMovements, consolidateSplitSalesMovements, buildSyncedCashMovementFromSale, parseItemDate, extractItemDateIso } from '../cashShiftUtils';
 import { buildCashHistoryXml, downloadXmlFile } from '../xmlUtils';
 import { resolveOSUnit, resolveOSFinancials, normalizeInstallmentDateIso, formatInstallmentDateBr } from '../reparcelamentoUtils';
 import * as XLSX from 'xlsx';
@@ -441,7 +441,7 @@ export const CashHistoryContent = ({
       salesData.forEach(s => {
         if (!s || typeof s !== 'object') return;
         const sId = cleanId(s.id || s._id || s['ID'] || s.saleId || s.sale_id);
-        const sOs = cleanId(s['OS DA VENDA'] || s['Nº DA OS'] || s['OS'] || s['Num OS']);
+        const sOs = cleanId(s['OS DA VENDA'] || s['OS da VENDA'] || s['Nº DA OS'] || s['OS'] || s['Num OS'] || s.numeroOS || s.osNumero);
         const sCli = normStr(s['CLIENTE'] || s['NOME DO CLIENTE'] || s['Cliente']);
         const sDateIso = extractItemDateIso(s) || String(s['DATA  DA VENDA'] || s['DATA DA VENDA'] || s['DATA'] || s.data || '').slice(0, 10);
         if (sId) salesById.set(sId, s);
@@ -486,31 +486,13 @@ export const CashHistoryContent = ({
                 null;
 
               if (matchedSale) {
-                const realOs = matchedSale['OS DA VENDA'] || matchedSale['Nº DA OS'] || matchedSale['OS'] || m.osNumero || '';
-                const resolvedMatchedFin = resolveOSFinancials(matchedSale);
-                const totalOS = resolvedMatchedFin.total > 0
-                  ? resolvedMatchedFin.total
-                  : parseCurrency(matchedSale['VALOR TOTAL'] ?? matchedSale['VALOR_TOTAL'] ?? matchedSale['VALOR DA VENDA'] ?? matchedSale['VALOR'] ?? m.valor);
-                const entradaOS = resolvedMatchedFin.total > 0
-                  ? resolvedMatchedFin.entrada
-                  : parseCurrency(matchedSale['VALOR ENTRADA'] ?? matchedSale['ENTRADA'] ?? m.valor);
-                const restanteOS = resolvedMatchedFin.total > 0
-                  ? resolvedMatchedFin.restante
-                  : parseCurrency(matchedSale['RESTANTE'] ?? matchedSale['VALOR RESTANTE'] ?? 0);
-                const cliName = matchedSale['CLIENTE'] || matchedSale['NOME DO CLIENTE'] || m.cliente || '';
-                const formaEnt = matchedSale['FORMA_ENTRADA'] || matchedSale['formaPagamentoEntrada'] || m.formaEntradaOS || '';
-                const formaRest = matchedSale['FORMA_RESTANTE'] || matchedSale['formaPagamentoRestante'] || m.formaRestanteOS || '';
-
+                const syncedFromSale = buildSyncedCashMovementFromSale(matchedSale, enriched, { preserveLegacyPartialLeg: true });
                 enriched = {
-                  ...enriched,
-                  osNumero: realOs || enriched.osNumero,
-                  saleId: matchedSale.id || enriched.saleId,
-                  cliente: cliName || enriched.cliente,
-                  valorTotalOS: totalOS,
-                  valorEntradaOS: entradaOS,
-                  valorRestanteBoleto: restanteOS,
-                  formaEntradaOS: formaEnt,
-                  formaRestanteOS: formaRest
+                  ...syncedFromSale,
+                  id: enriched.id,
+                  _source: 'FLUXO_CAIXA',
+                  rawItem: m,
+                  matchedSale
                 };
               } else if (
                 Array.isArray(salesData) &&
@@ -614,37 +596,8 @@ export const CashHistoryContent = ({
 
           // 🛡️ Permite também vendas com 100% de desconto/cortesia (ex: CAJ-038) ou com subtotal/itens cadastrados
           if (valorTotalOS > 0 || valorEntrada > 0 || subtotalOS > 0 || hasItems || Boolean(osRaw)) {
-            const resolvedUnit = resolveOSUnit({ numeroOS: osRaw, ...s });
-            const loja = resolvedUnit || s['LOJA'] || s['CIDADE'] || s['UNIDADE'] || s['Loja'] || s['loja'] || s['Cidade'] || s['cidade'] || s['unidade'] || s['assignedStore'] || 'Cajati';
-            const vendedor = s['VENDEDOR'] || s['OPERADOR'] || s['Vendedor'] || 'Vendedor';
-            const formaRaw = s['FORMAS_PAGAMENTO'] || s['FORMA_PAGTO'] || s['FORMA DE PAGAMENTO'] || s['MEIO_PAGAMENTO'] || s['FORMA'] || s['PAGAMENTO'] || s['Forma de Pagamento'] || 'Dinheiro';
-            const forma = cleanBoletoDisplay(formaRaw);
-            const formaEntradaExplicit = s['FORMA_ENTRADA'] || s['formaPagamentoEntrada'] || '';
-            const formaRestanteExplicit = s['FORMA_RESTANTE'] || s['formaPagamentoRestante'] || '';
+            const syncedSaleMov = buildSyncedCashMovementFromSale(s, null);
             const osDisplay = osRaw || (idx + 1);
-            const produto = s['PRODUTO'] || s['SERVIÇO'] || s['Produto'] || 'Venda Balcão';
-
-            // 🛡️ Se a venda/OS possui saldo parcelado no Boleto ou Restante a Prazo, o valor que entrou no caixa no ato é APENAS a Entrada!
-            const isBoletoMethod = /boleto|carn[eê]|carne|crediario|crediário/i.test(formaRaw);
-            const hasBoleto = isBoletoMethod || (valorRestante > 0 && !/cart[aã]o|cr[eé]dito|d[eé]bito|pix/i.test(formaRaw));
-            let valorCaixaImediato = valorTotalOS;
-            let saldoBoleto = valorRestante;
-
-            if (hasBoleto) {
-              if (valorRestante > 0) {
-                valorCaixaImediato = valorEntrada > 0 ? valorEntrada : Math.max(0, Number((valorTotalOS - valorRestante).toFixed(2)));
-              } else if (valorEntrada > 0 && valorEntrada < valorTotalOS) {
-                valorCaixaImediato = valorEntrada;
-                saldoBoleto = Number((valorTotalOS - valorEntrada).toFixed(2));
-              } else {
-                // 100% Boleto sem entrada no ato
-                valorCaixaImediato = 0;
-                saldoBoleto = valorTotalOS;
-              }
-            } else if (valorEntrada > 0 && valorRestante > 0) {
-              valorCaixaImediato = valorEntrada;
-              saldoBoleto = 0;
-            }
 
             if (rawId) {
               existingSalesIds.add(rawId);
@@ -657,45 +610,16 @@ export const CashHistoryContent = ({
             existingSalesIds.add(sId);
             if (cleanSId) existingSalesIds.add(cleanSId);
 
-            // Se foi 100% a prazo sem entrada em caixa no ato, usa formaRestanteExplicit ou BOLETO (A PRAZO)
-            // Se houve entrada no ato e FORMA_ENTRADA foi especificada, usa FORMA_ENTRADA para não contaminar a gaveta com método do Restante!
-            const formaEfetivaCaixa = (hasBoleto && valorCaixaImediato === 0)
-              ? (formaRestanteExplicit ? `${formaRestanteExplicit.toUpperCase()} (A PRAZO)` : 'BOLETO (A PRAZO)')
-              : (formaEntradaExplicit || forma);
-
-            const labelRestanteHist = formaRestanteExplicit && !/boleto|carnê|carne/i.test(formaRestanteExplicit)
-              ? `Restante (${formaRestanteExplicit})`
-              : 'Parcelado Boleto';
-
-            const detalhesTexto = hasBoleto
-              ? `OS #${osDisplay} • Cliente: ${cliente} • Total OS: R$ ${formatCurrency(valorTotalOS)} (Entrada: R$ ${formatCurrency(valorCaixaImediato)}${formaEntradaExplicit ? ` [${formaEntradaExplicit}]` : ''} | ${labelRestanteHist}: R$ ${formatCurrency(saldoBoleto)})`
-              : `OS #${osDisplay} • Cliente: ${cliente} • Total OS: R$ ${formatCurrency(valorTotalOS)} (${forma})`;
-
             list.push({
+              ...syncedSaleMov,
               id: sId,
               saleId: rawId || sId,
               osNumero: osRaw || String(osDisplay),
-              cliente,
-              tipo: 'VENDA',
-              unidade: loja,
-              CIDADE: loja,
-              LOJA: loja,
-              UNIDADE: loja,
-              loja: loja,
-              operador: vendedor,
-              valor: valorCaixaImediato,
-              valorTotalOS: valorTotalOS,
-              valorEntradaOS: valorCaixaImediato,
-              valorRestanteBoleto: saldoBoleto,
-              formaEntradaOS: formaEntradaExplicit,
-              formaRestanteOS: formaRestanteExplicit || (hasBoleto ? 'Boleto' : ''),
-              formaPagamento: formaEfetivaCaixa,
-              motivo: osRaw ? `Venda OS #${osRaw} - ${cliente}` : `Venda OS #${osDisplay} - ${produto}`,
-              detalhes: detalhesTexto,
-              dataHora: s.dataHora || rawDate,
-              DATA: rawDate,
+              formaPagamento: cleanBoletoDisplay(syncedSaleMov.formaPagamento || ''),
+              forma: cleanBoletoDisplay(syncedSaleMov.forma || ''),
               _source: 'Registro_Vendas',
-              rawItem: s
+              rawItem: s,
+              matchedSale: s
             });
           }
         }
@@ -1106,6 +1030,14 @@ export const CashHistoryContent = ({
           totalRecebimentosDinheiro += v;
         }
       } else if (tipo === 'VENDA' || tipo.startsWith('VENDA')) {
+        const isCortesiaSale = Boolean(
+          item.isCortesia === true ||
+          item.CORTESIA === true ||
+          String(item.TIPO_DESCONTO || item.tipo_desconto || '').toUpperCase() === 'CORTESIA' ||
+          forma.includes('CORTESIA')
+        );
+        if (isCortesiaSale) return;
+
         const saleUniqueKey = String(item.osNumero || item.saleId || item.id || `s_${idx}`).replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
         if (!countedOsForSales.has(saleUniqueKey)) {
           countedOsForSales.add(saleUniqueKey);

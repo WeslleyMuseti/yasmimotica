@@ -12,7 +12,7 @@ import PrintableOS from './PrintableOS';
 import PrintableReceipt from './PrintableReceipt';
 import OSGeneratorModal from './OSGeneratorModal';
 import CashManagementModal, { PrintableCashVoucher } from './CashManagementModal';
-import { parseItemDate } from '../cashShiftUtils';
+import { parseItemDate, isCashMovementMatchingOS, buildSyncedCashMovementFromSale } from '../cashShiftUtils';
 import CashHistoryModal from './CashHistoryModal';
 import PrintableCashClosingReport from './PrintableCashClosingReport';
 import PrintableCashMovementSheet from './PrintableCashMovementSheet';
@@ -2623,45 +2623,45 @@ const POSRegister = ({
         }
       }
 
-      // 🛡️ Sincronizar data e OS no FLUXO_CAIXA (incluindo data e horário) para que não fique preso na data de hoje
+      // 🛡️ Sincronizar todos os dados da OS (data, nº OS, valor, formaPagamento, paymentSplits, cortesia, loja e detalhes) no FLUXO_CAIXA
       if (completedSale?.id && onUpdateRow && Array.isArray(cashMovements)) {
         try {
-          const normOS = String(singleData.numeroOS || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
-          const targetStoreOS = resolvedSingleUnit;
-          const matchingMovements = cashMovements.filter(m => 
-            m.saleId === completedSale.id || 
-            (m.osNumero && String(m.osNumero).replace(/[^a-zA-Z0-9]/g, '').toLowerCase() === normOS)
+          const oldSaleOSNum = completedSale?.['OS DA VENDA'] || completedSale?.['OS'] || completedSale?.numeroOS || '';
+          const matchingMovements = cashMovements.filter(m =>
+            isCashMovementMatchingOS(m, {
+              saleId: completedSale.id,
+              oldOSNum: oldSaleOSNum,
+              newOSNum: singleData.numeroOS
+            })
           );
-          const labelRestante = resolvedFormaRestante && !resolvedFormaRestante.toLowerCase().includes('boleto')
-            ? `Restante (${resolvedFormaRestante})`
-            : 'Parcelado Boleto';
-          for (const mov of matchingMovements) {
-            const updatedMov = {
-              ...mov,
-              data: singleSaleDate,
-              DATA: singleSaleDate,
-              dataHora: singleSaleIso,
-              timestamp: singleSaleTimestamp,
-              DATA_HORA: singleSaleDataHoraFmt,
-              hora: singleSaleHoraFmt,
-              HORA: singleSaleHoraFmt,
-              osNumero: singleData.numeroOS,
-              unidade: targetStoreOS,
-              cidade: targetStoreOS,
-              cliente: clientName,
-              valorTotalOS: parseCurrency(singleData.valorTotal),
-              valorEntradaOS: parseCurrency(singleData.valorEntrada),
-              valorRestanteBoleto: osRestante,
-              formaRestanteOS: resolvedFormaRestante || 'Boleto',
-              motivo: `Venda OS #${singleData.numeroOS} - ${clientName} (${mov.formaPagamento || 'PDV'})`,
-              detalhes: osRestante > 0
-                ? `OS #${singleData.numeroOS} • Total da OS: R$ ${singleData.valorTotal} (Entrada: R$ ${singleData.valorEntrada} | ${labelRestante}: R$ ${osRestante.toFixed(2).replace('.', ',')})`
-                : `OS #${singleData.numeroOS} • Total da OS: R$ ${singleData.valorTotal} | ${mergedSaleData.PRODUTO || ''}`
-            };
-            await withTimeout(onUpdateRow('FLUXO_CAIXA', mov, updatedMov), 2000);
+          if (matchingMovements.length > 0) {
+            const syncedMov = buildSyncedCashMovementFromSale(
+              {
+                ...mergedSaleData,
+                id: mergedSaleData.id || completedSale.id,
+                DATA: singleSaleDate,
+                'DATA  DA VENDA': singleSaleDate,
+                dataHora: singleSaleIso,
+                timestamp: singleSaleTimestamp,
+                DATA_HORA: singleSaleDataHoraFmt,
+                hora: singleSaleHoraFmt,
+                HORA: singleSaleHoraFmt,
+                UNIDADE: resolvedSingleUnit,
+                CIDADE: resolvedSingleUnit,
+                LOJA: resolvedSingleUnit,
+                CLIENTE: clientName
+              },
+              matchingMovements[0]
+            );
+            await withTimeout(onUpdateRow('FLUXO_CAIXA', matchingMovements[0], syncedMov), 2000);
+            if (matchingMovements.length > 1 && onDeleteRow) {
+              for (const extraMov of matchingMovements.slice(1)) {
+                await withTimeout(onDeleteRow('FLUXO_CAIXA', extraMov), 1500).catch(() => {});
+              }
+            }
           }
         } catch (syncFcErr) {
-          console.warn('Aviso ao sincronizar FLUXO_CAIXA com a data da OS:', syncFcErr);
+          console.warn('Aviso ao sincronizar FLUXO_CAIXA com a OS:', syncFcErr);
         }
       }
 
@@ -3223,23 +3223,38 @@ const POSRegister = ({
       }
     }
 
-    // 🛡️ Sincronizar data, horário e OS no FLUXO_CAIXA para o fluxo Multi-OS
+    // 🛡️ Sincronizar todos os dados da OS principal (valor, formaPagamento, paymentSplits, cortesia, data, loja e nº OS) no FLUXO_CAIXA para o fluxo Multi-OS
     if (completedSale?.id && onUpdateRow && Array.isArray(cashMovements)) {
       try {
-        const matchingMovements = cashMovements.filter(m => m.saleId === completedSale.id || allLinkedOSNumbers.includes(m.osNumero));
-        for (const mov of matchingMovements) {
-          const updatedMov = {
-            ...mov,
-            data: primarySaleDate,
-            DATA: primarySaleDate,
-            dataHora: multiSaleIso,
-            timestamp: multiSaleTimestamp,
-            DATA_HORA: multiSaleDataHoraFmt,
-            hora: multiSaleHoraFmt,
-            HORA: multiSaleHoraFmt,
-            osNumero: primaryOS.numeroOS
-          };
-          await withTimeout(onUpdateRow('FLUXO_CAIXA', mov, updatedMov), 2000);
+        const oldMultiOSNum = completedSale?.['OS DA VENDA'] || completedSale?.['OS'] || completedSale?.numeroOS || '';
+        const matchingMovements = cashMovements.filter(m =>
+          isCashMovementMatchingOS(m, {
+            saleId: completedSale.id,
+            oldOSNum: oldMultiOSNum,
+            newOSNum: primaryOS.numeroOS
+          }) || allLinkedOSNumbers.includes(m.osNumero)
+        );
+        if (matchingMovements.length > 0) {
+          const syncedMultiMov = buildSyncedCashMovementFromSale(
+            {
+              ...mergedPrimarySaleData,
+              id: mergedPrimarySaleData.id || completedSale.id,
+              DATA: primarySaleDate,
+              'DATA  DA VENDA': primarySaleDate,
+              dataHora: multiSaleIso,
+              timestamp: multiSaleTimestamp,
+              DATA_HORA: multiSaleDataHoraFmt,
+              hora: multiSaleHoraFmt,
+              HORA: multiSaleHoraFmt
+            },
+            matchingMovements[0]
+          );
+          await withTimeout(onUpdateRow('FLUXO_CAIXA', matchingMovements[0], syncedMultiMov), 2000);
+          if (matchingMovements.length > 1 && onDeleteRow) {
+            for (const extraMov of matchingMovements.slice(1)) {
+              await withTimeout(onDeleteRow('FLUXO_CAIXA', extraMov), 1500).catch(() => {});
+            }
+          }
         }
       } catch (syncFcErr) {
         console.warn('Aviso ao sincronizar FLUXO_CAIXA no Multi-OS:', syncFcErr);

@@ -15,6 +15,7 @@ import EditOSModal from "./EditOSModal";
 import { compressAttachmentFile, MAX_PDF_RAW_BYTES, isPdfUploadFile } from "./DocumentAttachmentInput";
 import { estimateFirestoreDocBytes, FIRESTORE_SAFE_DOC_BYTES } from "../clientEditUtils";
 import { resolveOSFinancials, resolveDistinctResponsible } from "../reparcelamentoUtils";
+import { isCashMovementMatchingOS, buildSyncedCashMovementFromSale } from "../cashShiftUtils";
 import { isSameClient, normalizeSearchText } from "../firebaseSync";
 import { findOSRelatedEntities, executeOSCascadeDeletion } from "../osDeletionUtils";
 import { SocialMediaButtons, InstagramIcon, FacebookIcon, TikTokIcon, WhatsAppIcon } from './SocialMediaButtons';
@@ -891,36 +892,61 @@ const OSManagement = ({
       }
     }
 
-    // 2. Sincronização no FLUXO_CAIXA
+    // 2. Sincronização completa no FLUXO_CAIXA (valor, formaPagamento, paymentSplits, loja, data, nº OS, motivo, detalhes e cortesia)
     const fluxoList = data?.['FLUXO_CAIXA'] || [];
-    if (Array.isArray(fluxoList) && onUpdateRow && (oldOSNum || newOSNum || rawSale.id)) {
+    if (Array.isArray(fluxoList) && (onUpdateRow || onAddRow) && (oldOSNum || newOSNum || rawSale.id)) {
       const matchingCash = fluxoList.filter(m =>
-        (rawSale.id && m.saleId === rawSale.id) ||
-        (oldOSNum && isMatchingOS(m, oldOSNum.toLowerCase())) ||
-        (newOSNum && isMatchingOS(m, newOSNum.toLowerCase()))
+        isCashMovementMatchingOS(m, {
+          saleId: rawSale.id || finalizedRow.id || '',
+          oldOSNum,
+          newOSNum
+        })
       );
-      for (const mov of matchingCash) {
+      if (matchingCash.length > 0 && onUpdateRow) {
+        const primaryCashMov = matchingCash[0];
         try {
-          const updatedMov = {
-            ...mov,
-            osNumero: newOSNum,
-            cliente: clientName,
-            unidade: osStoreUnit,
-            cidade: osStoreUnit,
-            data: finalizedRow.DATA || finalizedRow['DATA  DA VENDA'] || mov.data,
-            DATA: finalizedRow.DATA || finalizedRow['DATA  DA VENDA'] || mov.DATA,
-            dataHora: finalizedRow.dataHora || mov.dataHora,
-            timestamp: finalizedRow.timestamp || mov.timestamp,
-            DATA_HORA: finalizedRow.DATA_HORA || mov.DATA_HORA,
-            hora: finalizedRow.HORA || finalizedRow.hora || mov.hora,
-            HORA: finalizedRow.HORA || finalizedRow.hora || mov.HORA,
-            valorTotalOS: parseCurrency(finalizedRow['VALOR TOTAL'] || finalizedRow['VALOR DA VENDA'] || mov.valorTotalOS),
-            valorEntradaOS: parseCurrency(finalizedRow['VALOR ENTRADA'] || finalizedRow['SINAL'] || mov.valorEntradaOS),
-            valorRestanteBoleto: parseCurrency(finalizedRow['RESTANTE'] || mov.valorRestanteBoleto)
-          };
-          await onUpdateRow('FLUXO_CAIXA', mov, updatedMov);
+          const syncedPrimary = buildSyncedCashMovementFromSale(
+            {
+              ...finalizedRow,
+              id: finalizedRow.id || rawSale.id || '',
+              CLIENTE: clientName || finalizedRow.CLIENTE,
+              UNIDADE: osStoreUnit,
+              CIDADE: osStoreUnit,
+              LOJA: osStoreUnit
+            },
+            primaryCashMov
+          );
+          await onUpdateRow('FLUXO_CAIXA', primaryCashMov, syncedPrimary);
         } catch (fcErr) {
           console.warn('Aviso ao sincronizar FLUXO_CAIXA na edição da OS:', fcErr);
+        }
+
+        // Remove pernas extras legadas (splits antigos separados) para não duplicar/inflar o Histórico do PDV
+        if (matchingCash.length > 1 && onDeleteRow) {
+          for (const extraMov of matchingCash.slice(1)) {
+            try {
+              await onDeleteRow('FLUXO_CAIXA', extraMov);
+            } catch (delExtraErr) {
+              console.warn('Aviso ao limpar perna duplicada legada no FLUXO_CAIXA:', delExtraErr);
+            }
+          }
+        }
+      } else if (matchingCash.length === 0 && onAddRow && !finalizedRow.isSecondaryOS) {
+        // Se a OS editada ainda não tinha lançamento no FLUXO_CAIXA mas possui entrada imediata ou cortesia editada, sincroniza
+        const candidateMov = buildSyncedCashMovementFromSale({
+          ...finalizedRow,
+          id: finalizedRow.id || rawSale.id || '',
+          CLIENTE: clientName || finalizedRow.CLIENTE,
+          UNIDADE: osStoreUnit,
+          CIDADE: osStoreUnit,
+          LOJA: osStoreUnit
+        }, null);
+        if (candidateMov && candidateMov.valor > 0) {
+          try {
+            await onAddRow('FLUXO_CAIXA', candidateMov);
+          } catch (addFcErr) {
+            console.warn('Aviso ao criar lançamento sincronizado no FLUXO_CAIXA:', addFcErr);
+          }
         }
       }
     }

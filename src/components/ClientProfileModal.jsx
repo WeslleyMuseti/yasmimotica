@@ -17,6 +17,7 @@ import EditOSModal from './EditOSModal';
 import ReceiptModal from './ReceiptModal';
 import { isSameClient } from '../firebaseSync';
 import { syncOSPaymentDate, syncInstallmentPaymentDate } from '../dateSyncUtils';
+import { isCashMovementMatchingOS, buildSyncedCashMovementFromSale } from '../cashShiftUtils';
 import { 
   resolveOSUnit, 
   buildGeneralPaymentReceiptPayload,
@@ -235,6 +236,45 @@ const ClientProfileModal = ({
         data: fullData,
         onUpdateRow
       });
+
+      // 🛡️ Sincronização completa no FLUXO_CAIXA (valor, formaPagamento, paymentSplits, loja, nº OS, motivo, detalhes e cortesia)
+      const fluxoList = Array.isArray(fullData['FLUXO_CAIXA']) ? fullData['FLUXO_CAIXA'] : [];
+      const newOSNum = String(finalizedRow['OS DA VENDA'] || finalizedRow['OS'] || finalizedRow.numeroOS || '').trim();
+      const matchingCash = fluxoList.filter(m =>
+        isCashMovementMatchingOS(m, {
+          saleId: editingOS?.id || finalizedRow?.id || '',
+          oldOSNum: osNum,
+          newOSNum
+        })
+      );
+      if (matchingCash.length > 0) {
+        const primaryCashMov = matchingCash[0];
+        try {
+          const syncedMov = buildSyncedCashMovementFromSale(
+            {
+              ...finalizedRow,
+              id: finalizedRow.id || editingOS?.id || ''
+            },
+            primaryCashMov
+          );
+          await onUpdateRow('FLUXO_CAIXA', primaryCashMov, syncedMov);
+        } catch (fcSyncErr) {
+          console.warn('Aviso ao sincronizar FLUXO_CAIXA na edição de OS pelo perfil:', fcSyncErr);
+        }
+        if (matchingCash.length > 1 && onDeleteRow) {
+          for (const extraMov of matchingCash.slice(1)) {
+            await onDeleteRow('FLUXO_CAIXA', extraMov).catch(() => {});
+          }
+        }
+      } else if (onAddRow && !finalizedRow.isSecondaryOS) {
+        const candidateMov = buildSyncedCashMovementFromSale({
+          ...finalizedRow,
+          id: finalizedRow.id || editingOS?.id || ''
+        }, null);
+        if (candidateMov && candidateMov.valor > 0) {
+          await onAddRow('FLUXO_CAIXA', candidateMov).catch(() => {});
+        }
+      }
     }
     setLocalHistory(prev => prev.map(item => {
       const isThis = item === editingOS ||

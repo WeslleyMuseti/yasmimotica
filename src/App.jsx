@@ -1361,13 +1361,27 @@ function App() {
   };
 
   // 🛡️ Unificação e Consolidação Blindada das Vendas (Registro_Vendas + BD MARKETING + VENDAS)
+  // Quando a mesma OS/id existir em mais de uma coleção, vence sempre o registro com edição/atualização mais recente!
   const unifiedSalesData = useMemo(() => {
     const list1 = Array.isArray(data?.['Registro_Vendas']) ? data['Registro_Vendas'] : [];
     const list2 = Array.isArray(data?.['BD MARKETING']) ? data['BD MARKETING'] : [];
     const list3 = Array.isArray(data?.['VENDAS']) ? data['VENDAS'] : [];
     if (list1.length === 0 && list2.length === 0 && list3.length === 0) return [];
 
-    const seen = new Set();
+    const getFreshnessMs = (item) => {
+      if (!item || typeof item !== 'object') return 0;
+      const ms = Number(item._updatedAtMs || 0);
+      if (ms > 0) return ms;
+      const candidates = [item.DATA_EDICAO, item.DATA_ULTIMA_EDICAO, item.updatedAt, item.updated_at];
+      for (const c of candidates) {
+        if (!c) continue;
+        const parsed = Date.parse(c);
+        if (!isNaN(parsed) && parsed > 0) return parsed;
+      }
+      return 0;
+    };
+
+    const indexByKey = new Map();
     const result = [];
     [...list1, ...list2, ...list3].forEach(item => {
       if (!item || typeof item !== 'object') return;
@@ -1397,8 +1411,14 @@ function App() {
         ''
       ).replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
 
-      if (osKey && seen.has(osKey)) return;
-      if (osKey) seen.add(osKey);
+      if (osKey && indexByKey.has(osKey)) {
+        const existingIdx = indexByKey.get(osKey);
+        if (getFreshnessMs(item) > getFreshnessMs(result[existingIdx])) {
+          result[existingIdx] = item;
+        }
+        return;
+      }
+      if (osKey) indexByKey.set(osKey, result.length);
       result.push(item);
     });
     return result;
