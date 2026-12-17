@@ -20,6 +20,7 @@ import { syncOSPaymentDate, syncInstallmentPaymentDate } from '../dateSyncUtils'
 import { isCashMovementMatchingOS, buildSyncedCashMovementFromSale } from '../cashShiftUtils';
 import { 
   resolveOSUnit, 
+  resolveOSFinancials,
   buildGeneralPaymentReceiptPayload,
   isInstallmentActuallyPaid,
   ensureInstallmentPaidStatus,
@@ -168,18 +169,25 @@ const ClientProfileModal = ({
   }, [clientHistory]);
 
   const handleSaveOS = async (updatedRow) => {
-    // 1. Garantir que a OS volte obrigatoriamente para "Aguardando Confirmação" (Semáforo Azul)
+    // 1. Preserva o status/semáforo resolvido pelo EditOSModal (ou volta para Ajustada/Aguardando se estava pendente)
+    const wasAlreadyConfirmed = Boolean(
+      editingOS?.['PAGAMENTO_CONFERIDO'] === 'Sim' ||
+      editingOS?.['PAGAMENTO_CONFERIDO'] === true ||
+      editingOS?.['DUPLICATAS_GERADAS'] === true
+    );
+    const resolvedStatus = updatedRow['STATUS_OS'] || updatedRow['SITUAÇÃO'] || (wasAlreadyConfirmed ? 'No Laboratório' : 'Ajustada / Editada');
     const finalizedRow = {
       ...updatedRow,
-      'STATUS_OS': 'Aguardando Confirmação',
-      'SITUAÇÃO': 'Aguardando Confirmação',
-      'PAGAMENTO_CONFERIDO': 'Não',
-      'DUPLICATAS_GERADAS': false
+      'STATUS_OS': resolvedStatus,
+      'SITUAÇÃO': resolvedStatus,
+      'STATUS': resolvedStatus,
+      'PAGAMENTO_CONFERIDO': wasAlreadyConfirmed ? (updatedRow['PAGAMENTO_CONFERIDO'] ?? 'Sim') : (updatedRow['PAGAMENTO_CONFERIDO'] ?? 'Não'),
+      'DUPLICATAS_GERADAS': wasAlreadyConfirmed ? (updatedRow['DUPLICATAS_GERADAS'] ?? true) : false
     };
 
-    // 2. Limpeza atômica de parcelas antigas/duplicatas pendentes em CONTAS_RECEBER vinculadas a esta OS
+    // 2. Limpeza atômica de parcelas antigas/duplicatas pendentes em CONTAS_RECEBER vinculadas a esta OS (apenas se não estiver confirmada ou se as parcelas mudaram)
     const osNum = String(editingOS?.['OS DA VENDA'] || editingOS?.['OS'] || editingOS?.['VENDA_OS'] || editingOS?.['OS da COMPRA'] || '').trim();
-    if (osNum && osNum !== '—' && Array.isArray(receberData) && receberData.length > 0) {
+    if (osNum && osNum !== '—' && Array.isArray(receberData) && receberData.length > 0 && !wasAlreadyConfirmed) {
       const targetOS = osNum.toLowerCase();
       const pendingInvoices = receberData.filter(inv => {
         return isMatchingOS(inv, targetOS) && inv.STATUS !== 'Recebido' && inv.STATUS !== 'Pago';
@@ -217,10 +225,18 @@ const ClientProfileModal = ({
       }
     }
 
+    let saveRes = { ok: true };
     if (onUpdateSale && editingOS) {
-      await onUpdateSale(editingOS, finalizedRow);
+      const res = await onUpdateSale(editingOS, finalizedRow);
+      if (res && typeof res === 'object') saveRes = res;
     } else if (onUpdateRow && editingOS) {
-      await onUpdateRow('Registro_Vendas', editingOS, finalizedRow);
+      const res = await onUpdateRow('Registro_Vendas', editingOS, finalizedRow);
+      if (res && typeof res === 'object') saveRes = res;
+    }
+
+    if (saveRes && saveRes.ok === false) {
+      alert(`Não foi possível salvar as alterações da OS: ${saveRes.error || 'erro ao gravar no banco de dados.'}`);
+      return;
     }
 
     if (onUpdateRow && editingOS) {
@@ -228,13 +244,15 @@ const ClientProfileModal = ({
         Registro_Vendas: clientHistory,
         CONTAS_RECEBER: receberData
       };
+      // 🛡️ skipSalesUpdate: true impede que syncOSPaymentDate sobrescreva a OS recém-salva com o closure antigo de clientHistory!
       await syncOSPaymentDate({
         osNumber: finalizedRow['OS DA VENDA'] || finalizedRow['OS'],
         saleRow: finalizedRow,
         newDate: finalizedRow['DATA DA VENDA'] || finalizedRow['DATA'],
         newTime: finalizedRow.hora || finalizedRow.HORA,
         data: fullData,
-        onUpdateRow
+        onUpdateRow,
+        skipSalesUpdate: true
       });
 
       // 🛡️ Sincronização completa no FLUXO_CAIXA (valor, formaPagamento, paymentSplits, loja, nº OS, motivo, detalhes e cortesia)
@@ -2246,11 +2264,72 @@ const ClientProfileModal = ({
                                 )}
                               </div>
                             </div>
-                            <div className="space-y-1 mb-3">
+                            <div className="space-y-1.5 mb-3">
                               <p className="text-xs text-slate-400 font-bold uppercase tracking-wider">Descrição:</p>
                               <p className="text-sm font-bold text-slate-100 bg-black/30 p-2.5 rounded-xl border border-white/5">
-                                {compra['PRODUTO'] || compra['LENTE'] || compra['ARMAÇÃO'] || compra['DESCRICAO'] || 'Óculos Completo'}
+                                {compra['PRODUTO'] || [compra['ARMAÇÃO'], compra['LENTE']].filter(Boolean).join(' + ') || compra['LENTE'] || compra['ARMAÇÃO'] || compra['DESCRICAO'] || 'Óculos Completo'}
                               </p>
+                              {(compra['ARMAÇÃO'] || compra['LENTE'] || compra['COR'] || compra['MATERIAL'] || compra['TRATAMENTO'] || compra['DETALHES']) && (
+                                <div className="flex flex-wrap gap-1.5 text-[10px]">
+                                  {compra['ARMAÇÃO'] && (
+                                    <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/25 text-amber-300 font-bold">
+                                      Armação: {compra['ARMAÇÃO']}
+                                    </span>
+                                  )}
+                                  {compra['LENTE'] && (
+                                    <span className="px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-300 font-bold">
+                                      Lente: {compra['LENTE']}
+                                    </span>
+                                  )}
+                                  {(compra['COR'] || compra['MATERIAL'] || compra['TRATAMENTO']) && (
+                                    <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-slate-300 font-semibold">
+                                      {[compra['COR'], compra['MATERIAL'], compra['TRATAMENTO']].filter(Boolean).join(' • ')}
+                                    </span>
+                                  )}
+                                  {compra['DETALHES'] && (
+                                    <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-slate-300">
+                                      {compra['DETALHES']}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              {(compra['OD_ESF'] || compra['OE_ESF'] || compra['OD_CIL'] || compra['OE_CIL'] || compra['ADICAO']) && (
+                                <p className="text-[10.5px] font-mono text-cyan-300/90 bg-cyan-950/30 border border-cyan-500/20 px-2.5 py-1 rounded-lg">
+                                  <strong>Grau:</strong> OD {compra['OD_ESF'] || '0.00'}/{compra['OD_CIL'] || '0.00'} ({compra['OD_EIXO'] || '0'}°) · OE {compra['OE_ESF'] || '0.00'}/{compra['OE_CIL'] || '0.00'} ({compra['OE_EIXO'] || '0'}°){compra['ADICAO'] ? ` · Ad: +${compra['ADICAO']}` : ''}
+                                </p>
+                              )}
+                              {(() => {
+                                const cFin = resolveOSFinancials(compra, currentClient);
+                                return (cFin.isCortesia || cFin.desconto > 0 || cFin.descontoVoucher > 0 || compra['VOUCHER'] || compra['RECEITA_FOTO']) ? (
+                                  <div className="flex flex-wrap gap-1.5 text-[10px]">
+                                    {cFin.isCortesia && (
+                                      <span className="px-2 py-0.5 rounded-full bg-pink-500/20 border border-pink-500/40 text-pink-200 font-black">
+                                        🎁 Cortesia (100% Desconto)
+                                      </span>
+                                    )}
+                                    {!cFin.isCortesia && cFin.desconto > 0 && (
+                                      <span className="px-2 py-0.5 rounded-full bg-pink-500/15 border border-pink-500/35 text-pink-300 font-black">
+                                        🏷️ Desconto: -R$ {formatMoney(cFin.desconto)}{cFin.descontoPercentual > 0 ? ` (${cFin.descontoPercentual}%)` : ''}
+                                      </span>
+                                    )}
+                                    {(compra['VOUCHER'] || cFin.descontoVoucher > 0) && (
+                                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-black">
+                                        🎟️ Voucher{compra['VOUCHER'] ? `: ${compra['VOUCHER']}` : ''}{cFin.descontoVoucher > 0 ? ` (-R$ ${formatMoney(cFin.descontoVoucher)})` : ''}
+                                      </span>
+                                    )}
+                                    {(compra['RECEITA_FOTO'] || compra['FOTO_RECEITA'] || compra['Foto da Receita']) && (
+                                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-300 font-black">
+                                        📄 Receita Anexada
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : null;
+                              })()}
+                              {(compra['FORMAS_PAGAMENTO'] || compra['FORMA_PAGTO']) && (
+                                <p className="text-[10.5px] text-slate-300">
+                                  <span className="font-semibold text-slate-500">Pagamento:</span> {compra['FORMAS_PAGAMENTO'] || compra['FORMA_PAGTO']}
+                                </p>
+                              )}
                               {compra['OBSERVACOES'] && (
                                 <p className="text-xs text-slate-400 italic">
                                   <span className="font-semibold text-slate-500">Obs:</span> {compra['OBSERVACOES']}
@@ -2279,11 +2358,11 @@ const ClientProfileModal = ({
                                   <button
                                     type="button"
                                     onClick={() => {
+                                      const resolvedCompFin = resolveOSFinancials(compra, currentClient);
                                       const compFormas = compra['FORMAS_PAGAMENTO'] || compra['MEIO_PAGAMENTO'] || compra['FORMA DE PAGAMENTO'] || '';
-                                      const isApenasBoleto = /boleto|carnê|carne/i.test(compFormas) && !/dinheiro|pix|débito|debito|crédito|credito/i.test(compFormas);
-                                      const compTotal = compra['VALOR TOTAL'] || compra['VALOR'] || '0,00';
-                                      const compEntrada = compra['VALOR ENTRADA'] || compra['SINAL'] || (isApenasBoleto ? '0,00' : '0,00');
-                                      const compRestante = compra['RESTANTE'] || (isApenasBoleto ? compTotal : '0,00');
+                                      const compTotal = resolvedCompFin.totalFmt;
+                                      const compEntrada = resolvedCompFin.entradaFmt;
+                                      const compRestante = resolvedCompFin.restanteFmt;
                                       let parsedParcelas = [];
                                       if (Array.isArray(compra.parcelas)) {
                                         parsedParcelas = compra.parcelas;
@@ -2377,7 +2456,17 @@ const ClientProfileModal = ({
                                         oePertoAlt: compra['OE_PERTO_ALT'] || compra['oePertoAlt'] || '',
                                         oePertoDp: compra['OE_PERTO_DP'] || compra['oePertoDp'] || '',
                                         oePertoOpa: compra['OE_PERTO_OPA'] || compra['oePertoOpa'] || '',
-                                        adicao: compra['ADICAO'] || compra['adicao'] || ''
+                                        adicao: compra['ADICAO'] || compra['adicao'] || '',
+                                        laboratorio: compra['LABORATORIO'] || compra['Laboratório'] || compra['LAB'] || '',
+                                        voucher: compra['VOUCHER'] || compra['voucher'] || '',
+                                        descontoVoucher: resolvedCompFin.descontoVoucher || compra['DESCONTO_VOUCHER'] || 0,
+                                        subtotal: resolvedCompFin.subtotal || compra['SUBTOTAL'] || compra.subtotal || 0,
+                                        desconto: resolvedCompFin.desconto || compra['DESCONTO'] || compra.desconto || 0,
+                                        descontoPercentual: resolvedCompFin.descontoPercentual || compra['DESCONTO_PERCENTUAL'] || compra.descontoPercentual || 0,
+                                        TIPO_DESCONTO: compra['TIPO_DESCONTO'] || compra['tipo_desconto'] || '',
+                                        isCortesia: Boolean(resolvedCompFin.isCortesia || compra.isCortesia || compra.CORTESIA),
+                                        CORTESIA: Boolean(resolvedCompFin.isCortesia || compra.isCortesia || compra.CORTESIA),
+                                        RECEITA_FOTO: compra['RECEITA_FOTO'] || compra['FOTO_RECEITA'] || compra['Foto da Receita'] || ''
                                       });
                                       setIsPrintingProfile(false);
                                       setTimeout(() => {

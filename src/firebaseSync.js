@@ -70,6 +70,33 @@ const RECENT_DELETES_MAX = 100;
 let quotaCircuitBreakerUntil = 0;
 let recentDeletesCache = [];
 let inMemoryLocalManifest = null;
+const activeSyncedStates = new Set();
+
+/**
+ * 🛡️ Mantém o estado em memória de `subscribeToCollections` (e o IndexedDB) 100% sincronizado
+ * imediatamente após qualquer escrita/exclusão local (`saveDocument`, `saveBatch`, `deleteDocument`).
+ * Impede que `skippedSelfWrites` deixe `state[colName]` obsoleto e reverta edições de OS/clientes
+ * no próximo Delta Sync!
+ */
+export const patchLocalSyncedCollection = (collectionName, op, docOrId) => {
+  if (!collectionName || collectionName === '_METADATA') return;
+  let safeDoc = docOrId;
+  if (op === 'save' && docOrId && typeof docOrId === 'object') {
+    safeDoc = { ...docOrId };
+    delete safeDoc._serverUpdatedAt;
+  }
+  activeSyncedStates.forEach((entry) => {
+    if (!entry || !entry.state || !Array.isArray(entry.state[collectionName])) return;
+    if (op === 'save' && safeDoc && typeof safeDoc === 'object') {
+      entry.state[collectionName] = mergeDeltaDocs(entry.state[collectionName], [safeDoc]);
+      entry.loadedCollections?.add(collectionName);
+      saveCollectionToIndexedDb(collectionName, entry.state[collectionName]).catch(() => {});
+    } else if (op === 'delete' && docOrId) {
+      entry.state[collectionName] = mergeDeltaDocs(entry.state[collectionName], [], [String(docOrId)]);
+      saveCollectionToIndexedDb(collectionName, entry.state[collectionName]).catch(() => {});
+    }
+  });
+};
 
 const firestoreReadMetrics = {
   deltaReads: 0,
@@ -214,6 +241,15 @@ export const mergeDeltaDocs = (existingDocs = [], deltaDocs = [], deletedIds = [
     if (!docItem) return;
     const key = String(docItem.id || docItem._id || '');
     if (key && !deletedSet.has(key)) {
+      const existing = map.get(key);
+      if (existing) {
+        const existingMs = Number(existing._updatedAtMs || 0);
+        const incomingMs = Number(docItem._updatedAtMs || 0);
+        // Não permite que um eco/delta mais antigo reverta uma edição local mais recente
+        if (existingMs > 0 && incomingMs > 0 && incomingMs < existingMs) {
+          return;
+        }
+      }
       map.set(key, docItem);
     }
   });
@@ -374,6 +410,9 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
   targetCollections.forEach(colName => {
     state[colName] = [];
   });
+
+  const syncedStateEntry = { state, loadedCollections };
+  activeSyncedStates.add(syncedStateEntry);
 
   // 🛡️ Versão do esquema de manifesto: v4 ativa Delta Sync por relógio do servidor (_serverUpdatedAt + _rev_*) imune a relógio local errado
   const MANIFEST_SCHEMA_VERSION = 'v4_server_clock_delta';
@@ -656,6 +695,7 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
 
   return () => {
     isSubscribed = false;
+    activeSyncedStates.delete(syncedStateEntry);
     if (retryTimer) {
       clearTimeout(retryTimer);
       retryTimer = null;
@@ -1011,6 +1051,9 @@ export const saveDocument = async (collectionName, dataObj, customId = null, opt
     throw sizeErr;
   }
 
+  // 🛡️ Atualiza imediatamente o estado em memória do Delta Sync desta aba para que edições locais nunca sejam revertidas
+  patchLocalSyncedCollection(collectionName, 'save', cleanData);
+
   const writeTimeoutMs = docBytes > 120 * 1024 ? 10000 : 8000;
 
   if (db && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
@@ -1070,6 +1113,11 @@ export const saveBatch = async (items = []) => {
     return { collectionName, id, cleanData };
   });
 
+  // 🛡️ Atualiza imediatamente o estado em memória do Delta Sync desta aba para todos os itens do lote
+  preparedItems.forEach(({ collectionName, cleanData }) => {
+    patchLocalSyncedCollection(collectionName, 'save', cleanData);
+  });
+
   if (db && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
     try {
       const BATCH_SIZE = 450;
@@ -1106,6 +1154,7 @@ export const saveBatch = async (items = []) => {
 export const deleteDocument = async (collectionName, id) => {
   if (!id) return;
   const docId = String(id);
+  patchLocalSyncedCollection(collectionName, 'delete', docId);
   if (db && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
     try {
       const docRef = doc(db, collectionName, docId);

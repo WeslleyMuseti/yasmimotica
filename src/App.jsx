@@ -700,6 +700,20 @@ function App() {
         synced['TELEFONE CLIENTE'] = telVal;
         synced['WhatsApp'] = telVal;
       }
+      // Garante que STATUS_OS editado na OS nunca seja sobrescrito por STATUS antigo de outro alias
+      if (row['STATUS_OS'] !== undefined && row['STATUS_OS'] !== '') {
+        synced['STATUS_OS'] = row['STATUS_OS'];
+        synced['SITUAÇÃO'] = row['STATUS_OS'];
+        if (synced['STATUS'] !== undefined) synced['STATUS'] = row['STATUS_OS'];
+      }
+      // Garante que FORMAS_PAGAMENTO editada na OS nunca seja sobrescrita por MEIO_PAGAMENTO antigo
+      if (row['FORMAS_PAGAMENTO'] !== undefined && (!oldRow || row['FORMAS_PAGAMENTO'] !== oldRow['FORMAS_PAGAMENTO'])) {
+        synced['FORMAS_PAGAMENTO'] = row['FORMAS_PAGAMENTO'];
+        synced['FORMA_PAGTO'] = row['FORMAS_PAGAMENTO'];
+        if (synced['MEIO_PAGAMENTO'] !== undefined) synced['MEIO_PAGAMENTO'] = row['FORMAS_PAGAMENTO'];
+        if (synced['FORMA DE PAGAMENTO'] !== undefined) synced['FORMA DE PAGAMENTO'] = row['FORMAS_PAGAMENTO'];
+        if (synced['FORMA_PAGAMENTO'] !== undefined) synced['FORMA_PAGAMENTO'] = row['FORMAS_PAGAMENTO'];
+      }
     }
 
     return synced;

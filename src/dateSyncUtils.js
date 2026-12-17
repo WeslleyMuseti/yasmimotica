@@ -110,7 +110,8 @@ export const syncOSPaymentDate = async ({
   newDate,
   newTime = null,
   data = {},
-  onUpdateRow
+  onUpdateRow,
+  skipSalesUpdate = false
 }) => {
   if (!onUpdateRow) return;
 
@@ -118,36 +119,40 @@ export const syncOSPaymentDate = async ({
   const cleanOS = normalizeOSNumber(osNumber || saleRow?.['OS DA VENDA'] || saleRow?.['OS'] || saleRow?.VENDA_OS);
   const targetSaleId = saleRow?.id || saleRow?._id || null;
 
-  // 1. Sincronizar Venda em Registro_Vendas ou BD MARKETING
-  const salesCollections = ['Registro_Vendas', 'BD MARKETING'];
-  for (const sheet of salesCollections) {
-    const list = Array.isArray(data[sheet]) ? data[sheet] : [];
-    for (const r of list) {
-      if (!r) continue;
-      const isTarget = (saleRow && (r === saleRow || (r.id && r.id === targetSaleId))) ||
-                       (cleanOS && isMatchingOS(r, cleanOS, targetSaleId));
+  // 1. Sincronizar Venda em Registro_Vendas ou BD MARKETING (pula quando o chamador já acabou de salvar a venda completa)
+  if (!skipSalesUpdate) {
+    const salesCollections = ['Registro_Vendas', 'BD MARKETING'];
+    for (const sheet of salesCollections) {
+      const list = Array.isArray(data[sheet]) ? data[sheet] : [];
+      for (const r of list) {
+        if (!r) continue;
+        const isTarget = (saleRow && (r === saleRow || (r.id && r.id === targetSaleId))) ||
+                         (cleanOS && isMatchingOS(r, cleanOS, targetSaleId));
 
-      if (isTarget) {
-        const updatedSale = {
-          ...r,
-          'DATA  DA VENDA': normalized.brDate,
-          'DATA DA VENDA': normalized.brDate,
-          'DATA_VENDA': normalized.brDate,
-          'Data da Venda': normalized.brDate,
-          'data_venda': normalized.brDate,
-          'DATA': normalized.brDate,
-          dataVenda: normalized.isoDate,
-          data: normalized.brDate,
-          dataHora: normalized.isoDateTime,
-          DATA_HORA: normalized.brDateTime,
-          timestamp: normalized.timestamp,
-          hora: normalized.timeStr,
-          HORA: normalized.timeStr
-        };
-        try {
-          await onUpdateRow(sheet, r, updatedSale);
-        } catch (err) {
-          console.warn(`Aviso ao atualizar data em ${sheet}:`, err);
+        if (isTarget) {
+          // 🛡️ Mescla `saleRow` sobre `r` para JAMAIS sobrescrever edições recém-feitas com o registro antigo do closure!
+          const mergedBase = (saleRow && typeof saleRow === 'object') ? { ...r, ...saleRow } : r;
+          const updatedSale = {
+            ...mergedBase,
+            'DATA  DA VENDA': normalized.brDate,
+            'DATA DA VENDA': normalized.brDate,
+            'DATA_VENDA': normalized.brDate,
+            'Data da Venda': normalized.brDate,
+            'data_venda': normalized.brDate,
+            'DATA': normalized.brDate,
+            dataVenda: normalized.isoDate,
+            data: normalized.brDate,
+            dataHora: normalized.isoDateTime,
+            DATA_HORA: normalized.brDateTime,
+            timestamp: normalized.timestamp,
+            hora: normalized.timeStr,
+            HORA: normalized.timeStr
+          };
+          try {
+            await onUpdateRow(sheet, r, updatedSale);
+          } catch (err) {
+            console.warn(`Aviso ao atualizar data em ${sheet}:`, err);
+          }
         }
       }
     }

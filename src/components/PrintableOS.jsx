@@ -262,6 +262,22 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
     if (typeof rawItens === 'string' && rawItens.trim().startsWith('[')) {
       try { rawItens = JSON.parse(rawItens); } catch (e) {}
     }
+
+    // 🛡️ Se a OS foi editada e a Armação/Lente editadas divergem do array antigo `itens` do carrinho do PDV,
+    // ignora o `itens` obsoleto para imprimir exatamente os produtos, detalhes e valores editados da OS!
+    if (Array.isArray(rawItens) && rawItens.length > 0 && (osSource.DATA_EDICAO || osSource.FOI_AJUSTADA)) {
+      const editedArm = String(osSource.armacao || osSource['ARMAÇÃO'] || '').trim().toLowerCase();
+      const editedLen = String(osSource.lente || osSource['LENTE'] || '').trim().toLowerCase();
+      const itemNames = rawItens
+        .filter(Boolean)
+        .map(it => String(typeof it === 'string' ? it : (it.nome || it.produto || it.PRODUTO || '')).trim().toLowerCase());
+      const missingEditedArm = Boolean(editedArm && !itemNames.some(n => n.includes(editedArm) || editedArm.includes(n)));
+      const missingEditedLen = Boolean(editedLen && !itemNames.some(n => n.includes(editedLen) || editedLen.includes(n)));
+      if (missingEditedArm || missingEditedLen) {
+        rawItens = [];
+      }
+    }
+
     if (Array.isArray(rawItens) && rawItens.length > 0) {
       const mapped = rawItens.filter(Boolean).map(item => {
         if (typeof item === 'string') {

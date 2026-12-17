@@ -66,6 +66,164 @@ const formatMoney = (val) => {
   return Number(cleanVal(val) || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
+/**
+ * 🛡️ Sincroniza o array `itens` / `ITENS_JSON` quando o operador edita Armação, Lente, Cor, Material,
+ * Tratamento, SKU, Detalhes ou Valor Total na edição da OS, impedindo que a OS Impressa ou os Cards
+ * continuem exibindo produtos/preços antigos vindos do carrinho do PDV.
+ */
+const buildSyncedEditedItems = (osData = {}, formData = {}, targetSubtotal = 0, isCortesiaEdit = false) => {
+  let existingItems = [];
+  if (Array.isArray(osData?.itens)) {
+    existingItems = osData.itens.map(it => (it && typeof it === 'object' ? { ...it } : it)).filter(Boolean);
+  } else if (typeof osData?.ITENS_JSON === 'string' && osData.ITENS_JSON.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(osData.ITENS_JSON);
+      if (Array.isArray(parsed)) existingItems = parsed.map(it => (it && typeof it === 'object' ? { ...it } : it)).filter(Boolean);
+    } catch {}
+  }
+
+  const prevArm = String(osData['ARMAÇÃO'] || osData['Armação'] || osData.armacao || '').trim();
+  const prevLen = String(osData['LENTE'] || osData['Lente'] || osData.lente || '').trim();
+  const nextArm = String(formData.armacao || '').trim();
+  const nextLen = String(formData.lente || '').trim();
+  const prevTotal = cleanVal(osData['SUBTOTAL'] ?? osData.subtotal ?? osData['VALOR TOTAL'] ?? osData['VALOR DA VENDA'] ?? 0);
+  const nextSubtotal = Number(targetSubtotal || 0);
+
+  const productChanged =
+    nextArm !== prevArm ||
+    nextLen !== prevLen ||
+    String(formData.cor || '').trim() !== String(osData['COR'] || osData['Cor'] || osData.cor || '').trim() ||
+    String(formData.material || '').trim() !== String(osData['MATERIAL'] || osData['Material'] || osData.material || '').trim() ||
+    String(formData.tratamento || '').trim() !== String(osData['TRATAMENTO'] || osData['Tratamento'] || osData.tratamento || '').trim() ||
+    String(formData.referenciaSku || '').trim() !== String(osData['REFERENCIA_SKU'] || osData.referenciaSku || osData['CODIGO'] || '').trim() ||
+    String(formData.detalhes || '').trim() !== String(osData['DETALHES'] || osData.detalhes || '').trim();
+
+  const priceChanged = Math.abs(nextSubtotal - prevTotal) > 0.01;
+
+  if (existingItems.length === 0) return existingItems;
+  if (!productChanged && !priceChanged && !isCortesiaEdit) return existingItems;
+
+  const isFrameItem = (it) => {
+    const t = String(it?.type || it?.tipo || it?.categoria || '').toLowerCase();
+    const n = String(it?.nome || it?.produto || it?.PRODUTO || '').toLowerCase();
+    return t.includes('armac') || t.includes('armaç') || n.includes('armaç') || n.includes('armac');
+  };
+  const isLensItem = (it) => {
+    const t = String(it?.type || it?.tipo || it?.categoria || '').toLowerCase();
+    const n = String(it?.nome || it?.produto || it?.PRODUTO || '').toLowerCase();
+    return t.includes('lent') || n.includes('lente');
+  };
+
+  let updatedFrame = false;
+  let updatedLens = false;
+
+  const nextItems = existingItems
+    .map((it) => {
+      if (!it || typeof it !== 'object') return it;
+      if (isFrameItem(it) && !updatedFrame) {
+        updatedFrame = true;
+        if (!nextArm) return null; // Operador removeu a armação
+        return {
+          ...it,
+          nome: nextArm,
+          produto: nextArm,
+          PRODUTO: nextArm,
+          cor: formData.cor || '',
+          material: formData.material || '',
+          referenciaSku: formData.referenciaSku || it.referenciaSku || '',
+          detalhes: formData.detalhes || ''
+        };
+      }
+      if (isLensItem(it) && !updatedLens) {
+        updatedLens = true;
+        if (!nextLen) return null; // Operador removeu a lente
+        return {
+          ...it,
+          nome: nextLen,
+          produto: nextLen,
+          PRODUTO: nextLen,
+          material: formData.material || '',
+          tratamento: formData.tratamento || '',
+          detalhes: formData.detalhes || ''
+        };
+      }
+      return it;
+    })
+    .filter(Boolean);
+
+  if (nextArm && !updatedFrame) {
+    nextItems.unshift({
+      type: 'armacoes',
+      tipo: 'Armação',
+      nome: nextArm,
+      produto: nextArm,
+      qtd: 1,
+      cor: formData.cor || '',
+      material: formData.material || '',
+      referenciaSku: formData.referenciaSku || '',
+      detalhes: formData.detalhes || '',
+      preco: 0,
+      subtotal: 0
+    });
+  }
+  if (nextLen && !updatedLens) {
+    nextItems.push({
+      type: 'lentes',
+      tipo: 'Lente',
+      nome: nextLen,
+      produto: nextLen,
+      qtd: 1,
+      material: formData.material || '',
+      tratamento: formData.tratamento || '',
+      detalhes: formData.detalhes || '',
+      preco: 0,
+      subtotal: 0
+    });
+  }
+
+  // Se o subtotal/total foi editado, reajusta proporcionalmente (ou no único item) para não exibir preços velhos do carrinho na OS impressa
+  if ((priceChanged || isCortesiaEdit) && nextItems.length > 0) {
+    const targetSum = nextSubtotal > 0 ? nextSubtotal : 0;
+    const paidItems = nextItems.filter(it => !/brinde|cortesia/i.test(String(it.type || it.tipo || '')));
+    if (paidItems.length === 1) {
+      const qty = Math.max(1, Number(paidItems[0].qtd || paidItems[0].quantidade || 1));
+      paidItems[0].preco = Number((targetSum / qty).toFixed(2));
+      paidItems[0].subtotal = Number(targetSum.toFixed(2));
+    } else if (paidItems.length > 1) {
+      const currentSum = paidItems.reduce((acc, it) => acc + (cleanVal(it.subtotal ?? it.preco) || 0), 0);
+      if (currentSum > 0 && targetSum > 0) {
+        let running = 0;
+        paidItems.forEach((it, idx) => {
+          const prevSub = cleanVal(it.subtotal ?? it.preco) || 0;
+          const qty = Math.max(1, Number(it.qtd || it.quantidade || 1));
+          const newSub = idx === paidItems.length - 1
+            ? Number(Math.max(0, targetSum - running).toFixed(2))
+            : Number(((prevSub / currentSum) * targetSum).toFixed(2));
+          running += newSub;
+          it.subtotal = newSub;
+          it.preco = Number((newSub / qty).toFixed(2));
+        });
+      }
+    }
+  }
+
+  return nextItems;
+};
+
+const buildDioptriaSummaryString = (fd = {}) => {
+  const parts = [];
+  if (fd.odEsf || fd.odCil || fd.odEixo) {
+    parts.push(`OD: ${fd.odEsf || '0.00'}/${fd.odCil || '0.00'}${fd.odEixo ? ` (${fd.odEixo}°)` : ''}`);
+  }
+  if (fd.oeEsf || fd.oeCil || fd.oeEixo) {
+    parts.push(`OE: ${fd.oeEsf || '0.00'}/${fd.oeCil || '0.00'}${fd.oeEixo ? ` (${fd.oeEixo}°)` : ''}`);
+  }
+  if (fd.adicao) {
+    parts.push(`AD: ${fd.adicao}`);
+  }
+  return parts.join(' ');
+};
+
 const parseCurrency = cleanVal;
 
 const formatSafeDate = (dStr) => {
@@ -742,8 +900,22 @@ const EditOSModal = ({
         !osData['STATUS_OS']
       );
 
-      const finalStatusOS = wasAwaitingConfirmation ? 'Ajustada / Editada' : (osData['STATUS_OS'] || osData['SITUAÇÃO'] || 'No Laboratório');
-      const finalCorSemaforo = wasAwaitingConfirmation ? 'Roxo' : (osData['COR_SEMAFORO'] || (finalStatusOS === 'Entregue' ? 'Verde' : 'Vermelho'));
+      const originalSecStatus = osData['STATUS_OS'] || osData['SITUAÇÃO'] || 'No Laboratório';
+      const userChangedSecStatus = Boolean(formData.status && formData.status !== originalSecStatus);
+      const finalStatusOS = userChangedSecStatus
+        ? formData.status
+        : (wasAwaitingConfirmation ? 'Ajustada / Editada' : originalSecStatus);
+      const finalCorSemaforo = finalStatusOS === 'Entregue'
+        ? 'Verde'
+        : finalStatusOS === 'Pendente de Correção'
+        ? 'Amarelo'
+        : finalStatusOS === 'Ajustada / Editada'
+        ? 'Roxo'
+        : finalStatusOS === 'Aguardando Confirmação'
+        ? 'Azul'
+        : 'Vermelho';
+      const secSyncedItems = buildSyncedEditedItems(osData, formData, 0, false);
+      const secDioptriaStr = buildDioptriaSummaryString(formData);
 
       const updatedRow = {
         ...osData,
@@ -761,6 +933,8 @@ const EditOSModal = ({
         'allLinkedOS': updatedLinkedOS,
         'STATUS_OS': finalStatusOS,
         'SITUAÇÃO': finalStatusOS,
+        'STATUS': finalStatusOS,
+        'status': finalStatusOS,
         'COR_SEMAFORO': finalCorSemaforo,
         'FOI_AJUSTADA': true,
         'AJUSTE_REALIZADO': true,
@@ -784,19 +958,31 @@ const EditOSModal = ({
         'CLIENTE_BENEFICIARIO': formData.pacienteNome || '',
         'nomePessoa': formData.pacienteNome || '',
         'beneficiario': formData.pacienteNome || '',
-        'ARMAÇÃO': formData.armacao,
-        'LENTE': formData.lente,
-        'PRODUTO': [formData.armacao, formData.lente].filter(Boolean).join(' + ') || osData['PRODUTO'] || 'Óculos Completo',
+        'ARMAÇÃO': formData.armacao || '',
+        'Armação': formData.armacao || '',
+        'armacao': formData.armacao || '',
+        'LENTE': formData.lente || '',
+        'Lente': formData.lente || '',
+        'lente': formData.lente || '',
+        'PRODUTO': [formData.armacao, formData.lente].filter(Boolean).join(' + ') || 'Óculos Completo',
+        'Produto': [formData.armacao, formData.lente].filter(Boolean).join(' + ') || 'Óculos Completo',
         'COR': formData.cor || '',
+        'Cor': formData.cor || '',
         'cor': formData.cor || '',
         'MATERIAL': formData.material || '',
+        'Material': formData.material || '',
         'material': formData.material || '',
         'TRATAMENTO': formData.tratamento || '',
+        'Tratamento': formData.tratamento || '',
         'tratamento': formData.tratamento || '',
         'REFERENCIA_SKU': formData.referenciaSku || '',
         'referenciaSku': formData.referenciaSku || '',
+        'CODIGO': formData.referenciaSku || '',
         'DETALHES': formData.detalhes || '',
         'detalhes': formData.detalhes || '',
+        'DETALHES_PRODUTO': formData.detalhes || '',
+        'DETALHE DO PRODUTO': formData.detalhes || '',
+        ...(secSyncedItems.length > 0 ? { itens: secSyncedItems, ITENS_JSON: JSON.stringify(secSyncedItems) } : {}),
         'BOLETO_TITULAR_TIPO': formData.boletoTitularType || formData.boletoTitularTipo || 'cliente',
         'boletoTitularTipo': formData.boletoTitularType || formData.boletoTitularTipo || 'cliente',
         'BOLETO_PAGADOR_NOME': titularPagadorName,
@@ -851,8 +1037,13 @@ const EditOSModal = ({
         'Responsável TikTok': formData.responsavelTiktok || '',
         'responsavelTiktok': formData.responsavelTiktok || '',
         'RESPONSAVEL_TIKTOK': formData.responsavelTiktok || '',
-        'LABORATORIO': formData.laboratorio,
-        'MEDICO': formData.medico,
+        'LABORATORIO': formData.laboratorio || '',
+        'Laboratório': formData.laboratorio || '',
+        'LAB': formData.laboratorio || '',
+        'laboratorio': formData.laboratorio || '',
+        'MEDICO': formData.medico || '',
+        'Médico': formData.medico || '',
+        'medico': formData.medico || '',
         'DATA  DA VENDA': secNormDate.brDate,
         'DATA DA VENDA': secNormDate.brDate,
         'DATA_VENDA': secNormDate.brDate,
@@ -866,46 +1057,60 @@ const EditOSModal = ({
         timestamp: secNormDate.timestamp,
         hora: secNormDate.timeStr,
         HORA: secNormDate.timeStr,
-        'DATA ENTREGA ÓCULOS': formData.dataEntrega,
-        'DATA_ENTREGA': formData.dataEntrega,
+        'DATA ENTREGA ÓCULOS': formData.dataEntrega || '',
+        'DATA_ENTREGA': formData.dataEntrega || '',
+        'PREVISAO_ENTREGA': formData.dataEntrega || '',
+        'Previsão Entrega': formData.dataEntrega || '',
+        'dataEntrega': formData.dataEntrega || '',
         'VALOR TOTAL': '0,00',
         'VALOR': '0,00',
         'VALOR DA VENDA': '0,00',
+        'VALOR_TOTAL': '0,00',
+        'Valor': '0,00',
+        'valorTotal': '0,00',
         'VALOR ENTRADA': '0,00',
         'SINAL': '0,00',
+        'ENTRADA': '0,00',
+        'valorEntrada': '0,00',
         'RESTANTE': '0,00',
+        'VALOR RESTANTE': '0,00',
+        'restante': '0,00',
         'FORMAS_PAGAMENTO': osData['FORMAS_PAGAMENTO'] || `Cobrança Unificada (Venda #${osData.saleId || ''})`,
         'FORMA_PAGTO': osData['FORMA_PAGTO'] || `Cobrança Unificada (Venda #${osData.saleId || ''})`,
-        'OD_ESF': formData.odEsf,
-        'OD_CIL': formData.odCil,
-        'OD_EIXO': formData.odEixo,
-        'OD_DNP': formData.odDnp,
-        'OD_ALT': formData.odAlt,
-        'OD_DP': formData.odDp || '',
-        'OD_OPA': formData.odOpa || '',
-        'OE_ESF': formData.oeEsf,
-        'OE_CIL': formData.oeCil,
-        'OE_EIXO': formData.oeEixo,
-        'OE_DNP': formData.oeDnp,
-        'OE_ALT': formData.oeAlt,
-        'OE_DP': formData.oeDp || '',
-        'OE_OPA': formData.oeOpa || '',
-        'OD_PERTO_ESF': formData.odPertoEsf,
-        'OD_PERTO_CIL': formData.odPertoCil,
-        'OD_PERTO_EIXO': formData.odPertoEixo,
-        'OD_PERTO_DNP': formData.odPertoDnp,
-        'OD_PERTO_ALT': formData.odPertoAlt,
-        'OD_PERTO_DP': formData.odPertoDp || '',
-        'OD_PERTO_OPA': formData.odPertoOpa || '',
-        'OE_PERTO_ESF': formData.oePertoEsf,
-        'OE_PERTO_CIL': formData.oePertoCil,
-        'OE_PERTO_EIXO': formData.oePertoEixo,
-        'OE_PERTO_DNP': formData.oePertoDnp,
-        'OE_PERTO_ALT': formData.oePertoAlt,
-        'OE_PERTO_DP': formData.oePertoDp || '',
-        'OE_PERTO_OPA': formData.oePertoOpa || '',
-        'ADICAO': formData.adicao,
-        'OBSERVACOES': formData.observacoes,
+        'DIOPTRIA': secDioptriaStr,
+        'OD_ESF': formData.odEsf || '', 'odEsf': formData.odEsf || '',
+        'OD_CIL': formData.odCil || '', 'odCil': formData.odCil || '',
+        'OD_EIXO': formData.odEixo || '', 'odEixo': formData.odEixo || '',
+        'OD_DNP': formData.odDnp || '', 'odDnp': formData.odDnp || '',
+        'OD_ALT': formData.odAlt || '', 'odAlt': formData.odAlt || '',
+        'OD_DP': formData.odDp || '', 'odDp': formData.odDp || '',
+        'OD_OPA': formData.odOpa || '', 'odOpa': formData.odOpa || '',
+        'OE_ESF': formData.oeEsf || '', 'oeEsf': formData.oeEsf || '',
+        'OE_CIL': formData.oeCil || '', 'oeCil': formData.oeCil || '',
+        'OE_EIXO': formData.oeEixo || '', 'oeEixo': formData.oeEixo || '',
+        'OE_DNP': formData.oeDnp || '', 'oeDnp': formData.oeDnp || '',
+        'OE_ALT': formData.oeAlt || '', 'oeAlt': formData.oeAlt || '',
+        'OE_DP': formData.oeDp || '', 'oeDp': formData.oeDp || '',
+        'OE_OPA': formData.oeOpa || '', 'oeOpa': formData.oeOpa || '',
+        'OD_PERTO_ESF': formData.odPertoEsf || '', 'odPertoEsf': formData.odPertoEsf || '',
+        'OD_PERTO_CIL': formData.odPertoCil || '', 'odPertoCil': formData.odPertoCil || '',
+        'OD_PERTO_EIXO': formData.odPertoEixo || '', 'odPertoEixo': formData.odPertoEixo || '',
+        'OD_PERTO_DNP': formData.odPertoDnp || '', 'odPertoDnp': formData.odPertoDnp || '',
+        'OD_PERTO_ALT': formData.odPertoAlt || '', 'odPertoAlt': formData.odPertoAlt || '',
+        'OD_PERTO_DP': formData.odPertoDp || '', 'odPertoDp': formData.odPertoDp || '',
+        'OD_PERTO_OPA': formData.odPertoOpa || '', 'odPertoOpa': formData.odPertoOpa || '',
+        'OE_PERTO_ESF': formData.oePertoEsf || '', 'oePertoEsf': formData.oePertoEsf || '',
+        'OE_PERTO_CIL': formData.oePertoCil || '', 'oePertoCil': formData.oePertoCil || '',
+        'OE_PERTO_EIXO': formData.oePertoEixo || '', 'oePertoEixo': formData.oePertoEixo || '',
+        'OE_PERTO_DNP': formData.oePertoDnp || '', 'oePertoDnp': formData.oePertoDnp || '',
+        'OE_PERTO_ALT': formData.oePertoAlt || '', 'oePertoAlt': formData.oePertoAlt || '',
+        'OE_PERTO_DP': formData.oePertoDp || '', 'oePertoDp': formData.oePertoDp || '',
+        'OE_PERTO_OPA': formData.oePertoOpa || '', 'oePertoOpa': formData.oePertoOpa || '',
+        'ADICAO': formData.adicao || '', 'adicao': formData.adicao || '', 'ADIÇÃO': formData.adicao || '',
+        'OBSERVACOES': formData.observacoes || '',
+        'OBS': formData.observacoes || '',
+        'Observações': formData.observacoes || '',
+        'observacoes': formData.observacoes || '',
         'RECEITA_FOTO': formData.fotoReceita || '',
         'FOTO_RECEITA': '',
         'Foto da Receita': '',
@@ -991,8 +1196,26 @@ const EditOSModal = ({
       !osData['STATUS_OS']
     );
 
-    const finalStatusOS = wasAwaitingConfirmation ? 'Ajustada / Editada' : (osData['STATUS_OS'] || osData['SITUAÇÃO'] || 'No Laboratório');
-    const finalCorSemaforo = wasAwaitingConfirmation ? 'Roxo' : (osData['COR_SEMAFORO'] || (finalStatusOS === 'Entregue' ? 'Verde' : 'Vermelho'));
+    const originalPrimaryStatus = osData['STATUS_OS'] || osData['SITUAÇÃO'] || 'No Laboratório';
+    const userChangedPrimaryStatus = Boolean(formData.status && formData.status !== originalPrimaryStatus);
+    const finalStatusOS = userChangedPrimaryStatus
+      ? formData.status
+      : (wasAwaitingConfirmation ? 'Ajustada / Editada' : originalPrimaryStatus);
+    const finalCorSemaforo = finalStatusOS === 'Entregue'
+      ? 'Verde'
+      : finalStatusOS === 'Pendente de Correção'
+      ? 'Amarelo'
+      : finalStatusOS === 'Ajustada / Editada'
+      ? 'Roxo'
+      : finalStatusOS === 'Aguardando Confirmação'
+      ? 'Azul'
+      : 'Vermelho';
+
+    const finalFormasText = isCortesiaEdit
+      ? '🎁 Cortesia (100% Desconto)'
+      : effectivePayments.map(p => p.texto).join(' + ');
+    const primarySyncedItems = buildSyncedEditedItems(osData, formData, discountCalc.subtotal || totalVal, isCortesiaEdit);
+    const primaryDioptriaStr = buildDioptriaSummaryString(formData);
 
     const updatedRow = {
       ...osData,
@@ -1008,9 +1231,11 @@ const EditOSModal = ({
       'osNumero': finalNumeroOS,
       'os': finalNumeroOS,
       'allLinkedOS': updatedLinkedOS,
-      // OS ajustada assume Roxo 🟣 (diferente de Azul 🔵) para fácil visualização na Gestão de OS
+      // OS ajustada assume Roxo 🟣 (diferente de Azul 🔵) para fácil visualização na Gestão de OS, respeitando alteração explícita de status
       'STATUS_OS': finalStatusOS,
       'SITUAÇÃO': finalStatusOS,
+      'STATUS': finalStatusOS,
+      'status': finalStatusOS,
       'COR_SEMAFORO': finalCorSemaforo,
       'FOI_AJUSTADA': true,
       'AJUSTE_REALIZADO': true,
@@ -1034,19 +1259,31 @@ const EditOSModal = ({
       'CLIENTE_BENEFICIARIO': formData.pacienteNome || '',
       'nomePessoa': formData.pacienteNome || '',
       'beneficiario': formData.pacienteNome || '',
-      'ARMAÇÃO': formData.armacao,
-      'LENTE': formData.lente,
-      'PRODUTO': formData.lente ? `${formData.armacao || 'Armação'} + ${formData.lente}` : (formData.armacao || osData['PRODUTO'] || 'Óculos Completo'),
+      'ARMAÇÃO': formData.armacao || '',
+      'Armação': formData.armacao || '',
+      'armacao': formData.armacao || '',
+      'LENTE': formData.lente || '',
+      'Lente': formData.lente || '',
+      'lente': formData.lente || '',
+      'PRODUTO': [formData.armacao, formData.lente].filter(Boolean).join(' + ') || 'Óculos Completo',
+      'Produto': [formData.armacao, formData.lente].filter(Boolean).join(' + ') || 'Óculos Completo',
       'COR': formData.cor || '',
+      'Cor': formData.cor || '',
       'cor': formData.cor || '',
       'MATERIAL': formData.material || '',
+      'Material': formData.material || '',
       'material': formData.material || '',
       'TRATAMENTO': formData.tratamento || '',
+      'Tratamento': formData.tratamento || '',
       'tratamento': formData.tratamento || '',
       'REFERENCIA_SKU': formData.referenciaSku || '',
       'referenciaSku': formData.referenciaSku || '',
+      'CODIGO': formData.referenciaSku || '',
       'DETALHES': formData.detalhes || '',
       'detalhes': formData.detalhes || '',
+      'DETALHES_PRODUTO': formData.detalhes || '',
+      'DETALHE DO PRODUTO': formData.detalhes || '',
+      ...(primarySyncedItems.length > 0 ? { itens: primarySyncedItems, ITENS_JSON: JSON.stringify(primarySyncedItems) } : {}),
       'BOLETO_TITULAR_TIPO': formData.boletoTitularType || formData.boletoTitularTipo || 'cliente',
       'boletoTitularTipo': formData.boletoTitularType || formData.boletoTitularTipo || 'cliente',
       'BOLETO_PAGADOR_NOME': titularPagadorName,
@@ -1101,8 +1338,13 @@ const EditOSModal = ({
       'Responsável TikTok': formData.responsavelTiktok || '',
       'responsavelTiktok': formData.responsavelTiktok || '',
       'RESPONSAVEL_TIKTOK': formData.responsavelTiktok || '',
-      'LABORATORIO': formData.laboratorio,
-      'MEDICO': formData.medico,
+      'LABORATORIO': formData.laboratorio || '',
+      'Laboratório': formData.laboratorio || '',
+      'LAB': formData.laboratorio || '',
+      'laboratorio': formData.laboratorio || '',
+      'MEDICO': formData.medico || '',
+      'Médico': formData.medico || '',
+      'medico': formData.medico || '',
       'DATA  DA VENDA': normDate.brDate,
       'DATA DA VENDA': normDate.brDate,
       'DATA_VENDA': normDate.brDate,
@@ -1116,16 +1358,23 @@ const EditOSModal = ({
       timestamp: normDate.timestamp,
       hora: normDate.timeStr,
       HORA: normDate.timeStr,
-      'DATA ENTREGA ÓCULOS': formData.dataEntrega,
-      'DATA_ENTREGA': formData.dataEntrega,
+      'DATA ENTREGA ÓCULOS': formData.dataEntrega || '',
+      'DATA_ENTREGA': formData.dataEntrega || '',
+      'PREVISAO_ENTREGA': formData.dataEntrega || '',
+      'Previsão Entrega': formData.dataEntrega || '',
+      'dataEntrega': formData.dataEntrega || '',
       'VALOR TOTAL': formatMoney(totalVal),
       'VALOR': formatMoney(totalVal),
       'VALOR DA VENDA': formatMoney(totalVal),
+      'VALOR_TOTAL': formatMoney(totalVal),
+      'Valor': formatMoney(totalVal),
       'valorTotal': formatMoney(totalVal),
       'VALOR ENTRADA': formatMoney(entradaFinal),
       'SINAL': formatMoney(entradaFinal),
+      'ENTRADA': formatMoney(entradaFinal),
       'valorEntrada': formatMoney(entradaFinal),
       'RESTANTE': formatMoney(restanteFinal),
+      'VALOR RESTANTE': formatMoney(restanteFinal),
       'restante': formatMoney(restanteFinal),
       'SUBTOTAL': discountCalc.subtotal || totalVal,
       'subtotal': discountCalc.subtotal || totalVal,
@@ -1143,41 +1392,50 @@ const EditOSModal = ({
       'formaPagamentoEntrada': isCortesiaEdit ? '' : finalFormaEntrada,
       'FORMA_RESTANTE': isCortesiaEdit ? '' : finalFormaRestante,
       'formaPagamentoRestante': isCortesiaEdit ? '' : finalFormaRestante,
-      'FORMAS_PAGAMENTO': isCortesiaEdit ? '🎁 Cortesia (100% Desconto)' : effectivePayments.map(p => p.texto).join(' + '),
-      'FORMA_PAGTO': isCortesiaEdit ? '🎁 Cortesia (100% Desconto)' : effectivePayments.map(p => p.texto).join(' + '),
+      'FORMAS_PAGAMENTO': finalFormasText,
+      'FORMA_PAGTO': finalFormasText,
+      'FORMA DE PAGAMENTO': finalFormasText,
+      'FORMA_PAGAMENTO': finalFormasText,
+      'MEIO_PAGAMENTO': finalFormasText,
+      'FORMA': finalFormasText,
+      'formasPagamento': finalFormasText,
       'PARCELAS_JSON': JSON.stringify(isCortesiaEdit ? [] : allBoletoParcelas),
       'parcelas': isCortesiaEdit ? [] : allBoletoParcelas,
       'payments': isCortesiaEdit ? [] : effectivePayments,
-      'OD_ESF': formData.odEsf,
-      'OD_CIL': formData.odCil,
-      'OD_EIXO': formData.odEixo,
-      'OD_DNP': formData.odDnp,
-      'OD_ALT': formData.odAlt,
-      'OD_DP': formData.odDp || '',
-      'OD_OPA': formData.odOpa || '',
-      'OE_ESF': formData.oeEsf,
-      'OE_CIL': formData.oeCil,
-      'OE_EIXO': formData.oeEixo,
-      'OE_DNP': formData.oeDnp,
-      'OE_ALT': formData.oeAlt,
-      'OE_DP': formData.oeDp || '',
-      'OE_OPA': formData.oeOpa || '',
-      'OD_PERTO_ESF': formData.odPertoEsf,
-      'OD_PERTO_CIL': formData.odPertoCil,
-      'OD_PERTO_EIXO': formData.odPertoEixo,
-      'OD_PERTO_DNP': formData.odPertoDnp,
-      'OD_PERTO_ALT': formData.odPertoAlt,
-      'OD_PERTO_DP': formData.odPertoDp || '',
-      'OD_PERTO_OPA': formData.odPertoOpa || '',
-      'OE_PERTO_ESF': formData.oePertoEsf,
-      'OE_PERTO_CIL': formData.oePertoCil,
-      'OE_PERTO_EIXO': formData.oePertoEixo,
-      'OE_PERTO_DNP': formData.oePertoDnp,
-      'OE_PERTO_ALT': formData.oePertoAlt,
-      'OE_PERTO_DP': formData.oePertoDp || '',
-      'OE_PERTO_OPA': formData.oePertoOpa || '',
-      'ADICAO': formData.adicao,
-      'OBSERVACOES': formData.observacoes,
+      'DIOPTRIA': primaryDioptriaStr,
+      'OD_ESF': formData.odEsf || '', 'odEsf': formData.odEsf || '',
+      'OD_CIL': formData.odCil || '', 'odCil': formData.odCil || '',
+      'OD_EIXO': formData.odEixo || '', 'odEixo': formData.odEixo || '',
+      'OD_DNP': formData.odDnp || '', 'odDnp': formData.odDnp || '',
+      'OD_ALT': formData.odAlt || '', 'odAlt': formData.odAlt || '',
+      'OD_DP': formData.odDp || '', 'odDp': formData.odDp || '',
+      'OD_OPA': formData.odOpa || '', 'odOpa': formData.odOpa || '',
+      'OE_ESF': formData.oeEsf || '', 'oeEsf': formData.oeEsf || '',
+      'OE_CIL': formData.oeCil || '', 'oeCil': formData.oeCil || '',
+      'OE_EIXO': formData.oeEixo || '', 'oeEixo': formData.oeEixo || '',
+      'OE_DNP': formData.oeDnp || '', 'oeDnp': formData.oeDnp || '',
+      'OE_ALT': formData.oeAlt || '', 'oeAlt': formData.oeAlt || '',
+      'OE_DP': formData.oeDp || '', 'oeDp': formData.oeDp || '',
+      'OE_OPA': formData.oeOpa || '', 'oeOpa': formData.oeOpa || '',
+      'OD_PERTO_ESF': formData.odPertoEsf || '', 'odPertoEsf': formData.odPertoEsf || '',
+      'OD_PERTO_CIL': formData.odPertoCil || '', 'odPertoCil': formData.odPertoCil || '',
+      'OD_PERTO_EIXO': formData.odPertoEixo || '', 'odPertoEixo': formData.odPertoEixo || '',
+      'OD_PERTO_DNP': formData.odPertoDnp || '', 'odPertoDnp': formData.odPertoDnp || '',
+      'OD_PERTO_ALT': formData.odPertoAlt || '', 'odPertoAlt': formData.odPertoAlt || '',
+      'OD_PERTO_DP': formData.odPertoDp || '', 'odPertoDp': formData.odPertoDp || '',
+      'OD_PERTO_OPA': formData.odPertoOpa || '', 'odPertoOpa': formData.odPertoOpa || '',
+      'OE_PERTO_ESF': formData.oePertoEsf || '', 'oePertoEsf': formData.oePertoEsf || '',
+      'OE_PERTO_CIL': formData.oePertoCil || '', 'oePertoCil': formData.oePertoCil || '',
+      'OE_PERTO_EIXO': formData.oePertoEixo || '', 'oePertoEixo': formData.oePertoEixo || '',
+      'OE_PERTO_DNP': formData.oePertoDnp || '', 'oePertoDnp': formData.oePertoDnp || '',
+      'OE_PERTO_ALT': formData.oePertoAlt || '', 'oePertoAlt': formData.oePertoAlt || '',
+      'OE_PERTO_DP': formData.oePertoDp || '', 'oePertoDp': formData.oePertoDp || '',
+      'OE_PERTO_OPA': formData.oePertoOpa || '', 'oePertoOpa': formData.oePertoOpa || '',
+      'ADICAO': formData.adicao || '', 'adicao': formData.adicao || '', 'ADIÇÃO': formData.adicao || '',
+      'OBSERVACOES': formData.observacoes || '',
+      'OBS': formData.observacoes || '',
+      'Observações': formData.observacoes || '',
+      'observacoes': formData.observacoes || '',
       'RECEITA_FOTO': formData.fotoReceita || '',
       'FOTO_RECEITA': '',
       'Foto da Receita': '',

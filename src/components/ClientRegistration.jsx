@@ -2675,15 +2675,17 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
         }}
         clientHistory={salesData.filter(sale => isSameClient(profileClientData, sale))}
         receberData={receberData}
+        data={data}
         onUpdateRow={onUpdateRow}
         onDeleteRow={onDeleteRow}
         onAddRow={onAddRow}
         onUpdateSale={(oldSale, updatedSale) => {
           if (onUpdateSale) {
-            onUpdateSale(oldSale, updatedSale);
+            return onUpdateSale(oldSale, updatedSale);
           } else if (onUpdateRow) {
-            onUpdateRow('Registro_Vendas', oldSale, updatedSale);
+            return onUpdateRow('Registro_Vendas', oldSale, updatedSale);
           }
+          return null;
         }}
         onUpdateStatus={(newStatus) => {
           if (onUpdateClient && profileClientData) {

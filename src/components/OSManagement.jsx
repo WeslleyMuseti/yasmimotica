@@ -626,7 +626,11 @@ const OSManagement = ({
 
   const handleSaveEditedOS = async (finalizedRow) => {
     if (!editingOrder) return;
-    const rawSale = editingOrder.raw || editingOrder;
+    const rawSaleBase = editingOrder.raw || editingOrder;
+    const liveSalesPool = salesData.length > 0 ? salesData : (data?.['Registro_Vendas'] || data?.['BD MARKETING'] || []);
+    const rawSale = (rawSaleBase?.id && Array.isArray(liveSalesPool)
+      ? liveSalesPool.find(s => s && (s.id === rawSaleBase.id || s._id === rawSaleBase.id))
+      : null) || rawSaleBase;
     const sheetName = data?.['Registro_Vendas'] ? 'Registro_Vendas' : 'BD MARKETING';
 
     // 1. Sincronização segura de duplicatas em CONTAS_RECEBER vinculadas a esta OS
@@ -1029,9 +1033,13 @@ const OSManagement = ({
       }
     }
 
-    // 4. Salva a linha da OS atualizada
+    // 4. Salva a linha da OS atualizada e valida o retorno real antes de fechar o modal
     if (onUpdateRow) {
-      await onUpdateRow(sheetName, rawSale, finalizedRow);
+      const saveRes = await onUpdateRow(sheetName, rawSale, finalizedRow);
+      if (saveRes && saveRes.ok === false) {
+        alert(`Não foi possível salvar as alterações da OS: ${saveRes.error || 'erro ao gravar no banco de dados.'}`);
+        return;
+      }
     }
     setEditingOrder(null);
     const osNum = finalizedRow['OS DA VENDA'] || finalizedRow['OS'] || finalizedRow.numeroOS || 'Atualizada';
@@ -1278,7 +1286,25 @@ const OSManagement = ({
       const oeDp = sale["OE_DP"] || sale["oeDp"] || "";
       const oeOpa = sale["OE_OPA"] || sale["oeOpa"] || "";
 
+      const odPertoEsf = sale["OD_PERTO_ESF"] || sale["odPertoEsf"] || "";
+      const odPertoCil = sale["OD_PERTO_CIL"] || sale["odPertoCil"] || "";
+      const odPertoEixo = sale["OD_PERTO_EIXO"] || sale["odPertoEixo"] || "";
+      const odPertoDnp = sale["OD_PERTO_DNP"] || sale["odPertoDnp"] || "";
+      const odPertoAlt = sale["OD_PERTO_ALT"] || sale["odPertoAlt"] || "";
+      const odPertoDp = sale["OD_PERTO_DP"] || sale["odPertoDp"] || "";
+      const odPertoOpa = sale["OD_PERTO_OPA"] || sale["odPertoOpa"] || "";
+
+      const oePertoEsf = sale["OE_PERTO_ESF"] || sale["oePertoEsf"] || "";
+      const oePertoCil = sale["OE_PERTO_CIL"] || sale["oePertoCil"] || "";
+      const oePertoEixo = sale["OE_PERTO_EIXO"] || sale["oePertoEixo"] || "";
+      const oePertoDnp = sale["OE_PERTO_DNP"] || sale["oePertoDnp"] || "";
+      const oePertoAlt = sale["OE_PERTO_ALT"] || sale["oePertoAlt"] || "";
+      const oePertoDp = sale["OE_PERTO_DP"] || sale["oePertoDp"] || "";
+      const oePertoOpa = sale["OE_PERTO_OPA"] || sale["oePertoOpa"] || "";
+
       const adicao = sale["ADICAO"] || sale["adicao"] || sale["ADIÇÃO"] || (allowCliRxFb ? (matchedClient?.["ADICAO"] || matchedClient?.["adicao"] || "") : "");
+      const observacoes = sale["OBSERVACOES"] || sale["OBS"] || sale["Observações"] || sale["observacoes"] || "";
+      const fotoReceita = sale["RECEITA_FOTO"] || sale["FOTO_RECEITA"] || sale["Foto da Receita"] || sale["fotoReceita"] || matchedClient?.["Foto da Receita"] || matchedClient?.["RECEITA_FOTO"] || "";
       const laboratorio = sale["LABORATORIO"] || sale["Laboratório"] || sale["LAB"] || "";
       const deadlineInfo = getDeadlineInfo(dtEntrega, status);
 
@@ -1403,7 +1429,23 @@ const OSManagement = ({
         oeAlt,
         oeDp,
         oeOpa,
+        odPertoEsf,
+        odPertoCil,
+        odPertoEixo,
+        odPertoDnp,
+        odPertoAlt,
+        odPertoDp,
+        odPertoOpa,
+        oePertoEsf,
+        oePertoCil,
+        oePertoEixo,
+        oePertoDnp,
+        oePertoAlt,
+        oePertoDp,
+        oePertoOpa,
         adicao,
+        observacoes,
+        fotoReceita,
         laboratorio,
         deadlineInfo,
         clientData: matchedClient,
@@ -2392,11 +2434,34 @@ const OSManagement = ({
     e.preventDefault();
     if (!labModalOrder) return;
     
-    // Atualizar dados na OS atual
+    // Atualizar dados na OS atual sincronizando aliases e DIOPTRIA
     const order = labModalOrder;
+    const labDioptriaParts = [];
+    if (labFormData.OD_ESF || labFormData.OD_CIL) labDioptriaParts.push(`OD: ${labFormData.OD_ESF || '0.00'}/${labFormData.OD_CIL || '0.00'}`);
+    if (labFormData.OE_ESF || labFormData.OE_CIL) labDioptriaParts.push(`OE: ${labFormData.OE_ESF || '0.00'}/${labFormData.OE_CIL || '0.00'}`);
+    if (labFormData.ADICAO) labDioptriaParts.push(`AD: ${labFormData.ADICAO}`);
     const updatedRaw = {
       ...order.raw,
-      ...labFormData
+      ...labFormData,
+      Laboratório: labFormData.LABORATORIO || '',
+      laboratorio: labFormData.LABORATORIO || '',
+      odEsf: labFormData.OD_ESF || '',
+      odCil: labFormData.OD_CIL || '',
+      odEixo: labFormData.OD_EIXO || '',
+      odDnp: labFormData.OD_DNP || '',
+      odAlt: labFormData.OD_ALT || '',
+      oeEsf: labFormData.OE_ESF || '',
+      oeCil: labFormData.OE_CIL || '',
+      oeEixo: labFormData.OE_EIXO || '',
+      oeDnp: labFormData.OE_DNP || '',
+      oeAlt: labFormData.OE_ALT || '',
+      adicao: labFormData.ADICAO || '',
+      ponteAro: labFormData.PONTE_ARO || '',
+      diagonalMaior: labFormData.DIAGONAL_MAIOR || '',
+      alturaVertical: labFormData.ALTURA_VERTICAL || '',
+      ponte: labFormData.PONTE || '',
+      aro: labFormData.ARO || '',
+      DIOPTRIA: labDioptriaParts.join(' ') || order.raw?.DIOPTRIA || ''
     };
     
     const salesSheetName = data?.['Registro_Vendas'] ? 'Registro_Vendas' : 'BD MARKETING';
@@ -2433,32 +2498,45 @@ const OSManagement = ({
       medico: updatedRaw["MEDICO"] || "",
       lente: order.lente || updatedRaw["LENTE"] || "",
       armacao: order.armacao || updatedRaw["ARMAÇÃO"] || "",
+      cor: order.cor || updatedRaw["COR"] || "",
+      material: order.material || updatedRaw["MATERIAL"] || "",
+      tratamento: order.tratamento || updatedRaw["TRATAMENTO"] || "",
+      referenciaSku: order.referenciaSku || updatedRaw["REFERENCIA_SKU"] || "",
+      detalhes: order.detalhes || updatedRaw["DETALHES"] || "",
       valorTotal: order.valorTotal,
       valorEntrada: updatedRaw["VALOR ENTRADA"] || "0,00",
       restante: updatedRaw["RESTANTE"] || "0,00",
       dataEntrega: order.dtEntrega,
       formasPagamento: cleanBoletoDisplay(updatedRaw["FORMAS_PAGAMENTO"] || updatedRaw["MEIO_PAGAMENTO"] || ""),
-      observacoes: updatedRaw["OBSERVACOES"] || order.obsEntrega || "",
+      observacoes: updatedRaw["OBSERVACOES"] || order.observacoes || order.obsEntrega || "",
       odEsf: updatedRaw["OD_ESF"] || "",
       odCil: updatedRaw["OD_CIL"] || "",
       odEixo: updatedRaw["OD_EIXO"] || "",
       odDnp: updatedRaw["OD_DNP"] || "",
       odAlt: updatedRaw["OD_ALT"] || "",
+      odDp: updatedRaw["OD_DP"] || order.odDp || "",
+      odOpa: updatedRaw["OD_OPA"] || order.odOpa || "",
       oeEsf: updatedRaw["OE_ESF"] || "",
       oeCil: updatedRaw["OE_CIL"] || "",
       oeEixo: updatedRaw["OE_EIXO"] || "",
       oeDnp: updatedRaw["OE_DNP"] || "",
       oeAlt: updatedRaw["OE_ALT"] || "",
+      oeDp: updatedRaw["OE_DP"] || order.oeDp || "",
+      oeOpa: updatedRaw["OE_OPA"] || order.oeOpa || "",
       odPertoEsf: updatedRaw["OD_PERTO_ESF"] || "",
       odPertoCil: updatedRaw["OD_PERTO_CIL"] || "",
       odPertoEixo: updatedRaw["OD_PERTO_EIXO"] || "",
       odPertoDnp: updatedRaw["OD_PERTO_DNP"] || "",
       odPertoAlt: updatedRaw["OD_PERTO_ALT"] || "",
+      odPertoDp: updatedRaw["OD_PERTO_DP"] || order.odPertoDp || "",
+      odPertoOpa: updatedRaw["OD_PERTO_OPA"] || order.odPertoOpa || "",
       oePertoEsf: updatedRaw["OE_PERTO_ESF"] || "",
       oePertoCil: updatedRaw["OE_PERTO_CIL"] || "",
       oePertoEixo: updatedRaw["OE_PERTO_EIXO"] || "",
       oePertoDnp: updatedRaw["OE_PERTO_DNP"] || "",
       oePertoAlt: updatedRaw["OE_PERTO_ALT"] || "",
+      oePertoDp: updatedRaw["OE_PERTO_DP"] || order.oePertoDp || "",
+      oePertoOpa: updatedRaw["OE_PERTO_OPA"] || order.oePertoOpa || "",
       adicao: updatedRaw["ADICAO"] || "",
       ponteAro: updatedRaw["PONTE_ARO"] || "",
       diagonalMaior: updatedRaw["DIAGONAL_MAIOR"] || "",
@@ -3464,10 +3542,19 @@ const OSManagement = ({
               const statusConf = OS_STATUS_CONFIG[order.status] || OS_STATUS_CONFIG["No Laboratório"];
               const isCollapsed = Boolean(collapsedOrders[order.id]);
               const hasDetailedDioptria = Boolean(
-                order.odEsf || order.odCil || order.odEixo || 
-                order.oeEsf || order.oeCil || order.oeEixo || 
+                order.odEsf || order.odCil || order.odEixo || order.odDnp || order.odAlt || order.odDp || order.odOpa ||
+                order.oeEsf || order.oeCil || order.oeEixo || order.oeDnp || order.oeAlt || order.oeDp || order.oeOpa ||
+                order.odPertoEsf || order.odPertoCil || order.oePertoEsf || order.oePertoCil ||
                 order.adicao
               );
+              const hasPertoDioptria = Boolean(
+                order.odPertoEsf || order.odPertoCil || order.odPertoEixo || order.odPertoDnp || order.odPertoAlt || order.odPertoDp || order.odPertoOpa ||
+                order.oePertoEsf || order.oePertoCil || order.oePertoEixo || order.oePertoDnp || order.oePertoAlt || order.oePertoDp || order.oePertoOpa
+              );
+              const hasFrameMeasures = Boolean(order.ponteAro || order.diagonalMaior || order.alturaVertical || order.ponte || order.aro);
+              const orderDescontoVal = parseCurrency(order.desconto);
+              const orderSubtotalVal = parseCurrency(order.subtotal);
+              const orderDescontoPct = Number(order.descontoPercentual || 0);
 
               return (
                 <div 
@@ -3518,6 +3605,20 @@ const OSManagement = ({
                             title={`Voucher utilizado: ${order.voucher}${order.descontoVoucher ? ` | Desconto: R$ ${formatMoney(order.descontoVoucher)}` : ''}`}
                           >
                             <span>🎟️</span> Voucher: {order.voucher} {parseCurrency(order.descontoVoucher) > 0 ? `(-R$ ${formatMoney(order.descontoVoucher)})` : ''}
+                          </span>
+                        )}
+                        {order.isCortesia ? (
+                          <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-pink-500/20 text-pink-200 border border-pink-500/40 flex items-center gap-1 shadow-xs">
+                            <span>🎁</span> Cortesia (100%)
+                          </span>
+                        ) : orderDescontoVal > 0 ? (
+                          <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-pink-500/15 text-pink-300 border border-pink-500/35 flex items-center gap-1 shadow-xs">
+                            <span>🏷️</span> Desc: -R$ {formatMoney(orderDescontoVal)}{orderDescontoPct > 0 ? ` (${orderDescontoPct}%)` : ''}
+                          </span>
+                        ) : null}
+                        {order.fotoReceita && (
+                          <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/35 flex items-center gap-1 shadow-xs">
+                            <span>📄</span> Receita
                           </span>
                         )}
                         {order.boletoTitularTipo && (
@@ -4231,37 +4332,80 @@ const OSManagement = ({
                         </div>
 
                         {hasDetailedDioptria ? (
-                          <div className="overflow-x-auto">
-                            <table className="w-full text-center text-[11px] font-mono border-collapse">
-                              <thead>
-                                <tr className="text-[9px] uppercase tracking-wider text-slate-400 bg-white/5">
-                                  <th className="py-1 px-1 text-left">Olho</th>
-                                  <th className="py-1 px-1">Esf</th>
-                                  <th className="py-1 px-1">Cil</th>
-                                  <th className="py-1 px-1">Eixo</th>
-                                  <th className="py-1 px-1">DNP</th>
-                                  <th className="py-1 px-1">Alt</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-white/5">
-                                <tr className="hover:bg-white/[0.02]">
-                                  <td className="py-1 px-1 text-left font-bold text-cyan-300">OD</td>
-                                  <td className="py-1 px-1 text-white font-bold">{order.odEsf || '—'}</td>
-                                  <td className="py-1 px-1 text-slate-300">{order.odCil || '—'}</td>
-                                  <td className="py-1 px-1 text-slate-300">{order.odEixo ? `${order.odEixo}°` : '—'}</td>
-                                  <td className="py-1 px-1 text-slate-300">{order.odDnp || '—'}</td>
-                                  <td className="py-1 px-1 text-slate-300">{order.odAlt || '—'}</td>
-                                </tr>
-                                <tr className="hover:bg-white/[0.02]">
-                                  <td className="py-1 px-1 text-left font-bold text-cyan-300">OE</td>
-                                  <td className="py-1 px-1 text-white font-bold">{order.oeEsf || '—'}</td>
-                                  <td className="py-1 px-1 text-slate-300">{order.oeCil || '—'}</td>
-                                  <td className="py-1 px-1 text-slate-300">{order.oeEixo ? `${order.oeEixo}°` : '—'}</td>
-                                  <td className="py-1 px-1 text-slate-300">{order.oeDnp || '—'}</td>
-                                  <td className="py-1 px-1 text-slate-300">{order.oeAlt || '—'}</td>
-                                </tr>
-                              </tbody>
-                            </table>
+                          <div className="space-y-2">
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-center text-[10.5px] font-mono border-collapse">
+                                <thead>
+                                  <tr className="text-[8.5px] uppercase tracking-wider text-slate-400 bg-white/5">
+                                    <th className="py-1 px-1 text-left">Longe</th>
+                                    <th className="py-1 px-0.5">Esf</th>
+                                    <th className="py-1 px-0.5">Cil</th>
+                                    <th className="py-1 px-0.5">Eixo</th>
+                                    <th className="py-1 px-0.5">DNP</th>
+                                    <th className="py-1 px-0.5">Alt</th>
+                                    {(order.odDp || order.oeDp) && <th className="py-1 px-0.5">DP</th>}
+                                    {(order.odOpa || order.oeOpa) && <th className="py-1 px-0.5">OPA</th>}
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-white/5">
+                                  <tr className="hover:bg-white/[0.02]">
+                                    <td className="py-1 px-1 text-left font-bold text-cyan-300">OD</td>
+                                    <td className="py-1 px-0.5 text-white font-bold">{order.odEsf || '—'}</td>
+                                    <td className="py-1 px-0.5 text-slate-300">{order.odCil || '—'}</td>
+                                    <td className="py-1 px-0.5 text-slate-300">{order.odEixo ? `${order.odEixo}°` : '—'}</td>
+                                    <td className="py-1 px-0.5 text-slate-300">{order.odDnp || '—'}</td>
+                                    <td className="py-1 px-0.5 text-slate-300">{order.odAlt || '—'}</td>
+                                    {(order.odDp || order.oeDp) && <td className="py-1 px-0.5 text-slate-300">{order.odDp || '—'}</td>}
+                                    {(order.odOpa || order.oeOpa) && <td className="py-1 px-0.5 text-slate-300">{order.odOpa || '—'}</td>}
+                                  </tr>
+                                  <tr className="hover:bg-white/[0.02]">
+                                    <td className="py-1 px-1 text-left font-bold text-cyan-300">OE</td>
+                                    <td className="py-1 px-0.5 text-white font-bold">{order.oeEsf || '—'}</td>
+                                    <td className="py-1 px-0.5 text-slate-300">{order.oeCil || '—'}</td>
+                                    <td className="py-1 px-0.5 text-slate-300">{order.oeEixo ? `${order.oeEixo}°` : '—'}</td>
+                                    <td className="py-1 px-0.5 text-slate-300">{order.oeDnp || '—'}</td>
+                                    <td className="py-1 px-0.5 text-slate-300">{order.oeAlt || '—'}</td>
+                                    {(order.odDp || order.oeDp) && <td className="py-1 px-0.5 text-slate-300">{order.oeDp || '—'}</td>}
+                                    {(order.odOpa || order.oeOpa) && <td className="py-1 px-0.5 text-slate-300">{order.oeOpa || '—'}</td>}
+                                  </tr>
+                                </tbody>
+                              </table>
+                            </div>
+
+                            {hasPertoDioptria && (
+                              <div className="overflow-x-auto pt-1 border-t border-white/5">
+                                <table className="w-full text-center text-[10.5px] font-mono border-collapse">
+                                  <thead>
+                                    <tr className="text-[8.5px] uppercase tracking-wider text-amber-300/80 bg-amber-500/10">
+                                      <th className="py-1 px-1 text-left">Perto</th>
+                                      <th className="py-1 px-0.5">Esf</th>
+                                      <th className="py-1 px-0.5">Cil</th>
+                                      <th className="py-1 px-0.5">Eixo</th>
+                                      <th className="py-1 px-0.5">DNP</th>
+                                      <th className="py-1 px-0.5">Alt</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-white/5">
+                                    <tr>
+                                      <td className="py-1 px-1 text-left font-bold text-amber-300">OD</td>
+                                      <td className="py-1 px-0.5 text-white font-bold">{order.odPertoEsf || '—'}</td>
+                                      <td className="py-1 px-0.5 text-slate-300">{order.odPertoCil || '—'}</td>
+                                      <td className="py-1 px-0.5 text-slate-300">{order.odPertoEixo ? `${order.odPertoEixo}°` : '—'}</td>
+                                      <td className="py-1 px-0.5 text-slate-300">{order.odPertoDnp || '—'}</td>
+                                      <td className="py-1 px-0.5 text-slate-300">{order.odPertoAlt || '—'}</td>
+                                    </tr>
+                                    <tr>
+                                      <td className="py-1 px-1 text-left font-bold text-amber-300">OE</td>
+                                      <td className="py-1 px-0.5 text-white font-bold">{order.oePertoEsf || '—'}</td>
+                                      <td className="py-1 px-0.5 text-slate-300">{order.oePertoCil || '—'}</td>
+                                      <td className="py-1 px-0.5 text-slate-300">{order.oePertoEixo ? `${order.oePertoEixo}°` : '—'}</td>
+                                      <td className="py-1 px-0.5 text-slate-300">{order.oePertoDnp || '—'}</td>
+                                      <td className="py-1 px-0.5 text-slate-300">{order.oePertoAlt || '—'}</td>
+                                    </tr>
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
                           </div>
                         ) : order.dioptria ? (
                           <div className="p-3 bg-black/40 border border-white/5 rounded-xl text-xs font-mono text-cyan-200 space-y-1">
@@ -4271,6 +4415,26 @@ const OSManagement = ({
                         ) : (
                           <div className="p-3 bg-white/[0.02] border border-white/5 rounded-xl text-xs text-slate-400 italic">
                             Sem prescrição detalhada anexada nesta OS
+                          </div>
+                        )}
+                        {hasFrameMeasures && (
+                          <div className="pt-1.5 border-t border-white/5 text-[10px] font-mono text-sky-300/90 flex flex-wrap gap-1.5">
+                            {order.ponteAro && <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20">Ponte+Aro: {order.ponteAro}</span>}
+                            {order.diagonalMaior && <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20">Diag: {order.diagonalMaior}</span>}
+                            {order.alturaVertical && <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20">Alt.V: {order.alturaVertical}</span>}
+                            {order.ponte && <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20">Ponte: {order.ponte}</span>}
+                            {order.aro && <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20">Aro: {order.aro}</span>}
+                          </div>
+                        )}
+                        {order.fotoReceita && (
+                          <div className="pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setAuditImagePreview({ title: `Receita Médica - OS #${order.osNumber}`, url: order.fotoReceita })}
+                              className="w-full px-2.5 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all"
+                            >
+                              <Eye size={12} /> Ver Receita Médica Anexada
+                            </button>
                           </div>
                         )}
                       </div>
@@ -4305,6 +4469,12 @@ const OSManagement = ({
                               )}
                             </div>
                           )}
+                          {order.observacoes && (
+                            <div className="pt-1 text-[11px] text-slate-200 bg-white/[0.03] p-2 rounded-lg border border-white/10">
+                              <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block mb-0.5">Observações da OS:</span>
+                              <p className="leading-snug">{order.observacoes}</p>
+                            </div>
+                          )}
                           {order.obsEntrega && (
                             <div className="pt-1 text-[11px] text-slate-300 italic bg-white/[0.02] p-2 rounded-lg border border-white/5">
                               "{order.obsEntrega}"
@@ -4325,6 +4495,26 @@ const OSManagement = ({
                           </span>
                         </div>
                         <div className="space-y-2 text-xs">
+                          {(order.isCortesia || orderDescontoVal > 0) && (
+                            <div className="p-2 rounded-xl bg-pink-500/10 border border-pink-500/30 space-y-1">
+                              {orderSubtotalVal > 0 && (
+                                <div className="flex justify-between items-center text-[10.5px] text-slate-300">
+                                  <span>Subtotal Bruto:</span>
+                                  <span className="font-mono font-bold">R$ {formatMoney(orderSubtotalVal)}</span>
+                                </div>
+                              )}
+                              <div className="flex justify-between items-center text-[11px]">
+                                <span className="text-pink-300 font-black">
+                                  {order.isCortesia
+                                    ? '🎁 Cortesia (100%):'
+                                    : `🏷️ Desconto${orderDescontoPct > 0 ? ` (${orderDescontoPct}%)` : ''}:`}
+                                </span>
+                                <span className="text-pink-200 font-mono font-black">
+                                  -R$ {formatMoney(order.isCortesia ? (orderDescontoVal || orderSubtotalVal) : orderDescontoVal)}
+                                </span>
+                              </div>
+                            </div>
+                          )}
                           <div className="flex justify-between items-center py-0.5 border-b border-white/5 gap-2">
                             <span className="text-slate-400">Sinal / Entrada:</span>
                             <div className="text-right flex items-center gap-1.5 flex-wrap justify-end">
@@ -4687,6 +4877,19 @@ const OSManagement = ({
                                 </span>
                               </div>
                             )}
+                            {order.isCortesia ? (
+                              <div className="mt-1">
+                                <span className="inline-flex items-center gap-1 text-[9.5px] font-black text-pink-200 bg-pink-500/20 border border-pink-500/40 px-1.5 py-0.5 rounded shadow-2xs">
+                                  🎁 Cortesia (100% Desconto)
+                                </span>
+                              </div>
+                            ) : parseCurrency(order.desconto) > 0 ? (
+                              <div className="mt-1">
+                                <span className="inline-flex items-center gap-1 text-[9.5px] font-black text-pink-300 bg-pink-500/15 border border-pink-500/35 px-1.5 py-0.5 rounded shadow-2xs">
+                                  🏷️ Desc: -R$ {formatMoney(order.desconto)}{Number(order.descontoPercentual || 0) > 0 ? ` (${order.descontoPercentual}%)` : ''}
+                                </span>
+                              </div>
+                            ) : null}
                             {order.formasPagamentoLimpa && (
                               <div className="mt-1.5 pt-1.5 border-t border-white/5">
                                 <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest block mb-0.5">Forma de Pagamento:</span>

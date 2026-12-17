@@ -13681,7 +13681,118 @@ async function runTests() {
     console.log('  ✅ Test 144 Passed: Edições de OS 100% sincronizadas com FLUXO_CAIXA, Histórico do PDV, Fechamento e Ficha Contábil!\n');
   }
 
-  console.log('🎉 ALL 144 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // --- TEST 145: Persistência Definitiva de Edições de OS (Delta Sync Cache, syncOSPaymentDate, Status, Aliases, Itens, Cards e Impressão) ---
+  console.log('Test 145: Persistência definitiva e exibição completa de edições de OS em todo o sistema...');
+  {
+    const { mergeDeltaDocs: merge145, patchLocalSyncedCollection } = await import('./src/firebaseSync.js');
+    const { syncOSPaymentDate: syncDate145 } = await import('./src/dateSyncUtils.js');
+
+    // 1. mergeDeltaDocs não permite que um eco/delta antigo reverta uma edição local mais recente
+    const existing145 = [
+      { id: 'os_145', 'OS DA VENDA': 'CAJ-145', LENTE: 'Varilux Editada', _updatedAtMs: 5000 }
+    ];
+    const staleDelta145 = [
+      { id: 'os_145', 'OS DA VENDA': 'CAJ-145', LENTE: 'Lente Antiga', _updatedAtMs: 3000 }
+    ];
+    const mergedStale = merge145(existing145, staleDelta145);
+    if (mergedStale[0].LENTE !== 'Varilux Editada') {
+      throw new Error(`mergeDeltaDocs reverteu edição local mais recente: ${JSON.stringify(mergedStale[0])}`);
+    }
+    const newerDelta145 = [
+      { id: 'os_145', 'OS DA VENDA': 'CAJ-145', LENTE: 'Zeiss Nova', _updatedAtMs: 6000 }
+    ];
+    const mergedNewer = merge145(existing145, newerDelta145);
+    if (mergedNewer[0].LENTE !== 'Zeiss Nova') {
+      throw new Error('mergeDeltaDocs deveria aceitar atualização com _updatedAtMs maior');
+    }
+    if (typeof patchLocalSyncedCollection !== 'function') {
+      throw new Error('firebaseSync.js deve exportar patchLocalSyncedCollection');
+    }
+
+    // 2. syncOSPaymentDate com skipSalesUpdate=true NUNCA sobrescreve Registro_Vendas com closure antigo
+    const callsSkip = [];
+    const oldSaleClosure = { id: 'os_145', 'OS DA VENDA': 'CAJ-145', LENTE: 'Lente Velha', OD_ESF: '-1.00', DATA: '10/12/2026' };
+    const editedSaleObj = { id: 'os_145', 'OS DA VENDA': 'CAJ-145', LENTE: 'Lente Editada', OD_ESF: '-2.50', DATA: '17/12/2026' };
+    const cashRow145 = { id: 'fc_145', saleId: 'os_145', tipo: 'VENDA', osNumero: 'CAJ-145', DATA: '10/12/2026' };
+    await syncDate145({
+      osNumber: 'CAJ-145',
+      saleRow: editedSaleObj,
+      newDate: '17/12/2026',
+      data: { Registro_Vendas: [oldSaleClosure], FLUXO_CAIXA: [cashRow145] },
+      onUpdateRow: async (sheet, oldR, newR) => callsSkip.push({ sheet, oldR, newR }),
+      skipSalesUpdate: true
+    });
+    if (callsSkip.some(c => c.sheet === 'Registro_Vendas')) {
+      throw new Error('syncOSPaymentDate com skipSalesUpdate=true NÃO deve sobrescrever Registro_Vendas');
+    }
+
+    // 3. Mesmo sem skipSalesUpdate, syncOSPaymentDate mescla saleRow sobre r para nunca apagar edições
+    const callsMerge = [];
+    await syncDate145({
+      osNumber: 'CAJ-145',
+      saleRow: editedSaleObj,
+      newDate: '17/12/2026',
+      data: { Registro_Vendas: [oldSaleClosure], FLUXO_CAIXA: [] },
+      onUpdateRow: async (sheet, oldR, newR) => callsMerge.push({ sheet, oldR, newR })
+    });
+    if (callsMerge.length !== 1 || callsMerge[0].newR.LENTE !== 'Lente Editada' || callsMerge[0].newR.OD_ESF !== '-2.50') {
+      throw new Error(`syncOSPaymentDate sobrescreveu edições da OS com registro antigo: ${JSON.stringify(callsMerge)}`);
+    }
+
+    // 4. Verificações estruturais completas em todos os arquivos do fluxo de edição/exibição/impressão de OS
+    const fbSync145 = fs.readFileSync(path.join(__dirname, 'src/firebaseSync.js'), 'utf-8');
+    const editOs145 = fs.readFileSync(path.join(__dirname, 'src/components/EditOSModal.jsx'), 'utf-8');
+    const osMgmt145 = fs.readFileSync(path.join(__dirname, 'src/components/OSManagement.jsx'), 'utf-8');
+    const cliProf145 = fs.readFileSync(path.join(__dirname, 'src/components/ClientProfileModal.jsx'), 'utf-8');
+    const cliReg145 = fs.readFileSync(path.join(__dirname, 'src/components/ClientRegistration.jsx'), 'utf-8');
+    const printOs145 = fs.readFileSync(path.join(__dirname, 'src/components/PrintableOS.jsx'), 'utf-8');
+    const app145 = fs.readFileSync(path.join(__dirname, 'src/App.jsx'), 'utf-8');
+
+    if (!fbSync145.includes("patchLocalSyncedCollection(collectionName, 'save', cleanData)") || !fbSync145.includes("patchLocalSyncedCollection(collectionName, 'delete', docId)")) {
+      throw new Error('firebaseSync.js deve atualizar o cache em memória do Delta Sync em saveDocument, saveBatch e deleteDocument');
+    }
+    if (!editOs145.includes('buildSyncedEditedItems') || !editOs145.includes('userChangedPrimaryStatus') || !editOs145.includes("'MEIO_PAGAMENTO': finalFormasText") || !editOs145.includes("'DIOPTRIA': primaryDioptriaStr")) {
+      throw new Error('EditOSModal.jsx deve respeitar formData.status, sincronizar itens/ITENS_JSON, DIOPTRIA e todos os aliases');
+    }
+    if (!cliReg145.includes('data={data}') || !cliReg145.includes('return onUpdateSale(oldSale, updatedSale)')) {
+      throw new Error('ClientRegistration.jsx deve passar data={data} ao ClientProfileModal e retornar a Promise em onUpdateSale');
+    }
+    if (!cliProf145.includes('skipSalesUpdate: true') || !cliProf145.includes('saveRes.ok === false')) {
+      throw new Error('ClientProfileModal.jsx deve usar skipSalesUpdate: true em syncOSPaymentDate e validar saveRes.ok');
+    }
+    if (!osMgmt145.includes('hasPertoDioptria') || !osMgmt145.includes('hasFrameMeasures') || !osMgmt145.includes('Observações da OS:') || !osMgmt145.includes('Subtotal Bruto:')) {
+      throw new Error('OSManagement.jsx deve exibir grau de Perto, DP/OPA, medidas da armação, observações e Subtotal/Desconto/Cortesia nos cards');
+    }
+    if (!printOs145.includes('missingEditedArm') || !printOs145.includes('missingEditedLen')) {
+      throw new Error('PrintableOS.jsx deve ignorar array itens obsoleto quando a OS foi editada com novos produtos');
+    }
+    if (!app145.includes("row['STATUS_OS'] !== undefined") || !app145.includes("row['FORMAS_PAGAMENTO'] !== undefined")) {
+      throw new Error('App.jsx syncRowAliases deve proteger STATUS_OS e FORMAS_PAGAMENTO editados contra aliases legados');
+    }
+
+    // 5. Validação AST (JSX) de todos os arquivos modificados
+    const parserMod145 = await import('@babel/parser');
+    const parser145 = parserMod145.default || parserMod145;
+    for (const f of [
+      'src/firebaseSync.js',
+      'src/dateSyncUtils.js',
+      'src/App.jsx',
+      'src/components/EditOSModal.jsx',
+      'src/components/OSManagement.jsx',
+      'src/components/ClientProfileModal.jsx',
+      'src/components/ClientRegistration.jsx',
+      'src/components/PrintableOS.jsx'
+    ]) {
+      const ast = parser145.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${f}`);
+      }
+    }
+
+    console.log('  ✅ Test 145 Passed: Persistência definitiva, Delta Sync imune a reversão, aliases/itens sincronizados e exibição completa das edições de OS validados!\n');
+  }
+
+  console.log('🎉 ALL 145 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 
