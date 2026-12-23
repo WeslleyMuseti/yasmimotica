@@ -15,7 +15,7 @@ import DocumentAttachmentInput from './DocumentAttachmentInput';
 import * as XLSX from 'xlsx';
 import { isSameClient } from '../firebaseSync';
 import { executeOSCascadeDeletion } from '../osDeletionUtils';
-import { resolveOSUnit, normalizeStoreCity, enforceCityOSPrefix, resolveDistinctResponsible } from '../reparcelamentoUtils';
+import { resolveOSUnit, normalizeStoreCity, enforceCityOSPrefix, stripOSSubIndex, resolveDistinctResponsible } from '../reparcelamentoUtils';
 import {
   buildSanitizedClientUpdate,
   checkClientDuplicate,
@@ -963,7 +963,7 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
       salesData,
       isMulti ? { osIndex: 1, totalOS: ordersList.length } : {}
     );
-    const enforcedBaseOS = enforcedPrimaryOS.replace(/-\d+$/, '');
+    const enforcedBaseOS = stripOSSubIndex(enforcedPrimaryOS);
 
     setOsDataForPrint(isMulti ? {
       ...primaryOrder,

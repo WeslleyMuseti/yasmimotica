@@ -1788,7 +1788,10 @@ const POSRegister = ({
     const lenteMaterial = lenteItem?.material || lenteItem?.rawProduct?.['MATERIAL'] || lenteItem?.rawProduct?.['Material'] || '';
 
     // 🛡️ Geração automática e soberana do próximo número sequencial de OS de acordo com a cidade (CAJ, REG, JAC, EXT)
-    const preGeneratedOS = cart.length > 0 ? calculateNextBaseOS(city, salesData) : '';
+    // Apenas vendas com itens ópticos (armação ou lente) reservam número de OS automaticamente,
+    // evitando queimar/pular números da sequência em vendas avulsas de acessórios/brindes.
+    const hasOpticalCartItem = Boolean(armacaoItem || lenteItem);
+    const preGeneratedOS = hasOpticalCartItem ? calculateNextBaseOS(city, salesData) : '';
 
     const newSale = {
       id: saleId,

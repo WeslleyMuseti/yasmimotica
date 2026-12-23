@@ -16,7 +16,7 @@ import { PrintableLabelModal } from "./PrintableLabel";
 import EditOSModal from "./EditOSModal";
 import { compressAttachmentFile, MAX_PDF_RAW_BYTES, isPdfUploadFile } from "./DocumentAttachmentInput";
 import { estimateFirestoreDocBytes, FIRESTORE_SAFE_DOC_BYTES } from "../clientEditUtils";
-import { resolveOSFinancials, resolveDistinctResponsible } from "../reparcelamentoUtils";
+import { resolveOSFinancials, resolveDistinctResponsible, stripOSSubIndex, hasOSSubIndex } from "../reparcelamentoUtils";
 import { isCashMovementMatchingOS, buildSyncedCashMovementFromSale } from "../cashShiftUtils";
 import { isSameClient, normalizeSearchText } from "../firebaseSync";
 import { findOSRelatedEntities, executeOSCascadeDeletion } from "../osDeletionUtils";
@@ -1218,7 +1218,7 @@ const OSManagement = ({
       const upperOS = osNumber.toUpperCase();
 
       // Desduplica com segurança evitando esconder OSs editadas
-      const isMultiSuffix = /-\d+$/.test(osNumber);
+      const isMultiSuffix = hasOSSubIndex(osNumber);
       const isMultiRow = Boolean(
         sale["isMultiOS"] === true || 
         sale["isSecondaryOS"] === true ||
@@ -2816,9 +2816,9 @@ const OSManagement = ({
       if (targetSaleId && (o.saleId === targetSaleId || o.parentSaleId === targetSaleId)) return true;
       if (linkedNumbers.length > 0 && linkedNumbers.includes(o.osNumber)) return true;
       if (Array.isArray(o.allLinkedOS) && o.allLinkedOS.includes(order.osNumber)) return true;
-      const baseThis = String(order.osNumber).replace(/-\d+$/, '');
-      const baseOther = String(o.osNumber).replace(/-\d+$/, '');
-      if (baseThis && baseThis === baseOther && (order.isMultiOS || o.isMultiOS || /-\d+$/.test(order.osNumber))) return true;
+      const baseThis = stripOSSubIndex(order.osNumber);
+      const baseOther = stripOSSubIndex(o.osNumber);
+      if (baseThis && baseThis === baseOther && (order.isMultiOS || o.isMultiOS || hasOSSubIndex(order.osNumber) || hasOSSubIndex(o.osNumber))) return true;
       return false;
     });
 

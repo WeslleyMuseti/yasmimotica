@@ -59,7 +59,10 @@ import {
   buildReparcelamentoReceiptPayload,
   buildGeneralPaymentReceiptPayload,
   computeInstallmentFinancialSummary,
-  resolveOSUnit
+  resolveOSUnit,
+  calculateNextBaseOS,
+  stripOSSubIndex,
+  hasOSSubIndex
 } from './src/reparcelamentoUtils.js';
 import {
   DEFAULT_ADJUSTMENT_ITEMS,
@@ -13959,7 +13962,94 @@ async function runTests() {
     console.log('  ✅ Test 146 Passed: Gestão de Entrega, métricas por loja, ajustes gerenciáveis e fundo branco pendente validados!\n');
   }
 
-  console.log('🎉 ALL 146 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 147: Blindagem da Sequência Contínua de Números de OS (Sem Pulos e Sem Corrupção Multi-OS) ───
+  {
+    console.log('▶ Test 147: Geração Sequencial de OS Sem Pulos, stripOSSubIndex e Proteção Contra Venda de Acessório');
+
+    // 1. stripOSSubIndex & hasOSSubIndex nunca podem remover o número sequencial principal
+    if (
+      stripOSSubIndex('CAJ-050') !== 'CAJ-050' ||
+      stripOSSubIndex('CAJ-050-1') !== 'CAJ-050' ||
+      stripOSSubIndex('CAJ-050-2') !== 'CAJ-050' ||
+      stripOSSubIndex('REG-012-3') !== 'REG-012' ||
+      stripOSSubIndex('EXT-001') !== 'EXT-001' ||
+      hasOSSubIndex('CAJ-050') !== false ||
+      hasOSSubIndex('CAJ-050-1') !== true ||
+      hasOSSubIndex('REG-012-2') !== true
+    ) {
+      throw new Error('stripOSSubIndex/hasOSSubIndex falhou na preservação do número sequencial principal');
+    }
+
+    // 2. Sequência contínua de 1 em 1 (inclusive com Multi-OS, acessório sem OS e alias legado com "—")
+    const seqSales = [];
+    const os1 = calculateNextBaseOS('Cajati', seqSales);
+    if (os1 !== 'CAJ-001') throw new Error(`Esperado CAJ-001, recebido ${os1}`);
+    seqSales.push({ 'OS DA VENDA': os1 });
+
+    // Venda de acessório sem OS não pode consumir número
+    seqSales.push({ 'OS DA VENDA': '', PRODUTO: 'Spray Limpa Lentes' });
+    const os2 = calculateNextBaseOS('Cajati', seqSales);
+    if (os2 !== 'CAJ-002') throw new Error(`Acessório sem OS não deve pular sequência: esperado CAJ-002, recebido ${os2}`);
+    seqSales.push({ 'OS DA VENDA': `${os2}-1`, isMultiOS: true, allLinkedOS: [`${os2}-1`, `${os2}-2`] });
+    seqSales.push({ 'OS DA VENDA': `${os2}-2`, isMultiOS: true, isSecondaryOS: true });
+
+    const os3 = calculateNextBaseOS('Cajati', seqSales);
+    if (os3 !== 'CAJ-003') throw new Error(`Após Multi-OS CAJ-002-1/2 deve gerar CAJ-003, recebido ${os3}`);
+
+    // Alias legado com traço "—" no primeiro campo e OS real em numeroOS não pode causar short-circuit
+    seqSales.push({ 'OS DA VENDA': '—', numeroOS: 'CAJ-003' });
+    // Recibo de parcela com número discrepante deve ser ignorado
+    seqSales.push({ isInstallmentReceipt: true, 'OS DA VENDA': 'CAJ-999' });
+
+    const os4 = calculateNextBaseOS('Cajati', seqSales);
+    if (os4 !== 'CAJ-004') throw new Error(`Esperado CAJ-004 após alias legado e ignorando parcela, recebido ${os4}`);
+
+    // Outra loja mantém sua própria sequência independente começando em 001
+    const reg1 = calculateNextBaseOS('Registro', seqSales);
+    if (reg1 !== 'REG-001') throw new Error(`Registro deveria iniciar em REG-001, recebido ${reg1}`);
+
+    // 3. Verificações estruturais contra regressão da regex perigosa e proteção do PDV
+    const osGen147 = fs.readFileSync(path.join(__dirname, 'src/components/OSGeneratorModal.jsx'), 'utf-8');
+    const pos147 = fs.readFileSync(path.join(__dirname, 'src/components/POSRegister.jsx'), 'utf-8');
+    const cliReg147 = fs.readFileSync(path.join(__dirname, 'src/components/ClientRegistration.jsx'), 'utf-8');
+    const osMgmt147 = fs.readFileSync(path.join(__dirname, 'src/components/OSManagement.jsx'), 'utf-8');
+
+    for (const [name, src] of [
+      ['OSGeneratorModal.jsx', osGen147],
+      ['ClientRegistration.jsx', cliReg147],
+      ['OSManagement.jsx', osMgmt147]
+    ]) {
+      if (src.includes(".replace(/-\\d+$/, '')")) {
+        throw new Error(`${name} ainda contém regex perigosa .replace(/-\\d+$/, '') que corrompe prefixo+número da OS`);
+      }
+    }
+    if (!pos147.includes('hasOpticalCartItem') || !pos147.includes('hasOpticalCartItem ? calculateNextBaseOS(city, salesData)')) {
+      throw new Error('POSRegister.jsx deve reservar preGeneratedOS apenas quando houver item óptico (armação ou lente)');
+    }
+    if (!osGen147.includes('setIsManualOSOverride(true)') || !osGen147.includes('stripOSSubIndex(')) {
+      throw new Error('OSGeneratorModal.jsx deve usar stripOSSubIndex e ativar setIsManualOSOverride(true) na edição manual');
+    }
+
+    // 4. Validação AST dos arquivos modificados
+    const parserMod147 = await import('@babel/parser');
+    const parser147 = parserMod147.default || parserMod147;
+    for (const f of [
+      'src/reparcelamentoUtils.js',
+      'src/components/OSGeneratorModal.jsx',
+      'src/components/POSRegister.jsx',
+      'src/components/ClientRegistration.jsx',
+      'src/components/OSManagement.jsx'
+    ]) {
+      const ast = parser147.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${f}`);
+      }
+    }
+
+    console.log('  ✅ Test 147 Passed: Geração sequencial de OS 100% contínua, sem pulos em acessórios e Multi-OS blindado!\n');
+  }
+
+  console.log('🎉 ALL 147 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

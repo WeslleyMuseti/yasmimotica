@@ -1801,7 +1801,32 @@ export const getCityPrefix = (city) => {
 };
 
 /**
+ * Verifica se o número de OS possui sufixo de sub-índice multi-OS (ex: CAJ-050-1 -> true, CAJ-050 -> false).
+ */
+export const hasOSSubIndex = (osStr = '') => {
+  const str = String(osStr || '').trim();
+  if (!str) return false;
+  return /^(?:#|OS[-_\s]*)?[A-Z]{2,5}[-#_\s]*\d+-\d+$/i.test(str) || /^\d+-\d+$/.test(str);
+};
+
+/**
+ * Remove APENAS o sufixo de sub-índice multi-OS (ex: CAJ-050-1 -> CAJ-050),
+ * preservando integralmente o número sequencial principal (CAJ-050 permanece CAJ-050).
+ */
+export const stripOSSubIndex = (osStr = '') => {
+  const str = String(osStr || '').trim();
+  if (!str) return '';
+  const prefixedMultiMatch = str.match(/^((?:#|OS[-_\s]*)?[A-Z]{2,5}[-#_\s]*\d+)-\d+$/i);
+  if (prefixedMultiMatch) return prefixedMultiMatch[1];
+  const numericMultiMatch = str.match(/^(\d+)-\d+$/);
+  if (numericMultiMatch) return numericMultiMatch[1];
+  return str;
+};
+
+/**
  * Calcula o próximo número base sequencial de OS (Ex: CAJ-001, REG-001, JAC-007, EXT-001)
+ * Inspeciona todos os aliases de OS de cada venda ativa (ignorando recibos de parcelas)
+ * para garantir incremento contínuo de 1 em 1 sem pular nem duplicar números.
  */
 export const calculateNextBaseOS = (city, sData = []) => {
   const prefix = getCityPrefix(city);
@@ -1811,7 +1836,7 @@ export const calculateNextBaseOS = (city, sData = []) => {
   const inspectCandidate = (rawOs) => {
     if (!rawOs) return;
     const str = String(rawOs).trim();
-    if (!str) return;
+    if (!str || str === '—' || str === '-') return;
     const match = str.match(prefixRegex);
     if (match && match[1]) {
       const numPart = parseInt(match[1], 10);
@@ -1823,19 +1848,20 @@ export const calculateNextBaseOS = (city, sData = []) => {
 
   (sData || []).forEach(sale => {
     if (!sale || typeof sale !== 'object') return;
-    inspectCandidate(
-      sale['OS DA VENDA'] ||
-      sale['OS'] ||
-      sale['VENDA_OS'] ||
-      sale.numeroOS ||
-      sale.osNumero ||
-      sale.osNumber ||
-      sale['Nº DA OS'] ||
-      sale['Num OS'] ||
-      sale['OS da COMPRA'] ||
-      sale['OS da VENDA'] ||
-      ''
-    );
+    if (sale.isInstallmentReceipt === true || sale.isInstallment === true) return;
+    const candidates = [
+      sale['OS DA VENDA'],
+      sale['OS'],
+      sale['VENDA_OS'],
+      sale.numeroOS,
+      sale.osNumero,
+      sale.osNumber,
+      sale['Nº DA OS'],
+      sale['Num OS'],
+      sale['OS da COMPRA'],
+      sale['OS da VENDA']
+    ];
+    candidates.forEach(inspectCandidate);
     if (Array.isArray(sale.allLinkedOS)) {
       sale.allLinkedOS.forEach(inspectCandidate);
     }

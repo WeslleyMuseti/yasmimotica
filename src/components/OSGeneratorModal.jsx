@@ -14,6 +14,8 @@ import {
   getCityPrefix,
   calculateNextBaseOS,
   enforceCityOSPrefix,
+  stripOSSubIndex,
+  hasOSSubIndex,
   resolveDistinctResponsible,
   calculateDiscountedOrderTotals
 } from '../reparcelamentoUtils';
@@ -1096,8 +1098,10 @@ const OSGeneratorModal = ({
 
   // Alteração do número base manualmente
   const handleBaseOSChange = (newBase) => {
-    const upperBase = String(newBase).toUpperCase().trim();
+    const upperBase = stripOSSubIndex(String(newBase).toUpperCase().trim());
+    setIsManualOSOverride(true);
     setBaseOSNumber(upperBase);
+    setFormData(prev => ({ ...prev, numeroOS: upperBase }));
     setOsList(prev => prev.map((item, idx) => ({
       ...item,
       numeroOS: prev.length === 1 ? upperBase : `${upperBase}-${idx + 1}`
@@ -1107,13 +1111,13 @@ const OSGeneratorModal = ({
   // Adicionar um novo óculos / OS vinculado
   const handleAddOS = () => {
     const nextIdx = osList.length;
-    let cleanBase = (baseOSNumber || 'CAJ-001').replace(/-\d+$/, '');
+    const cleanBase = stripOSSubIndex(baseOSNumber || osList[0]?.numeroOS || calculateNextBaseOS(selectedCity || 'Cajati', salesData));
 
     const updated = osList.map((os, i) => {
-      if (osList.length === 1 && !os.numeroOS.includes('-')) {
+      if (osList.length === 1 && !hasOSSubIndex(os.numeroOS)) {
         return { ...os, numeroOS: `${cleanBase}-1` };
       }
-      return os;
+      return { ...os, numeroOS: `${cleanBase}-${i + 1}` };
     });
 
     const newOS = {
@@ -1158,7 +1162,7 @@ const OSGeneratorModal = ({
   const handleRemoveOS = (idxToRemove) => {
     if (osList.length <= 1) return;
     const remaining = osList.filter((_, idx) => idx !== idxToRemove);
-    const cleanBase = (baseOSNumber || 'CAJ-001').replace(/-\d+$/, '');
+    const cleanBase = stripOSSubIndex(baseOSNumber || osList[0]?.numeroOS || calculateNextBaseOS(selectedCity || 'Cajati', salesData));
     const reindexed = remaining.map((os, i) => ({
       ...os,
       label: os.label.startsWith('Óculos ') ? `Óculos ${i + 1}` : os.label,
@@ -1836,11 +1840,13 @@ const OSGeneratorModal = ({
     } else {
       const titularNome = safeClient['Nome Completo'] || safeClient['CLIENTE'] || safeClient['Nome'] || '';
       const resolvedMultiFin = resolveOSFinancials(formData, safeClient);
-      const safeMultiBaseOS = enforceCityOSPrefix(
-        baseOSNumber || osList[0]?.numeroOS,
-        effectiveSaveCity,
-        salesData
-      ).replace(/-\d+$/, '');
+      const safeMultiBaseOS = stripOSSubIndex(
+        enforceCityOSPrefix(
+          stripOSSubIndex(baseOSNumber || osList[0]?.numeroOS),
+          effectiveSaveCity,
+          salesData
+        )
+      );
 
       const multiPayload = {
         isMultiOS: true,
