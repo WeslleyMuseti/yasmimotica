@@ -3751,8 +3751,8 @@ const OSManagement = ({
                     : "glass-card rounded-2xl border border-white/10 hover:border-pink-500/30 transition-all shadow-2xl overflow-hidden bg-[#0d1322]/80"
                   }
                 >
-                  {/* Cabeçalho Principal da OS */}
-                  <div className={`p-4 sm:p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b ${
+                  {/* Cabeçalho Principal da OS (Linha 1: Identificação, Cliente & Status) */}
+                  <div className={`p-4 sm:p-5 flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4 border-b ${
                     isLightCard ? "border-slate-200 bg-slate-50/90" : "border-white/5 bg-white/[0.02]"
                   }`}>
                     
@@ -4021,285 +4021,299 @@ const OSManagement = ({
                       </div>
                     </div>
 
-                    {/* Direita: Status da Produção & Ações Rápidas */}
-                    <div className="flex flex-wrap items-center gap-2 self-stretch lg:self-auto justify-between lg:justify-end">
-                      
+                    {/* Direita: Status da Produção, Conferência & Entrega */}
+                    <div className="flex flex-wrap items-center gap-2.5 self-stretch xl:self-auto justify-start xl:justify-end shrink-0">
                       {/* Seletor de Status (Semáforo) */}
-                      <div className="flex items-center gap-1.5">
-                        {isVendedor ? (
-                          <span 
-                            className={`inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider rounded-xl px-3 py-2 border cursor-default select-none ${activeBadgeClass}`}
-                            title="Vendedor: Somente visualização. Alterações de status são restritas à administração."
-                          >
-                            <span className={`w-2 h-2 rounded-full ${statusConf.dotClass}`} />
-                            <span>{statusConf.icon} {statusConf.label}</span>
-                          </span>
-                        ) : (
-                          <select
-                            value={order.status}
-                            onChange={(e) => handleUpdateStatus(order, e.target.value)}
-                            className={`text-xs font-black uppercase tracking-wider rounded-xl px-3 py-2 border cursor-pointer focus:outline-none transition-all ${activeBadgeClass}`}
-                          >
-                            <option value="Aguardando Confirmação" className="bg-slate-900 text-sky-300 font-bold">
-                              🔵 Aguardando Confirmação (Azul)
-                            </option>
-                            <option value="Pendente de Correção" className="bg-slate-900 text-amber-300 font-bold">
-                              🟡 Pendente de Correção (Amarelo)
-                            </option>
-                            <option value="Ajustada / Editada" className="bg-slate-900 text-purple-300 font-bold">
-                              🟣 Ajustada / Editada (Roxo)
-                            </option>
-                            <option value="No Laboratório" className="bg-slate-900 text-rose-300 font-bold">
-                              🔴 No Laboratório (Vermelho)
-                            </option>
-                            <option value="Aguardando Lente" className="bg-slate-900 text-rose-300 font-bold">
-                              🔴 Aguardando Lente (Vermelho)
-                            </option>
-                            <option value="Em Produção" className="bg-slate-900 text-amber-300 font-bold">
-                              🟡 Em Produção / Montagem (Amarelo)
-                            </option>
-                            <option value="Pronto para Retirada" className="bg-slate-900 text-yellow-300 font-bold">
-                              🟡 Pronto para Retirada (Amarelo)
-                            </option>
-                            <option value="Entregue" className="bg-slate-900 text-emerald-300 font-bold">
-                              🟢 Entregue ao Cliente (Verde)
-                            </option>
-                            <option value="Cancelada" className="bg-slate-900 text-slate-400 font-bold">
-                              ⚫ Cancelada
-                            </option>
-                          </select>
-                        )}
-                        
-                        {order.status !== "Aguardando Confirmação" && (
-                          isVendedor ? (
-                            <div 
-                              className={`flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider px-2.5 py-1.5 rounded-xl border transition-all w-full justify-center select-none cursor-default ${
-                                (order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim') 
-                                  ? (isLightCard ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30') 
-                                  : (isLightCard ? 'bg-rose-50 text-rose-700 border-rose-300' : 'bg-rose-500/10 text-rose-400 border-rose-500/30')
-                              }`}
-                              title="Conferência Financeira (Apenas visualização para vendedores)"
-                            >
-                              {(order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim') ? (
-                                <><CheckCircle2 size={14}/> Liberação Financeira OK</>
-                              ) : (
-                                <><DollarSign size={14}/> Pendente Financeiro</>
-                              )}
-                            </div>
-                          ) : (
-                            <button 
-                              type="button"
-                              onClick={() => handleTogglePgtoConferido(order)}
-                              className={`flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider px-2.5 py-1.5 rounded-xl border transition-all w-full justify-center ${
-                                (order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim') 
-                                  ? (isLightCard ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100' : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20') 
-                                  : (isLightCard ? 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100' : 'bg-rose-500/10 text-rose-400 border-rose-500/30 hover:bg-rose-500/20')
-                              }`}
-                            >
-                              {(order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim') ? (
-                                <><CheckCircle2 size={14}/> Liberação Financeira OK</>
-                              ) : (
-                                <><DollarSign size={14}/> Pendente Financeiro</>
-                              )}
-                            </button>
-                          )
-                        )}
-
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => openDeliveryManagementModal(order, 'manage')}
-                            className={`text-[11px] px-2.5 py-1.5 rounded-xl border transition-all font-bold flex items-center gap-1 shrink-0 ${
-                              isLightCard
-                                ? "text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300"
-                                : "text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/20"
-                            }`}
-                            title="Gestão de Entrega: Previsão, Data de Chegada e Data de Retirada (Somente Admin)"
-                          >
-                            <PackageCheck size={13} />
-                            <span>{order.status === "Entregue" ? "Baixa" : "Entrega"}</span>
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Botões de Ações Rápidas */}
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {order.clientPhone && (
-                          <button
-                            onClick={() => handleSendWhatsApp(order)}
-                            className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
-                              isLightCard
-                                ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300"
-                                : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/20"
-                            }`}
-                            title="Enviar aviso para o WhatsApp do Cliente"
-                          >
-                            <MessageCircle size={15} />
-                            <span className="hidden sm:inline">WhatsApp</span>
-                          </button>
-                        )}
-
-                        <button
-                          onClick={() => handlePrint(order)}
-                          className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
-                            isLightCard
-                              ? "bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300"
-                              : "bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border-sky-500/20"
-                          }`}
-                          title="Imprimir Ordem de Serviço Oficial"
+                      {isVendedor ? (
+                        <span 
+                          className={`inline-flex items-center gap-1.5 h-9 text-xs font-black uppercase tracking-wider rounded-xl px-3.5 border cursor-default select-none whitespace-nowrap ${activeBadgeClass}`}
+                          title="Vendedor: Somente visualização. Alterações de status são restritas à administração."
                         >
-                          <Printer size={15} />
-                          <span className="hidden sm:inline">Imprimir OS</span>
-                        </button>
+                          <span className={`w-2 h-2 rounded-full ${statusConf.dotClass}`} />
+                          <span>{statusConf.icon} {statusConf.label}</span>
+                        </span>
+                      ) : (
+                        <select
+                          value={order.status}
+                          onChange={(e) => handleUpdateStatus(order, e.target.value)}
+                          className={`h-9 text-xs font-black uppercase tracking-wider rounded-xl px-3.5 border cursor-pointer focus:outline-none transition-all shadow-xs ${activeBadgeClass}`}
+                        >
+                          <option value="Aguardando Confirmação" className="bg-slate-900 text-sky-300 font-bold">
+                            🔵 Aguardando Confirmação (Azul)
+                          </option>
+                          <option value="Pendente de Correção" className="bg-slate-900 text-amber-300 font-bold">
+                            🟡 Pendente de Correção (Amarelo)
+                          </option>
+                          <option value="Ajustada / Editada" className="bg-slate-900 text-purple-300 font-bold">
+                            🟣 Ajustada / Editada (Roxo)
+                          </option>
+                          <option value="No Laboratório" className="bg-slate-900 text-rose-300 font-bold">
+                            🔴 No Laboratório (Vermelho)
+                          </option>
+                          <option value="Aguardando Lente" className="bg-slate-900 text-rose-300 font-bold">
+                            🔴 Aguardando Lente (Vermelho)
+                          </option>
+                          <option value="Em Produção" className="bg-slate-900 text-amber-300 font-bold">
+                            🟡 Em Produção / Montagem (Amarelo)
+                          </option>
+                          <option value="Pronto para Retirada" className="bg-slate-900 text-yellow-300 font-bold">
+                            🟡 Pronto para Retirada (Amarelo)
+                          </option>
+                          <option value="Entregue" className="bg-slate-900 text-emerald-300 font-bold">
+                            🟢 Entregue ao Cliente (Verde)
+                          </option>
+                          <option value="Cancelada" className="bg-slate-900 text-slate-400 font-bold">
+                            ⚫ Cancelada
+                          </option>
+                        </select>
+                      )}
+                      
+                      {order.status !== "Aguardando Confirmação" && (
+                        isVendedor ? (
+                          <div 
+                            className={`inline-flex items-center gap-1.5 h-9 text-[11px] font-black uppercase tracking-wider px-3.5 rounded-xl border transition-all whitespace-nowrap select-none cursor-default ${
+                              (order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim') 
+                                ? (isLightCard ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30') 
+                                : (isLightCard ? 'bg-rose-50 text-rose-700 border-rose-300' : 'bg-rose-500/10 text-rose-400 border-rose-500/30')
+                            }`}
+                            title="Conferência Financeira (Apenas visualização para vendedores)"
+                          >
+                            {(order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim') ? (
+                              <><CheckCircle2 size={14}/> Liberação Financeira OK</>
+                            ) : (
+                              <><DollarSign size={14}/> Pendente Financeiro</>
+                            )}
+                          </div>
+                        ) : (
+                          <button 
+                            type="button"
+                            onClick={() => handleTogglePgtoConferido(order)}
+                            className={`inline-flex items-center gap-1.5 h-9 text-[11px] font-black uppercase tracking-wider px-3.5 rounded-xl border transition-all whitespace-nowrap shadow-xs hover:shadow-sm active:scale-[0.98] ${
+                              (order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim') 
+                                ? (isLightCard ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100' : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20') 
+                                : (isLightCard ? 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100' : 'bg-rose-500/10 text-rose-400 border-rose-500/30 hover:bg-rose-500/20')
+                            }`}
+                          >
+                            {(order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim') ? (
+                              <><CheckCircle2 size={14}/> Liberação Financeira OK</>
+                            ) : (
+                              <><DollarSign size={14}/> Pendente Financeiro</>
+                            )}
+                          </button>
+                        )
+                      )}
 
+                      {isAdmin && (
                         <button
-                          onClick={() => handlePrintReceipt(order)}
-                          className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                          type="button"
+                          onClick={() => openDeliveryManagementModal(order, 'manage')}
+                          className={`inline-flex items-center gap-1.5 h-9 text-xs px-3.5 rounded-xl border transition-all font-bold shrink-0 whitespace-nowrap shadow-xs hover:shadow-sm active:scale-[0.98] ${
+                            isLightCard
+                              ? "text-emerald-800 hover:text-emerald-950 bg-emerald-50 hover:bg-emerald-100 border-emerald-300"
+                              : "text-emerald-300 hover:text-emerald-200 bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/30"
+                          }`}
+                          title="Gestão de Entrega: Previsão, Data de Chegada e Data de Retirada (Somente Admin)"
+                        >
+                          <PackageCheck size={14} />
+                          <span>{order.status === "Entregue" ? "Baixa / Entrega" : "Gestão de Entrega"}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Barra Dedicada de Ações Rápidas da OS (Organizada e Espaçada) */}
+                  <div className={`px-4 sm:px-5 py-3 border-b flex flex-wrap items-center justify-between gap-3 ${
+                    isLightCard
+                      ? "bg-slate-50/60 border-slate-200"
+                      : "bg-white/[0.015] border-white/5"
+                  }`}>
+                    {/* Grupo 1: Atendimento, Impressão & Laboratório */}
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {order.clientPhone && (
+                        <button
+                          type="button"
+                          onClick={() => handleSendWhatsApp(order)}
+                          className={`h-9 px-3.5 rounded-xl transition-all border inline-flex items-center gap-2 text-xs font-bold whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
                             isLightCard
                               ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300"
-                              : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/20"
+                              : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/25"
                           }`}
-                          title="Imprimir Comprovante / Recibo da Venda ao Consumidor"
+                          title="Enviar aviso para o WhatsApp do Cliente"
                         >
-                          <Receipt size={15} />
-                          <span className="hidden sm:inline">Recibo</span>
+                          <MessageCircle size={15} />
+                          <span>WhatsApp</span>
                         </button>
+                      )}
 
+                      <button
+                        type="button"
+                        onClick={() => handlePrint(order)}
+                        className={`h-9 px-3.5 rounded-xl transition-all border inline-flex items-center gap-2 text-xs font-bold whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
+                          isLightCard
+                            ? "bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300"
+                            : "bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 border-sky-500/25"
+                        }`}
+                        title="Imprimir Ordem de Serviço Oficial"
+                      >
+                        <Printer size={15} />
+                        <span>Imprimir OS</span>
+                      </button>
+
+                      {order.isMultiOS && (
                         <button
                           type="button"
-                          onClick={() => setEditingOrder(order)}
-                          className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
-                            isLightCard
-                              ? "bg-pink-50 hover:bg-pink-100 text-pink-700 border-pink-300"
-                              : "bg-pink-500/10 hover:bg-pink-500/20 text-pink-400 border-pink-500/20"
-                          }`}
-                          title="Editar Dados da OS (Número, Beneficiário, Graus, Armação, Lente, Prazos, Valores)"
-                        >
-                          <Edit2 size={15} />
-                          <span className="hidden sm:inline">Editar OS</span>
-                        </button>
-
-                        {order.isMultiOS && (
-                          <button
-                            onClick={() => handlePrintAllOS(order)}
-                            className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-black shadow-sm ${
-                              isLightCard
-                                ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-300"
-                                : "bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border-indigo-500/40"
-                            }`}
-                            title={`Imprimir Todas as ${order.totalOS || 'Múltiplas'} OSs Desta Venda de Uma Só Vez`}
-                          >
-                            <Printer size={15} />
-                            <span className="hidden sm:inline">Todas OSs ({order.totalOS})</span>
-                          </button>
-                        )}
-
-                        {order.status !== "Aguardando Confirmação" && order.status !== "Cancelada" && (
-                          <>
-                            <button
-                              onClick={() => handlePrintLab(order)}
-                              className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
-                                isLightCard
-                                  ? "bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-700 border-fuchsia-300"
-                                  : "bg-fuchsia-500/10 hover:bg-fuchsia-500/20 text-fuchsia-400 border-fuchsia-500/20"
-                              }`}
-                              title="Imprimir OS de Laboratório"
-                            >
-                              <FlaskConical size={15} />
-                              <span className="hidden sm:inline">OS Lab</span>
-                            </button>
-                            {order.isMultiOS && (
-                              <button
-                                onClick={() => handlePrintAllLab(order)}
-                                className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-black shadow-sm ${
-                                  isLightCard
-                                    ? "bg-purple-50 hover:bg-purple-100 text-purple-700 border-purple-300"
-                                    : "bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border-purple-500/40"
-                                }`}
-                                title={`Imprimir Todos os Labs das ${order.totalOS} OSs vinculadas`}
-                              >
-                                <FlaskConical size={15} />
-                                <span className="hidden sm:inline">Todos Labs ({order.totalOS})</span>
-                              </button>
-                            )}
-                          </>
-                        )}
-
-                        {/* Botão Conferir Dados & Documentos */}
-                        <button
-                          type="button"
-                          onClick={() => handleOpenAuditModal(order)}
-                          className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                          onClick={() => handlePrintAllOS(order)}
+                          className={`h-9 px-3.5 rounded-xl transition-all border inline-flex items-center gap-2 text-xs font-black whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
                             isLightCard
                               ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-300"
-                              : "bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border-indigo-500/30"
+                              : "bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border-indigo-500/40"
                           }`}
-                          title="Conferir Dados Cadastrais do Cliente, Responsável e Documentos Anexados"
+                          title={`Imprimir Todas as ${order.totalOS || 'Múltiplas'} OSs Desta Venda de Uma Só Vez`}
                         >
-                          <FileText size={15} className={isLightCard ? "text-indigo-600" : "text-indigo-400"} />
-                          <span className="hidden sm:inline">Conferir Dados & Docs</span>
+                          <Printer size={15} />
+                          <span>Todas OSs ({order.totalOS})</span>
                         </button>
+                      )}
 
-                        {/* Botão Solicitar Ajuste (Amarelo 🟡) - Admin Only */}
-                        {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => handlePrintReceipt(order)}
+                        className={`h-9 px-3.5 rounded-xl transition-all border inline-flex items-center gap-2 text-xs font-bold whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
+                          isLightCard
+                            ? "bg-teal-50 hover:bg-teal-100 text-teal-700 border-teal-300"
+                            : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/25"
+                        }`}
+                        title="Imprimir Comprovante / Recibo da Venda ao Consumidor"
+                      >
+                        <Receipt size={15} />
+                        <span>Recibo</span>
+                      </button>
+
+                      {order.status !== "Aguardando Confirmação" && order.status !== "Cancelada" && (
+                        <>
                           <button
                             type="button"
-                            onClick={() => handleOpenAdjustmentModal(order)}
-                            className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                            onClick={() => handlePrintLab(order)}
+                            className={`h-9 px-3.5 rounded-xl transition-all border inline-flex items-center gap-2 text-xs font-bold whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
                               isLightCard
-                                ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
-                                : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30"
+                                ? "bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-700 border-fuchsia-300"
+                                : "bg-fuchsia-500/10 hover:bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/25"
                             }`}
-                            title="Solicitar Ajuste na OS (Semáforo Amarelo 🟡)"
+                            title="Imprimir OS de Laboratório"
                           >
-                            <AlertTriangle size={15} className={isLightCard ? "text-amber-600" : "text-amber-400"} />
-                            <span className="hidden sm:inline">Ajuste 🟡</span>
+                            <FlaskConical size={15} />
+                            <span>OS Lab</span>
                           </button>
-                        )}
+                          {order.isMultiOS && (
+                            <button
+                              type="button"
+                              onClick={() => handlePrintAllLab(order)}
+                              className={`h-9 px-3.5 rounded-xl transition-all border inline-flex items-center gap-2 text-xs font-black whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
+                                isLightCard
+                                  ? "bg-purple-50 hover:bg-purple-100 text-purple-700 border-purple-300"
+                                  : "bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border-purple-500/40"
+                              }`}
+                              title={`Imprimir Todos os Labs das ${order.totalOS} OSs vinculadas`}
+                            >
+                              <FlaskConical size={15} />
+                              <span>Todos Labs ({order.totalOS})</span>
+                            </button>
+                          )}
+                        </>
+                      )}
 
+                      <button
+                        type="button"
+                        onClick={() => openLabelModal(order)}
+                        className={`h-9 px-3.5 rounded-xl transition-all border inline-flex items-center gap-2 text-xs font-bold whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
+                          isLightCard
+                            ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
+                            : "bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border-amber-500/25"
+                        }`}
+                        title="Imprimir Etiqueta Térmica do Envelope Lab (50x30mm)"
+                      >
+                        <Tag size={15} />
+                        <span>Etiqueta Lab</span>
+                      </button>
+
+                      {order.isMultiOS && (
                         <button
-                          onClick={() => openLabelModal(order)}
-                          className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                          type="button"
+                          onClick={() => handlePrintAllLabels(order)}
+                          className={`h-9 px-3.5 rounded-xl transition-all border inline-flex items-center gap-2 text-xs font-black whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
                             isLightCard
-                              ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
-                              : "bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border-amber-500/20"
+                              ? "bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-400"
+                              : "bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-500/40"
                           }`}
-                          title="Imprimir Etiqueta Térmica do Envelope Lab (50x30mm)"
+                          title={`Imprimir Todas as Etiquetas das ${order.totalOS} OSs vinculadas`}
                         >
                           <Tag size={15} />
-                          <span className="hidden sm:inline">Etiqueta Lab</span>
+                          <span>Todas Etiquetas</span>
                         </button>
+                      )}
+                    </div>
 
-                        {order.isMultiOS && (
-                          <button
-                            onClick={() => handlePrintAllLabels(order)}
-                            className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-black shadow-sm ${
-                              isLightCard
-                                ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
-                                : "bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-500/40"
-                            }`}
-                            title={`Imprimir Todas as Etiquetas das ${order.totalOS} OSs vinculadas`}
-                          >
-                            <Tag size={15} />
-                            <span className="hidden sm:inline">Todas Etiquetas</span>
-                          </button>
-                        )}
+                    {/* Grupo 2: Edição, Conferência & Administração */}
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingOrder(order)}
+                        className={`h-9 px-3.5 rounded-xl transition-all border inline-flex items-center gap-2 text-xs font-bold whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
+                          isLightCard
+                            ? "bg-pink-50 hover:bg-pink-100 text-pink-700 border-pink-300"
+                            : "bg-pink-500/15 hover:bg-pink-500/25 text-pink-300 border-pink-500/30"
+                        }`}
+                        title="Editar Dados da OS (Número, Beneficiário, Graus, Armação, Lente, Prazos, Valores)"
+                      >
+                        <Edit2 size={15} />
+                        <span>Editar OS</span>
+                      </button>
 
-                        {isAdmin && onDeleteRow && (
-                          <button
-                            onClick={() => handleDeleteOS(order)}
-                            className={`p-2 rounded-xl transition-colors border ${
-                              isLightCard
-                                ? "bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-600 border-rose-300"
-                                : "bg-rose-500/10 hover:bg-rose-500 hover:text-white text-rose-400 border-rose-500/20"
-                            }`}
-                            title="Excluir OS e Financeiro Vinculado (Somente Admin)"
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        )}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenAuditModal(order)}
+                        className={`h-9 px-3.5 rounded-xl transition-all border inline-flex items-center gap-2 text-xs font-bold whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
+                          isLightCard
+                            ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-300"
+                            : "bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border-indigo-500/30"
+                        }`}
+                        title="Conferir Dados Cadastrais do Cliente, Responsável e Documentos Anexados"
+                      >
+                        <FileText size={15} className={isLightCard ? "text-indigo-600" : "text-indigo-400"} />
+                        <span>Conferir Dados & Docs</span>
+                      </button>
 
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenAdjustmentModal(order)}
+                          className={`h-9 px-3.5 rounded-xl transition-all border inline-flex items-center gap-2 text-xs font-bold whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
+                            isLightCard
+                              ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
+                              : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30"
+                          }`}
+                          title="Solicitar Ajuste na OS (Semáforo Amarelo 🟡)"
+                        >
+                          <AlertTriangle size={15} className={isLightCard ? "text-amber-600" : "text-amber-400"} />
+                          <span>Ajuste 🟡</span>
+                        </button>
+                      )}
+
+                      {isAdmin && onDeleteRow && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteOS(order)}
+                          className={`h-9 px-3 rounded-xl transition-all border inline-flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shadow-xs hover:shadow-md hover:-translate-y-[1px] active:scale-[0.98] ${
+                            isLightCard
+                              ? "bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-600 border-rose-300"
+                              : "bg-rose-500/10 hover:bg-rose-500 hover:text-white text-rose-400 border-rose-500/25"
+                          }`}
+                          title="Excluir OS e Financeiro Vinculado (Somente Admin)"
+                        >
+                          <Trash2 size={15} />
+                          <span className="hidden sm:inline">Excluir</span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -5540,12 +5554,16 @@ const OSManagement = ({
 
                           {/* Ações */}
                           <td className="px-5 py-4 whitespace-nowrap text-right">
-                            <div className="flex items-center justify-end gap-1.5">
+                            <div className="flex items-center justify-end gap-2">
                               {/* Botão Conferir Dados & Docs na Tabela */}
                               <button
                                 type="button"
                                 onClick={() => handleOpenAuditModal(order)}
-                                className="p-2 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 rounded-xl transition-colors border border-indigo-500/30"
+                                className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                  isLightRow
+                                    ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-300"
+                                    : "bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border-indigo-500/30"
+                                }`}
                                 title="Conferir Dados Cadastrais e Documentos Anexados"
                               >
                                 <FileText size={15} />
@@ -5556,7 +5574,11 @@ const OSManagement = ({
                                 <button
                                   type="button"
                                   onClick={() => handleOpenAdjustmentModal(order)}
-                                  className="p-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 rounded-xl transition-colors border border-amber-500/30"
+                                  className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                    isLightRow
+                                      ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
+                                      : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30"
+                                  }`}
                                   title="Solicitar Ajuste na OS (Semáforo Amarelo 🟡)"
                                 >
                                   <AlertTriangle size={15} />
@@ -5564,8 +5586,13 @@ const OSManagement = ({
                               )}
                               {order.clientPhone && (
                                 <button
+                                  type="button"
                                   onClick={() => handleSendWhatsApp(order)}
-                                  className="p-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 rounded-xl transition-colors border border-emerald-500/20"
+                                  className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                    isLightRow
+                                      ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300"
+                                      : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/25"
+                                  }`}
                                   title="Enviar aviso para o WhatsApp do Cliente"
                                 >
                                   <MessageCircle size={15} />
@@ -5573,16 +5600,26 @@ const OSManagement = ({
                               )}
 
                               <button
+                                type="button"
                                 onClick={() => handlePrint(order)}
-                                className="p-2 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 rounded-xl transition-colors border border-sky-500/20"
+                                className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                  isLightRow
+                                    ? "bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300"
+                                    : "bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border-sky-500/25"
+                                }`}
                                 title="Imprimir Ordem de Serviço"
                               >
                                 <Printer size={15} />
                               </button>
 
                               <button
+                                type="button"
                                 onClick={() => handlePrintReceipt(order)}
-                                className="p-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 rounded-xl transition-colors border border-emerald-500/20"
+                                className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                  isLightRow
+                                    ? "bg-teal-50 hover:bg-teal-100 text-teal-700 border-teal-300"
+                                    : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/25"
+                                }`}
                                 title="Imprimir Comprovante / Recibo da Venda ao Consumidor"
                               >
                                 <Receipt size={15} />
@@ -5591,7 +5628,11 @@ const OSManagement = ({
                               <button
                                 type="button"
                                 onClick={() => setEditingOrder(order)}
-                                className="p-2 bg-pink-500/10 hover:bg-pink-500/20 text-pink-400 rounded-xl transition-colors border border-pink-500/20"
+                                className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                  isLightRow
+                                    ? "bg-pink-50 hover:bg-pink-100 text-pink-700 border-pink-300"
+                                    : "bg-pink-500/10 hover:bg-pink-500/20 text-pink-400 border-pink-500/25"
+                                }`}
                                 title="Editar Dados da OS"
                               >
                                 <Edit2 size={15} />
@@ -5599,8 +5640,13 @@ const OSManagement = ({
 
                               {order.isMultiOS && (
                                 <button
+                                  type="button"
                                   onClick={() => handlePrintAllOS(order)}
-                                  className="p-2 bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 rounded-xl transition-colors border border-indigo-500/40"
+                                  className={`h-9 px-2.5 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                    isLightRow
+                                      ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-300"
+                                      : "bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border-indigo-500/40"
+                                  }`}
                                   title={`Imprimir Todas as ${order.totalOS || 'Múltiplas'} OSs Desta Venda juntas`}
                                 >
                                   <span className="text-xs font-bold flex items-center gap-1">
@@ -5613,16 +5659,26 @@ const OSManagement = ({
                               {order.status !== "Aguardando Confirmação" && order.status !== "Cancelada" && (
                                 <>
                                   <button
+                                    type="button"
                                     onClick={() => handlePrintLab(order)}
-                                    className="p-2 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 text-fuchsia-400 rounded-xl transition-colors border border-fuchsia-500/20"
+                                    className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                      isLightRow
+                                        ? "bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-700 border-fuchsia-300"
+                                        : "bg-fuchsia-500/10 hover:bg-fuchsia-500/20 text-fuchsia-400 border-fuchsia-500/25"
+                                    }`}
                                     title="Imprimir OS de Laboratório"
                                   >
                                     <FlaskConical size={15} />
                                   </button>
                                   {order.isMultiOS && (
                                     <button
+                                      type="button"
                                       onClick={() => handlePrintAllLab(order)}
-                                      className="p-2 bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 rounded-xl transition-colors border border-purple-500/40"
+                                      className={`h-9 px-2.5 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                        isLightRow
+                                          ? "bg-purple-50 hover:bg-purple-100 text-purple-700 border-purple-300"
+                                          : "bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border-purple-500/40"
+                                      }`}
                                       title={`Imprimir Todos os Labs das ${order.totalOS} OSs vinculadas`}
                                     >
                                       <span className="text-xs font-bold flex items-center gap-1">
@@ -5635,8 +5691,13 @@ const OSManagement = ({
                               )}
 
                               <button
+                                type="button"
                                 onClick={() => openLabelModal(order)}
-                                className="p-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 rounded-xl transition-colors border border-amber-500/20"
+                                className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                  isLightRow
+                                    ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
+                                    : "bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border-amber-500/25"
+                                }`}
                                 title="Imprimir Etiqueta Envelope Lab (50x30mm)"
                               >
                                 <Tag size={15} />
@@ -5644,8 +5705,13 @@ const OSManagement = ({
 
                               {order.isMultiOS && (
                                 <button
+                                  type="button"
                                   onClick={() => handlePrintAllLabels(order)}
-                                  className="p-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 rounded-xl transition-colors border border-amber-500/40"
+                                  className={`h-9 px-2.5 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                    isLightRow
+                                      ? "bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-400"
+                                      : "bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-500/40"
+                                  }`}
                                   title={`Imprimir Todas as Etiquetas das ${order.totalOS} OSs vinculadas`}
                                 >
                                   <span className="text-xs font-bold flex items-center gap-1">
@@ -5657,8 +5723,13 @@ const OSManagement = ({
 
                               {isAdmin && onDeleteRow && (
                                 <button
+                                  type="button"
                                   onClick={() => handleDeleteOS(order)}
-                                  className="p-2 bg-rose-500/10 hover:bg-rose-500 hover:text-white text-rose-400 rounded-xl transition-colors border border-rose-500/20"
+                                  className={`w-9 h-9 inline-flex items-center justify-center rounded-xl transition-all border shadow-xs hover:shadow-sm hover:-translate-y-[1px] active:scale-95 ${
+                                    isLightRow
+                                      ? "bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-600 border-rose-300"
+                                      : "bg-rose-500/10 hover:bg-rose-500 hover:text-white text-rose-400 border-rose-500/25"
+                                  }`}
                                   title="Excluir OS e Financeiro Vinculado (Somente Admin)"
                                 >
                                   <Trash2 size={15} />
