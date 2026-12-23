@@ -31,6 +31,8 @@ import {
   removeAdjustmentOption,
   extractOSDeliveryDates,
   buildDeliveryDatesPayload,
+  buildSecondCheckPayload,
+  clearSecondCheckPayload,
   isOSPendingDelivery,
   computeOSStats
 } from '../osDeliveryUtils';
@@ -116,6 +118,14 @@ export const OS_STATUS_CONFIG = {
     lightBadgeClass: "bg-yellow-50 text-yellow-800 border-yellow-400 shadow-xs",
     dotClass: "bg-yellow-500 animate-pulse",
     icon: "🟡"
+  },
+  "Pendente de Entrega": {
+    label: "Pendente de Entrega",
+    color: "white",
+    badgeClass: "bg-white text-slate-900 border-slate-300 shadow-sm",
+    lightBadgeClass: "bg-slate-900 text-white border-slate-900 shadow-sm",
+    dotClass: "bg-white animate-pulse",
+    icon: "⚪"
   },
   "Entregue": {
     label: "Entregue ao Cliente",
@@ -1242,10 +1252,26 @@ const OSManagement = ({
         status = "Pendente de Correção";
       } else if (status === "Ajustada / Editada" || status === "OS Ajustada" || status === "Ajustada" || status === "Editada") {
         status = "Ajustada / Editada";
+      } else if (status === "Pendente de Entrega" || status === "PENDENTE DE ENTREGA") {
+        status = "Pendente de Entrega";
       } else if (status === "Pago" || status === "PAGO" || status === "Entregue" || status === "Concluído") {
         status = "Entregue";
       } else if (status === "Pendente" || status === "PENDENTE" || status === "Aberto") {
         status = "No Laboratório";
+      }
+
+      const segundoConfere = Boolean(
+        status === "Pendente de Entrega" ||
+        sale["SEGUNDO_CONFERE"] === true ||
+        sale["SEGUNDA_CONFERENCIA"] === "Sim" ||
+        sale["PENDENTE_ENTREGA"] === true ||
+        sale["segundoConfere"] === true ||
+        sale["pendenteEntrega"] === true
+      );
+      const dataSegundoConfere = sale["DATA_SEGUNDO_CONFERE"] || sale["dataSegundoConfere"] || "";
+      const segundoConferePor = sale["SEGUNDO_CONFERE_POR"] || sale["segundoConferePor"] || "";
+      if (segundoConfere && status !== "Entregue" && status !== "Cancelada" && status !== "Aguardando Confirmação" && status !== "Pendente de Correção" && status !== "Ajustada / Editada") {
+        status = "Pendente de Entrega";
       }
 
       const motivoAjuste = sale["MOTIVO_AJUSTE"] || sale["motivoAjuste"] || "";
@@ -1266,10 +1292,11 @@ const OSManagement = ({
       
       const foiAjustada = Boolean(sale["FOI_AJUSTADA"] || sale["AJUSTE_REALIZADO"] || sale["foiAjustada"] || status === "Ajustada / Editada" || sale["COR_SEMAFORO"] === "Roxo");
       let corSemaforo = sale["COR_SEMAFORO"] || (
-        status === "Ajustada / Editada" ? "Roxo" :
+        status === "Pendente de Entrega" ? "Branco" :
+        (status === "Ajustada / Editada" ? "Roxo" :
         (status === "Pendente de Correção" ? "Amarelo" :
         (status === "Aguardando Confirmação" ? "Azul" :
-        (status === "Entregue" ? "Verde" : "Vermelho")))
+        (status === "Entregue" ? "Verde" : "Vermelho"))))
       );
       if (corSemaforo === "Amarelo" && (status === "Aguardando Confirmação" || Boolean(motivoAjuste))) {
         status = "Pendente de Correção";
@@ -1540,6 +1567,10 @@ const OSManagement = ({
         parcelasJson: sale["PARCELAS_JSON"],
         duplicatasGeradas: sale["DUPLICATAS_GERADAS"] === true,
         pagamentoConferido: sale["PAGAMENTO_CONFERIDO"] === true || sale["PAGAMENTO_CONFERIDO"] === "Sim",
+        segundoConfere,
+        pendenteEntrega: Boolean(segundoConfere && status !== "Entregue" && status !== "Cancelada"),
+        dataSegundoConfere,
+        segundoConferePor,
         motivoAjuste,
         itensAjuste,
         dataAjuste,
@@ -1683,6 +1714,8 @@ const OSManagement = ({
         if (!order.isAdjustmentPending && order.status !== "Pendente de Correção") return false;
       } else if (selectedStatusFilter === "Ajustada / Editada") {
         if (!order.isAdjustmentDone && order.status !== "Ajustada / Editada" && order.corSemaforo !== "Roxo") return false;
+      } else if (selectedStatusFilter === "Pendente de Entrega") {
+        if (!isOSPendingDelivery(order)) return false;
       } else if (selectedStatusFilter !== "ALL" && order.status !== selectedStatusFilter) {
         return false;
       }
@@ -2286,10 +2319,19 @@ const OSManagement = ({
 
     const isConferido = order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim';
     
-    // Bloqueia avanço para produção/entrega se o financeiro ainda não conferiu
-    const blockedStatuses = ["Em Produção", "Pronto para Retirada", "Entregue"];
+    // Bloqueia avanço para produção/entrega se o financeiro ainda não conferiu (1º Confere)
+    const blockedStatuses = ["Em Produção", "Pronto para Retirada", "Pendente de Entrega", "Entregue"];
     if (!isConferido && blockedStatuses.includes(newStatus)) {
-      alert(`⚠️ Bloqueio Financeiro!\n\nVocê não pode mover esta OS para "${newStatus}".\nO setor Financeiro precisa primeiro confirmar o pagamento / sinal.`);
+      alert(`⚠️ Bloqueio Financeiro!\n\nVocê não pode mover esta OS para "${newStatus}".\nO setor Financeiro precisa primeiro confirmar o pagamento / sinal (1º Confere).`);
+      return;
+    }
+
+    if (newStatus === "Pendente de Entrega") {
+      if (!isAdmin) {
+        alert("🔒 O 2º Confere (Pendente de Entrega) é restrito somente a administradores.");
+        return;
+      }
+      handleSecondConfirmation(order);
       return;
     }
 
@@ -2309,17 +2351,40 @@ const OSManagement = ({
     if (newStatus === 'Aguardando Confirmação') semaforoCor = 'Azul';
     else if (newStatus === 'Pendente de Correção') semaforoCor = 'Amarelo';
     else if (newStatus === 'Ajustada / Editada') semaforoCor = 'Roxo';
+    else if (newStatus === 'Pendente de Entrega') semaforoCor = 'Branco';
     else if (newStatus === 'Entregue') semaforoCor = 'Verde';
     else if (newStatus === 'Em Produção' || newStatus === 'Pronto para Retirada') semaforoCor = 'Amarelo';
 
     const updatedRow = {
       ...order.raw,
+      ...clearSecondCheckPayload(),
       STATUS_OS: newStatus,
       SITUAÇÃO: newStatus === "Entregue" ? "Pago" : "Pendente",
       COR_SEMAFORO: semaforoCor,
       FOI_AJUSTADA: newStatus === 'Ajustada / Editada' ? true : Boolean(order.raw?.FOI_AJUSTADA)
     };
     onUpdateRow(salesSheetName, order.raw, updatedRow);
+  };
+
+  // ─── 2º CONFERE (SOMENTE ADMIN) -> MOVE OS PARA "PENDENTE DE ENTREGA" (FUNDO BRANCO) ───
+  const handleSecondConfirmation = async (order) => {
+    if (!order || !onUpdateRow || !isAdmin) return;
+    const isConferido = order.isConfirmed || order.raw?.['PAGAMENTO_CONFERIDO'] === true || order.raw?.['PAGAMENTO_CONFERIDO'] === 'Sim';
+    if (!isConferido) {
+      alert("⚠️ Realize primeiro o 1º Confere (Confirmar Pagamento & Liberar) antes de fazer o 2º Confere de entrega.");
+      return;
+    }
+    const salesSheetName = data?.['Registro_Vendas'] ? 'Registro_Vendas' : 'BD MARKETING';
+    const secondPayload = buildSecondCheckPayload({
+      username: currentUser?.username || currentUser?.name || 'Administrador'
+    });
+    const updatedRow = {
+      ...order.raw,
+      ...secondPayload
+    };
+    await onUpdateRow(salesSheetName, order.raw, updatedRow);
+    setSuccessToast(`⚪ 2º Confere realizado! OS #${order.osNumber} marcada como Pendente de Entrega (layout branco).`);
+    setTimeout(() => setSuccessToast(''), 4500);
   };
 
   const handleTogglePgtoConferido = (order) => {
@@ -2367,10 +2432,11 @@ const OSManagement = ({
       nextSituacao = "Pago";
       nextSemaforo = "Verde";
     } else if (currentStatus === "Entregue" && !finalRetirada) {
-      // Admin limpou a data de retirada de uma OS entregue -> reabre como Pronto para Retirada
-      nextStatus = "Pronto para Retirada";
+      // Admin limpou a data de retirada de uma OS entregue -> reabre para Pendente de Entrega (se já teve 2º confere) ou Pronto para Retirada
+      const hadSecond = Boolean(deliveryModalOrder.segundoConfere || deliveryModalOrder.raw?.SEGUNDO_CONFERE === true || deliveryModalOrder.raw?.SEGUNDA_CONFERENCIA === 'Sim');
+      nextStatus = hadSecond ? "Pendente de Entrega" : "Pronto para Retirada";
       nextSituacao = "Pendente";
-      nextSemaforo = "Amarelo";
+      nextSemaforo = hadSecond ? "Branco" : "Amarelo";
     } else if (
       deliveryArrivalInput &&
       deliveryAutoReadyOnArrival &&
@@ -2392,6 +2458,8 @@ const OSManagement = ({
     const updatedRow = {
       ...deliveryModalOrder.raw,
       ...deliveryPayload,
+      PENDENTE_ENTREGA: nextStatus === "Pendente de Entrega",
+      pendenteEntrega: nextStatus === "Pendente de Entrega",
       STATUS_OS: nextStatus,
       SITUAÇÃO: nextSituacao,
       COR_SEMAFORO: nextSemaforo
@@ -2420,7 +2488,7 @@ const OSManagement = ({
     const isPatientDiff = order.isSecondaryOS && order.pacienteNome && order.pacienteNome.toLowerCase() !== contactGreeting.toLowerCase();
 
     let msg = "";
-    if (order.status === "Pronto para Retirada") {
+    if (order.status === "Pronto para Retirada" || order.status === "Pendente de Entrega") {
       msg = "Olá, *" + contactGreeting + "*! Tudo bem? 😊\n\n" + (isPatientDiff ? ("Os óculos do(a) paciente *" + order.pacienteNome + "* da *Ordem de Serviço #" + order.osNumber + "*") : ("Seus óculos da *Ordem de Serviço #" + order.osNumber + "*")) + " já estão *PRONTOS PARA RETIRADA* na *Yasmin Ótica*! 👓✨\n\nVocê já pode passar na loja para fazer a retirada e ajuste. Aguardamos sua visita! 💜";
     } else if (order.status === "No Laboratório" || order.status === "Em Produção") {
       msg = "Olá, *" + contactGreeting + "*! Passando para avisar que " + (isPatientDiff ? ("os óculos do(a) paciente *" + order.pacienteNome + "* da *Ordem de Serviço #" + order.osNumber + "*") : ("sua *Ordem de Serviço #" + order.osNumber + "*")) + " na *Yasmin Ótica* está em produção no laboratório óptico. Em breve avisaremos assim que estiver pronto para retirada! 👓✨";
@@ -3303,8 +3371,8 @@ const OSManagement = ({
         </div>
       </div>
 
-      {/* ─── CARDS DE STATUS COM CORES PADRÃO (AZUL, VERDE, AMARELA, ROXA E VERMELHA) ─── */}
-      <div className="flex overflow-x-auto snap-x pb-2 sm:grid sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 gap-2.5 sm:gap-3 erp-scroll">
+      {/* ─── CARDS DE STATUS COM CORES PADRÃO (AZUL, VERDE, AMARELA, ROXA, BRANCA E VERMELHA) ─── */}
+      <div className="flex overflow-x-auto snap-x pb-2 sm:grid sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-5 xl:grid-cols-10 gap-2.5 sm:gap-3 erp-scroll">
         
         {/* Total Geral */}
         <div 
@@ -3429,6 +3497,31 @@ const OSManagement = ({
           </div>
           <p className="text-2xl font-black text-yellow-300">{stats.pronto}</p>
           <p className="text-[10px] text-yellow-400/70 font-bold mt-1">Aguardando cliente</p>
+        </div>
+
+        {/* Branco: Pendente de Entrega (Após 2º Confere Admin) */}
+        <div 
+          onClick={() => setSelectedStatusFilter("Pendente de Entrega")}
+          className={"p-4 rounded-2xl cursor-pointer transition-all border shrink-0 min-w-[150px] sm:min-w-0 snap-start " + (
+            selectedStatusFilter === "Pendente de Entrega"
+              ? "bg-white text-slate-900 border-slate-300 ring-2 ring-white/70 shadow-xl"
+              : "glass-card border-white/20 hover:border-white/50"
+          )}
+        >
+          <div className="flex items-center justify-between mb-2">
+            <span className={"text-[10px] font-black uppercase tracking-widest flex items-center gap-1 " + (
+              selectedStatusFilter === "Pendente de Entrega" ? "text-slate-800" : "text-white"
+            )}>
+              ⚪ Pend. Entrega
+            </span>
+            <PackageCheck size={16} className={selectedStatusFilter === "Pendente de Entrega" ? "text-slate-900" : "text-white"} />
+          </div>
+          <p className={"text-2xl font-black " + (selectedStatusFilter === "Pendente de Entrega" ? "text-slate-950" : "text-white")}>
+            {stats.pendenteEntrega}
+          </p>
+          <p className={"text-[10px] font-bold mt-1 " + (selectedStatusFilter === "Pendente de Entrega" ? "text-slate-600" : "text-slate-300")}>
+            Após 2º Confere
+          </p>
         </div>
 
         {/* Verde: Entregue */}
@@ -4059,6 +4152,11 @@ const OSManagement = ({
                           <option value="Pronto para Retirada" className="bg-slate-900 text-yellow-300 font-bold">
                             🟡 Pronto para Retirada (Amarelo)
                           </option>
+                          {isAdmin && (
+                            <option value="Pendente de Entrega" className="bg-white text-slate-900 font-bold">
+                              ⚪ Pendente de Entrega (2º Confere - Branco)
+                            </option>
+                          )}
                           <option value="Entregue" className="bg-slate-900 text-emerald-300 font-bold">
                             🟢 Entregue ao Cliente (Verde)
                           </option>
@@ -4101,6 +4199,18 @@ const OSManagement = ({
                             )}
                           </button>
                         )
+                      )}
+
+                      {isAdmin && order.isConfirmed && !isLightCard && order.status !== "Entregue" && order.status !== "Cancelada" && (
+                        <button
+                          type="button"
+                          onClick={() => handleSecondConfirmation(order)}
+                          className="inline-flex items-center gap-1.5 h-9 text-xs px-3.5 rounded-xl border transition-all font-black shrink-0 whitespace-nowrap bg-white hover:bg-slate-100 text-slate-900 border-white/80 shadow-md hover:shadow-lg active:scale-[0.98]"
+                          title="2º Confere (Somente Admin): marcar OS como Pendente de Entrega com fundo branco"
+                        >
+                          <ShieldCheck size={14} className="text-emerald-600" />
+                          <span>2º Confere · Entrega</span>
+                        </button>
                       )}
 
                       {isAdmin && (
@@ -4316,6 +4426,43 @@ const OSManagement = ({
                       )}
                     </div>
                   </div>
+
+                  {/* ─── BANNER DO 2º CONFERE REALIZADO: PENDENTE DE ENTREGA (FUNDO BRANCO) ─── */}
+                  {isLightCard && (
+                    <div className="mx-4 sm:mx-5 my-3 p-3.5 rounded-2xl bg-slate-100 border border-slate-300 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center shrink-0">
+                          <PackageCheck size={18} />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-black uppercase tracking-wider text-slate-900">
+                              2º Confere Realizado · Pendente de Entrega
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-white text-slate-800 border border-slate-300">
+                              Fundo Branco ⚪
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-600 mt-0.5">
+                            {order.segundoConferePor
+                              ? `Conferido por ${order.segundoConferePor}${order.dataSegundoConfere ? ` em ${order.dataSegundoConfere}` : ''}. Aguardando retirada pelo cliente.`
+                              : 'OS liberada após o 2º confere administrativo. Aguardando retirada pelo cliente.'}
+                          </p>
+                        </div>
+                      </div>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => openDeliveryManagementModal(order, 'complete')}
+                          className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black inline-flex items-center gap-1.5 shadow-sm transition-all active:scale-95 whitespace-nowrap"
+                          title="Registrar data de retirada e concluir entrega (Somente Admin)"
+                        >
+                          <CheckCircle2 size={15} />
+                          <span>Confirmar Retirada / Entregue</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {/* ALERTA & AÇÕES DE CONFERÊNCIA FINANCEIRA PARA STATUS AZUL */}
                   {order.status === "Aguardando Confirmação" && (
@@ -5445,6 +5592,11 @@ const OSManagement = ({
                                   <option value="Pronto para Retirada" className="bg-slate-900 text-yellow-300 font-bold">
                                     🟡 Pronto para Retirada (Amarelo)
                                   </option>
+                                  {isAdmin && (
+                                    <option value="Pendente de Entrega" className="bg-white text-slate-900 font-bold">
+                                      ⚪ Pendente de Entrega (2º Confere - Branco)
+                                    </option>
+                                  )}
                                   <option value="Entregue" className="bg-slate-900 text-emerald-300 font-bold">
                                     🟢 Entregue ao Cliente (Verde)
                                   </option>
@@ -5532,6 +5684,18 @@ const OSManagement = ({
                                     )}
                                   </button>
                                 )
+                              )}
+
+                              {isAdmin && order.isConfirmed && !isLightRow && order.status !== "Entregue" && order.status !== "Cancelada" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSecondConfirmation(order)}
+                                  className="text-[10px] text-slate-900 bg-white hover:bg-slate-100 px-2.5 py-1 rounded-lg border border-white/80 transition-all font-black flex items-center gap-1 w-fit shadow-xs"
+                                  title="2º Confere (Somente Admin): mover para Pendente de Entrega (fundo branco)"
+                                >
+                                  <ShieldCheck size={11} className="text-emerald-600" />
+                                  <span>2º Confere · Entrega</span>
+                                </button>
                               )}
 
                               {isAdmin && (

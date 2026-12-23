@@ -68,6 +68,8 @@ import {
   removeAdjustmentOption,
   extractOSDeliveryDates,
   buildDeliveryDatesPayload,
+  buildSecondCheckPayload,
+  clearSecondCheckPayload,
   isOSPendingDelivery,
   computeOSStats
 } from './src/osDeliveryUtils.js';
@@ -13891,15 +13893,29 @@ async function runTests() {
       throw new Error('Falha ao deletar item de ajuste da lista');
     }
 
-    // 4. Fundo branco enquanto pendente de entrega
+    // 4. Fundo branco SOMENTE após o 2º Confere (Pendente de Entrega) e antes da Entrega/Cancelamento
+    const secondCheckPayload = buildSecondCheckPayload({ username: 'admin_test', timestampStr: '23/12/2026 12:35' });
+    const clearedSecond = clearSecondCheckPayload();
     if (
-      isOSPendingDelivery({ status: 'Aguardando Confirmação' }) !== true ||
-      isOSPendingDelivery({ status: 'No Laboratório' }) !== true ||
-      isOSPendingDelivery({ status: 'Pronto para Retirada' }) !== true ||
-      isOSPendingDelivery({ status: 'Entregue' }) !== false ||
-      isOSPendingDelivery({ status: 'Cancelada' }) !== false
+      isOSPendingDelivery({ status: 'Aguardando Confirmação' }) !== false ||
+      isOSPendingDelivery({ status: 'No Laboratório' }) !== false ||
+      isOSPendingDelivery({ status: 'Em Produção' }) !== false ||
+      isOSPendingDelivery({ status: 'Pronto para Retirada' }) !== false ||
+      isOSPendingDelivery({ status: 'Pendente de Entrega' }) !== true ||
+      isOSPendingDelivery({ status: 'No Laboratório', raw: secondCheckPayload }) !== true ||
+      isOSPendingDelivery({ status: 'Entregue', raw: secondCheckPayload }) !== false ||
+      isOSPendingDelivery({ status: 'Cancelada', raw: secondCheckPayload }) !== false ||
+      isOSPendingDelivery({ status: 'No Laboratório', raw: clearedSecond }) !== false
     ) {
-      throw new Error('Regra isOSPendingDelivery incorreta');
+      throw new Error('Regra isOSPendingDelivery (somente após 2º confere) incorreta');
+    }
+
+    const statsWithSecond = computeOSStats([
+      ...mockOrders146,
+      { unit: 'Cajati', status: 'Pendente de Entrega', segundoConfere: true, isDelayed: false, isConfirmed: true, isPending: false, isAdjustmentPending: false, isAdjustmentDone: false }
+    ], 'Cajati');
+    if (statsWithSecond.pendenteEntrega !== 1 || statsWithSecond.total !== 4) {
+      throw new Error(`Métrica pendenteEntrega por loja incorreta: ${JSON.stringify(statsWithSecond)}`);
     }
 
     // 5. Verificação estrutural e AST nos arquivos alterados
@@ -13912,6 +13928,9 @@ async function runTests() {
     }
     if (!osMgmt146.includes('Data de Chegada:') || !osMgmt146.includes('Data de Retirada:') || !osMgmt146.includes('Gestão de Entrega')) {
       throw new Error('OSManagement.jsx deve exibir Data de Chegada, Data de Retirada e botão Gestão de Entrega');
+    }
+    if (!osMgmt146.includes('handleSecondConfirmation') || !osMgmt146.includes('2º Confere · Entrega') || !osMgmt146.includes('Pendente de Entrega')) {
+      throw new Error('OSManagement.jsx deve implementar o 2º Confere administrativo para Pendente de Entrega');
     }
     if (!osMgmt146.includes('handleAddAdjustmentOption') || !osMgmt146.includes('handleDeleteAdjustmentOption') || !osMgmt146.includes('Novo Ajuste')) {
       throw new Error('OSManagement.jsx deve suportar adicionar e deletar itens no modal de Solicitar Ajuste');

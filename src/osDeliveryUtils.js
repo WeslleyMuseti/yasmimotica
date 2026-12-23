@@ -179,14 +179,59 @@ export const buildDeliveryDatesPayload = ({
 };
 
 /**
- * Determina se uma OS está pendente de entrega (fundo branco nos cards).
- * Toda OS que ainda não foi marcada como Entregue nem Cancelada está pendente de entrega.
+ * Gera payload simétrico do 2º Confere (somente admins),
+ * movendo a OS para "Pendente de Entrega" (layout branco).
+ */
+export const buildSecondCheckPayload = ({
+  username = "Administrador",
+  timestampStr = ""
+} = {}) => {
+  const stamp = timestampStr || (new Date().toLocaleDateString("pt-BR") + " " + new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }));
+  return {
+    STATUS_OS: "Pendente de Entrega",
+    SITUAÇÃO: "Pendente",
+    COR_SEMAFORO: "Branco",
+    SEGUNDO_CONFERE: true,
+    SEGUNDA_CONFERENCIA: "Sim",
+    PENDENTE_ENTREGA: true,
+    segundoConfere: true,
+    pendenteEntrega: true,
+    DATA_SEGUNDO_CONFERE: stamp,
+    SEGUNDO_CONFERE_POR: username || "Administrador"
+  };
+};
+
+/**
+ * Limpa flags do 2º Confere quando o admin recua a OS para etapas anteriores à entrega.
+ */
+export const clearSecondCheckPayload = () => ({
+  SEGUNDO_CONFERE: false,
+  SEGUNDA_CONFERENCIA: "Não",
+  PENDENTE_ENTREGA: false,
+  segundoConfere: false,
+  pendenteEntrega: false
+});
+
+/**
+ * Determina se uma OS está em "Pendente de Entrega" (layout branco nos cards).
+ * Somente retorna true DEPOIS do 2º Confere (realizado por admins) e enquanto
+ * a OS ainda não tiver sido entregue ou cancelada.
  */
 export const isOSPendingDelivery = (order) => {
   if (!order) return false;
   const status = String(order.status || order.STATUS_OS || order.SITUAÇÃO || "").trim();
   if (status === "Entregue" || status === "Cancelada") return false;
-  return true;
+  if (status === "Pendente de Entrega" || status === "PENDENTE DE ENTREGA") return true;
+  const raw = order.raw || order;
+  return Boolean(
+    order.segundoConfere === true ||
+    order.pendenteEntrega === true ||
+    raw["SEGUNDO_CONFERE"] === true ||
+    raw["SEGUNDA_CONFERENCIA"] === "Sim" ||
+    raw["PENDENTE_ENTREGA"] === true ||
+    raw["segundoConfere"] === true ||
+    raw["pendenteEntrega"] === true
+  );
 };
 
 /**
@@ -217,6 +262,7 @@ export const computeOSStats = (allOrders = [], selectedUnit = "ALL") => {
   const noLab = scopedOrders.filter(o => o.status === "No Laboratório" || o.status === "Aguardando Lente").length;
   const emProducao = scopedOrders.filter(o => o.status === "Em Produção").length;
   const pronto = scopedOrders.filter(o => o.status === "Pronto para Retirada").length;
+  const pendenteEntrega = scopedOrders.filter(o => isOSPendingDelivery(o)).length;
   const entregues = scopedOrders.filter(o => o.status === "Entregue").length;
   const atrasadas = scopedOrders.filter(o => o.isDelayed).length;
   const confirmadas = scopedOrders.filter(o => o.isConfirmed).length;
@@ -230,6 +276,7 @@ export const computeOSStats = (allOrders = [], selectedUnit = "ALL") => {
     noLab,
     emProducao,
     pronto,
+    pendenteEntrega,
     entregues,
     atrasadas,
     confirmadas,
