@@ -212,7 +212,10 @@ export const PrintableCashVoucher = ({ type, data, unit, operator }) => {
                 <p className="font-black text-[9px] uppercase tracking-wider text-gray-800">3. Conferência da Gaveta Física (Espécie):</p>
                 <div className="flex justify-between"><span>(+) Fundo Inicial:</span> <span>R$ {formatCurrency(data.fundoInicial)}</span></div>
                 <div className="flex justify-between"><span>(+) Entradas em Espécie:</span> <span>R$ {formatCurrency(data.totalEntradasEspecie || (parseCurrency(data.vendasDinheiro) + parseCurrency(data.totalRecebimentosDinheiro) + parseCurrency(data.totalSuprimentos)))}</span></div>
-                <div className="flex justify-between"><span>(-) Sangrias / Despesas:</span> <span>-R$ {formatCurrency(data.totalSangrias)}</span></div>
+                <div className="flex justify-between"><span>(-) Sangrias:</span> <span>-R$ {formatCurrency(data.totalSangrias)}</span></div>
+                {parseCurrency(data.totalSaidas) > 0 && (
+                  <div className="flex justify-between"><span>(-) Despesas / Saídas:</span> <span>-R$ {formatCurrency(data.totalSaidas)}</span></div>
+                )}
                 
                 <div className="flex justify-between font-bold border-t border-gray-400 pt-0.5 mt-0.5">
                   <span>SALDO FÍSICO ESPERADO:</span>
@@ -625,7 +628,8 @@ const CashManagementModal = ({
     let vendasCredito = 0;
     let vendasBoletoFromMov = 0;
 
-    const consolidatedSessionMovements = consolidateSplitSalesMovements(sessionMovements);
+    const combinedShiftMovs = buildCombinedShiftMovements(sessionMovements, sessionSales, unit, currentUser?.username || 'Caixa');
+    const consolidatedSessionMovements = consolidateSplitSalesMovements(combinedShiftMovs);
 
     consolidatedSessionMovements.forEach(m => {
       const v = parseCurrency(m.valor);
@@ -636,10 +640,17 @@ const CashManagementModal = ({
       else if (tipo === 'SAÍDA' || tipo === 'SAIDA' || tipo === 'PAGAMENTO') {
         totalSaidas += v;
       } else if (tipo === 'RECEBIMENTO') {
-        if (fp.includes('DINHEIRO') || !fp) {
+        if (fp.includes('PIX') || fp.includes('TRANSFERENCIA') || fp.includes('TRANSFERÊNCIA')) {
+          vendasPix += v;
+        } else if (fp.includes('DEBITO') || fp.includes('DÉBITO')) {
+          vendasDebito += v;
+        } else if (fp.includes('CREDITO') || fp.includes('CRÉDITO') || fp.includes('CARTAO') || fp.includes('CARTÃO')) {
+          vendasCredito += v;
+        } else {
           totalRecebimentosDinheiro += v;
         }
       } else if (tipo === 'VENDA') {
+        if (m.isCortesia === true || m.CORTESIA === true || fp.includes('CORTESIA')) return;
         if (Array.isArray(m.paymentSplits) && m.paymentSplits.length > 0) {
           m.paymentSplits.forEach(sp => {
             const spVal = parseCurrency(sp.valor);
@@ -694,9 +705,9 @@ const CashManagementModal = ({
       dinheiroEsperado,
       listaMovimentos: sessionMovements,
       vendasDoTurno: sessionSales,
-      movimentacoesCombinadas: buildCombinedShiftMovements(sessionMovements, sessionSales, unit, currentUser?.username || 'Caixa')
+      movimentacoesCombinadas: combinedShiftMovs
     };
-  }, [activeSession, selectedCity, cashMovements, salesData]);
+  }, [activeSession, selectedCity, cashMovements, salesData, modalType, fechamentoDataHoraInput]);
 
   // ─── HANDLERS DE ENVIO ─────────────────────────────────────────────
   
@@ -1366,6 +1377,9 @@ const CashManagementModal = ({
                   <p>💳 Débito: <strong className="text-white">R$ {formatCurrency(sessionStats.vendasDebito)}</strong></p>
                   <p>💳 Crédito: <strong className="text-white">R$ {formatCurrency(sessionStats.vendasCredito)}</strong></p>
                   <p>💸 Sangrias: <strong className="text-rose-400">-R$ {formatCurrency(sessionStats.totalSangrias)}</strong></p>
+                  {sessionStats.totalSaidas > 0 && (
+                    <p>📤 Despesas / Saídas: <strong className="text-rose-400">-R$ {formatCurrency(sessionStats.totalSaidas)}</strong></p>
+                  )}
                 </div>
               </div>
 
@@ -1392,7 +1406,7 @@ const CashManagementModal = ({
                   </span>
                 </div>
                 <p className="text-[10px] text-slate-400 font-mono">
-                  Fundo Inicial (R$ {formatCurrency(sessionStats.fundoInicial)}) + Entradas em Espécie (R$ {formatCurrency(sessionStats.totalEntradasEspecie)}) - Sangrias (R$ {formatCurrency(sessionStats.totalSangrias)}) = {sessionStats.dinheiroEsperado < 0 ? `-R$ ${formatCurrency(Math.abs(sessionStats.dinheiroEsperado))}` : `R$ ${formatCurrency(sessionStats.dinheiroEsperado)}`}
+                  Fundo Inicial (R$ {formatCurrency(sessionStats.fundoInicial)}) + Entradas em Espécie (R$ {formatCurrency(sessionStats.totalEntradasEspecie)}) - Sangrias (R$ {formatCurrency(sessionStats.totalSangrias)}){sessionStats.totalSaidas > 0 ? ` - Despesas (R$ ${formatCurrency(sessionStats.totalSaidas)})` : ''} = {sessionStats.dinheiroEsperado < 0 ? `-R$ ${formatCurrency(Math.abs(sessionStats.dinheiroEsperado))}` : `R$ ${formatCurrency(sessionStats.dinheiroEsperado)}`}
                 </p>
               </div>
 

@@ -219,25 +219,28 @@ const PrintableReceipt = ({ saleData, clientData }) => {
           {(() => {
             const clientName = safeClient['Nome Completo'] || safeClient['NOME'] || safeClient['Cliente'] || saleData['CLIENTE'] || saleData.clientName || 'Cliente não identificado';
             const clientCpf = safeClient['CPF / CNPJ'] || safeClient['CPF'] || saleData['CPF'] || saleData.clientCPF || '';
-            const respName = String(
+            const respCleared = saleData.RESPONSAVEL_CLEARED === true;
+            const respName = respCleared ? '' : String(
+              saleData.customRespName ||
+              saleData['RESPONSAVEL_NOME'] ||
+              saleData['RESPONSAVEL_LEGAL'] ||
+              saleData['Responsável Nome'] ||
+              saleData.responsavelNome ||
               safeClient['Responsável Nome'] ||
               safeClient['Responsável Legal'] ||
               safeClient['RESPONSAVEL_LEGAL'] ||
               safeClient['RESPONSAVEL_NOME'] ||
               safeClient['responsavelNome'] ||
-              saleData['RESPONSAVEL_NOME'] ||
-              saleData['RESPONSAVEL_LEGAL'] ||
-              saleData['Responsável Nome'] ||
-              saleData.responsavelNome ||
               ''
             ).trim();
-            const respCpf = String(
-              safeClient['Responsável CPF'] ||
-              safeClient['RESPONSAVEL_CPF'] ||
-              safeClient['responsavelCpf'] ||
+            const respCpf = respCleared ? '' : String(
+              saleData.customRespCpf ||
               saleData['RESPONSAVEL_CPF'] ||
               saleData['Responsável CPF'] ||
               saleData.responsavelCpf ||
+              safeClient['Responsável CPF'] ||
+              safeClient['RESPONSAVEL_CPF'] ||
+              safeClient['responsavelCpf'] ||
               ''
             ).trim();
             const pacName = String(
@@ -305,7 +308,11 @@ const PrintableReceipt = ({ saleData, clientData }) => {
                           ) : null;
                         })()}
                       </div>
-                      <p className="font-bold shrink-0">{fmtMoeda(itemSubtotal > 0 ? itemSubtotal : totalVendaNum)}</p>
+                      <p className="font-bold shrink-0">
+                        {itemSubtotal > 0
+                          ? fmtMoeda(itemSubtotal)
+                          : (effectiveItens.length === 1 && !/brinde|cortesia/i.test(String(item.type || item.tipo || '')) ? fmtMoeda(totalVendaNum) : fmtMoeda(0))}
+                      </p>
                     </div>
                   );
                 })
@@ -352,7 +359,14 @@ const PrintableReceipt = ({ saleData, clientData }) => {
                   <span>{fmtMoeda(valorEntradaNum)}</span>
                 </div>
                 <div className="flex justify-between font-black text-rose-700 text-[11px]">
-                  <span>SALDO A PAGAR (BOLETO):</span>
+                  <span>
+                    {(() => {
+                      const fRest = String(saleData.FORMA_RESTANTE || saleData.formaPagamentoRestante || '').trim();
+                      if (fRest) return `SALDO A PAGAR (${fRest.toUpperCase()}):`;
+                      const fpAll = String(saleData.FORMAS_PAGAMENTO || saleData.FORMA_PAGTO || saleData.formaPagamento || '').toLowerCase();
+                      return /boleto|carn[eê]/i.test(fpAll) ? 'SALDO A PAGAR (BOLETO):' : 'SALDO A PAGAR (RESTANTE):';
+                    })()}
+                  </span>
                   <span>{fmtMoeda(saldoRestanteNum)}</span>
                 </div>
               </>

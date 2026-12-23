@@ -7,12 +7,14 @@ import { normalizeOSNumber, isMatchingOS } from './osDeletionUtils.js';
 export const buildNormalizedDateTime = (dateInput, timeInput = null) => {
   if (!dateInput) {
     const now = new Date();
-    const isoDate = now.toISOString().split('T')[0];
-    const [y, m, d] = isoDate.split('-');
+    const y = String(now.getFullYear());
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    const isoDate = `${y}-${m}-${d}`;
     const brDate = `${d}/${m}/${y}`;
     const timeStr = timeInput || now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const [h, min] = timeStr.split(':').map(Number);
-    const dateObj = new Date(Number(y), Number(m) - 1, Number(d), h || 12, min || 0, 0);
+    const dateObj = new Date(Number(y), Number(m) - 1, Number(d), Number.isFinite(h) ? h : 12, Number.isFinite(min) ? min : 0, 0);
     return {
       isoDate,
       brDate,
@@ -85,7 +87,7 @@ export const buildNormalizedDateTime = (dateInput, timeInput = null) => {
   }
 
   const [h, min] = timeStr.split(':').map(Number);
-  dateObj = new Date(Number(y), Number(m) - 1, Number(d), h || 12, min || 0, 0);
+  dateObj = new Date(Number(y), Number(m) - 1, Number(d), Number.isFinite(h) ? h : 12, Number.isFinite(min) ? min : 0, 0);
 
   return {
     isoDate,
@@ -198,7 +200,8 @@ export const syncInstallmentPaymentDate = async ({
   onUpdateRow,
   onAddRow,
   currentUser = null,
-  contarNoCaixa = true
+  contarNoCaixa = true,
+  skipInstallmentUpdate = false
 }) => {
   if (!installmentRow || !onUpdateRow) return;
 
@@ -231,10 +234,12 @@ export const syncInstallmentPaymentDate = async ({
     contarNoCaixa: shouldCountInCash
   };
 
-  try {
-    await onUpdateRow('CONTAS_RECEBER', installmentRow, updatedInstallment);
-  } catch (err) {
-    console.warn('Aviso ao atualizar DATA_PAGAMENTO em CONTAS_RECEBER:', err);
+  if (!skipInstallmentUpdate) {
+    try {
+      await onUpdateRow('CONTAS_RECEBER', installmentRow, updatedInstallment);
+    } catch (err) {
+      console.warn('Aviso ao atualizar DATA_PAGAMENTO em CONTAS_RECEBER:', err);
+    }
   }
 
   // 2. Se shouldCountInCash for false, NÃO movimenta nem lança no FLUXO_CAIXA

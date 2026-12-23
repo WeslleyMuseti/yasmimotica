@@ -159,7 +159,19 @@ export const CANONICAL_ALIASES = [
     id: 'valor',
     canonical: 'VALOR',
     label: 'Valor (R$)',
-    keys: ['VALOR', 'valor', 'VALOR (R$)', 'VALOR TOTAL', 'VALOR DA VENDA', 'Valor']
+    keys: ['VALOR', 'valor', 'VALOR (R$)', 'VALOR TOTAL', 'VALOR_TOTAL', 'Valor Total', 'VALOR DA VENDA', 'Valor', 'valorTotal']
+  },
+  {
+    id: 'valor_entrada',
+    canonical: 'VALOR ENTRADA',
+    label: 'Entrada / Sinal (R$)',
+    keys: ['VALOR ENTRADA', 'SINAL', 'ENTRADA', 'valorEntrada']
+  },
+  {
+    id: 'restante',
+    canonical: 'RESTANTE',
+    label: 'Saldo Restante (R$)',
+    keys: ['RESTANTE', 'VALOR RESTANTE', 'restante']
   },
   {
     id: 'data_venda',
@@ -177,19 +189,19 @@ export const CANONICAL_ALIASES = [
     id: 'pagamento',
     canonical: 'DATA_RECEBIMENTO',
     label: 'Recebimento / Pagamento',
-    keys: ['DATA_RECEBIMENTO', 'DATA RECEBIMENTO', 'data_recebimento', 'RECEBIMENTO', 'recebimento', 'DATA_PAGAMENTO', 'DATA PAGAMENTO', 'data_pagamento', 'PAGAMENTO']
+    keys: ['DATA_RECEBIMENTO', 'DATA RECEBIMENTO', 'data_recebimento', 'dataRecebimento', 'RECEBIMENTO_DATA', 'RECEBIMENTO', 'recebimento', 'DATA_PAGAMENTO', 'DATA PAGAMENTO', 'data_pagamento', 'dataPagamento', 'PAGAMENTO_DATA', 'PAGAMENTO']
   },
   {
     id: 'meio_pagamento',
     canonical: 'MEIO_PAGAMENTO',
     label: 'Meio de Pagamento',
-    keys: ['MEIO_PAGAMENTO', 'meio_pagamento', 'FORMA DE PAGAMENTO', 'FORMA_PAGAMENTO', 'FORMA', 'forma_pagamento']
+    keys: ['FORMAS_PAGAMENTO', 'FORMA_PAGTO', 'MEIO_PAGAMENTO', 'meio_pagamento', 'FORMA DE PAGAMENTO', 'FORMA_PAGAMENTO', 'FORMA', 'forma_pagamento', 'formasPagamento']
   },
   {
     id: 'cidade',
     canonical: 'CIDADE',
     label: 'Loja / Cidade',
-    keys: ['CIDADE', 'cidade', 'UNIDADE', 'unidade', 'LOJA', 'loja', 'Cidade']
+    keys: ['CIDADE', 'cidade', 'UNIDADE', 'unidade', 'LOJA', 'loja', 'Loja', 'Cidade']
   },
   {
     id: 'comprovante',
@@ -207,13 +219,37 @@ export const CANONICAL_ALIASES = [
     id: 'os',
     canonical: 'OS DA VENDA',
     label: 'OS / Venda',
-    keys: ['OS DA VENDA', 'OS', 'VENDA_OS', 'numeroOS', 'osNumber', 'osNumero', 'Nº DA OS', 'Num OS', 'os', 'venda_os']
+    keys: ['OS DA VENDA', 'OS', 'VENDA_OS', 'OS da COMPRA', 'OS da VENDA', 'numeroOS', 'osNumber', 'osNumero', 'Nº DA OS', 'Num OS', 'os', 'venda_os']
+  },
+  {
+    id: 'paciente',
+    canonical: 'PACIENTE',
+    label: 'Paciente / Beneficiário',
+    keys: ['PACIENTE', 'NOME_BENEFICIARIO', 'CLIENTE_BENEFICIARIO', 'nomePessoa', 'beneficiario', 'pacienteNome']
   },
   {
     id: 'observacoes',
     canonical: 'OBSERVACOES',
     label: 'Observações',
-    keys: ['OBSERVACOES', 'observacoes', 'OBSERVAÇÕES', 'observações', 'DETALHES', 'detalhes']
+    keys: ['OBSERVACOES', 'observacoes', 'OBSERVAÇÕES', 'observações', 'OBS']
+  },
+  {
+    id: 'detalhes',
+    canonical: 'DETALHES',
+    label: 'Detalhes do Produto',
+    keys: ['DETALHES', 'detalhes', 'DETALHE', 'DETALHES_PRODUTO', 'DETALHES DO PRODUTO', 'OBS_PRODUTO']
+  },
+  {
+    id: 'endereco_rua',
+    canonical: 'Rua',
+    label: 'Endereço / Rua',
+    keys: ['Rua', 'RUA', 'ENDEREÇO', 'Endereço', 'endereco']
+  },
+  {
+    id: 'estado_uf',
+    canonical: 'Estado',
+    label: 'Estado / UF',
+    keys: ['Estado', 'ESTADO', 'UF', 'uf']
   },
   {
     id: 'whatsapp',
@@ -411,6 +447,18 @@ const DataTable = ({ sheetName, rows, onRowUpdate, onEditRow, onGenerateOS, onVi
     }
     if (sheetName === 'CAD_BRINDES') {
       ['IMAGEM', 'NOME', 'CATEGORIA', 'REFERENCIA_SKU', 'COR', 'ESTOQUE', 'PRECO_VENDA', 'PRECO_COMPRA', 'UNIDADE', 'OBSERVACOES'].forEach(col => keys.add(col));
+    }
+    if (sheetName === 'CAD_ACESSORIOS') {
+      ['IMAGEM', 'NOME', 'CATEGORIA', 'REFERENCIA_SKU', 'COR', 'ESTOQUE', 'PRECO_VENDA', 'PRECO_COMPRA', 'UNIDADE', 'OBSERVACOES'].forEach(col => keys.add(col));
+    }
+    if (sheetName === 'CONTAS_RECEBER') {
+      ['CLIENTE', 'CPF', 'VENDA_OS', 'DESCRICAO', 'VALOR', 'DATA_VENCIMENTO', 'DATA_RECEBIMENTO', 'MEIO_PAGAMENTO', 'STATUS', 'UNIDADE', 'COMPROVANTE', 'OBSERVACOES'].forEach(col => keys.add(col));
+    }
+    if (sheetName === 'CONTAS_PAGAR') {
+      ['FORNECEDOR', 'CATEGORIA', 'DESCRICAO', 'VALOR', 'DATA_VENCIMENTO', 'DATA_PAGAMENTO', 'MEIO_PAGAMENTO', 'STATUS', 'UNIDADE', 'COMPROVANTE', 'OBSERVACOES'].forEach(col => keys.add(col));
+    }
+    if (sheetName === 'VOUCHERS') {
+      ['CODIGO', 'TIPO_DESCONTO', 'VALOR_DESCONTO', 'VALIDADE', 'QUANTIDADE_TOTAL', 'QUANTIDADE_USADA', 'UNIDADE', 'STATUS', 'OBSERVACOES'].forEach(col => keys.add(col));
     }
 
     const colsList = [...keys].filter(k => k && k !== '' && !k.startsWith('_'));

@@ -24,14 +24,26 @@ export const formatCurrency = (val) => {
   return n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
+const formatLocalDateIso = (dt) => {
+  if (!(dt instanceof Date) || isNaN(dt.getTime())) return '';
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+};
+
+const HAS_EXPLICIT_TZ_RE = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
 /**
  * 🛡️ Extrai a data representativa de um item em formato ISO estrito 'YYYY-MM-DD'
- * Prioriza datas locais brasileiras (DD/MM/AAAA) para prevenir deslocamento de fuso horário UTC (UTC-3).
+ * Prioriza datas locais brasileiras (DD/MM/AAAA) e converte timestamps UTC (...Z) para o dia LOCAL.
  */
 export const extractItemDateIso = (item) => {
   if (!item) return '';
   if (typeof item === 'string') {
-    const s = item.trim().split(/[T\s]/)[0];
+    const trimmed = item.trim();
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(trimmed) && HAS_EXPLICIT_TZ_RE.test(trimmed)) {
+      const dt = new Date(trimmed);
+      if (!isNaN(dt.getTime())) return formatLocalDateIso(dt);
+    }
+    const s = trimmed.split(/[T\s]/)[0];
     if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(s)) {
       const [d, m, y] = s.split('/');
       return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
@@ -44,17 +56,13 @@ export const extractItemDateIso = (item) => {
     return normalizeInstallmentDateIso(item);
   }
   if (item instanceof Date) {
-    if (isNaN(item.getTime())) return '';
-    const y = item.getFullYear();
-    const m = String(item.getMonth() + 1).padStart(2, '0');
-    const d = String(item.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    return formatLocalDateIso(item);
   }
   if (typeof item === 'number') {
     if (item > 1000000000000) {
       const dt = new Date(item);
       if (!isNaN(dt.getTime())) {
-        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+        return formatLocalDateIso(dt);
       }
     }
     return normalizeInstallmentDateIso(item);
@@ -89,13 +97,63 @@ export const extractItemDateIso = (item) => {
 };
 
 /**
- * 🛡️ Parser universal e tolerante a datas em múltiplos formatos (ISO, pt-BR DD/MM/YYYY, Timestamp, etc.)
+ * 🛡️ Parser universal e tolerante a datas em múltiplos formatos (ISO com fuso/UTC, pt-BR DD/MM/YYYY, Timestamp, etc.)
+ * Converte timestamps ISO com fuso (`...Z` / `±HH:MM`) corretamente para o horário LOCAL sem deslocamento de +3h.
  */
 export const parseItemDate = (item) => {
   if (!item) return null;
   if (item instanceof Date) return isNaN(item.getTime()) ? null : item;
 
+  if (typeof item === 'number') {
+    const d = new Date(item);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  if (typeof item === 'string') {
+    const trimmed = item.trim();
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(trimmed) && HAS_EXPLICIT_TZ_RE.test(trimmed)) {
+      const parsedTz = new Date(trimmed);
+      if (!isNaN(parsedTz.getTime())) return parsedTz;
+    }
+  }
+
   const iso = extractItemDateIso(item);
+
+  // Se o item for um objeto com timestamp numérico ou ISO com timezone explícito, converte UTC -> Local primeiro
+  if (item && typeof item === 'object') {
+    const explicitLocalHora = String(item.hora || item.HORA || '').trim();
+    const tzSource = [item.dataHora, item.DATA_HORA, item.dataHoraAbertura, item.dataHoraFechamento, item.timestamp, item.createdAt, item.created_at]
+      .find(v => (typeof v === 'number' && v > 1000000000000) || (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v.trim()) && HAS_EXPLICIT_TZ_RE.test(v.trim())));
+
+    if (tzSource !== undefined) {
+      const parsedTz = new Date(typeof tzSource === 'string' ? tzSource.trim() : tzSource);
+      if (!isNaN(parsedTz.getTime())) {
+        const tzLocalIso = formatLocalDateIso(parsedTz);
+        if (!iso || iso === tzLocalIso) {
+          if (explicitLocalHora && explicitLocalHora.includes(':')) {
+            const hm = explicitLocalHora.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+            if (hm) {
+              const adjusted = new Date(parsedTz.getTime());
+              adjusted.setHours(parseInt(hm[1], 10), parseInt(hm[2], 10), parseInt(hm[3] || 0, 10), 0);
+              return adjusted;
+            }
+          }
+          return parsedTz;
+        }
+        // Data explícita (retroativa/editada) difere do timestamp: aplica o horário local sobre o dia explícito
+        if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+          const [y, m, d] = iso.split('-').map(Number);
+          const dateObj = new Date(y, m - 1, d, parsedTz.getHours(), parsedTz.getMinutes(), parsedTz.getSeconds());
+          if (explicitLocalHora && explicitLocalHora.includes(':')) {
+            const hm = explicitLocalHora.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+            if (hm) dateObj.setHours(parseInt(hm[1], 10), parseInt(hm[2], 10), parseInt(hm[3] || 0, 10), 0);
+          }
+          return dateObj;
+        }
+      }
+    }
+  }
+
   if (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
     const [y, m, d] = iso.split('-').map(Number);
     const dateObj = new Date(y, m - 1, d, 12, 0, 0);
@@ -105,6 +163,13 @@ export const parseItemDate = (item) => {
       : (typeof item === 'string' ? item : '');
 
     if (typeof rawTimeCandidate === 'string' && rawTimeCandidate.includes(':')) {
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(rawTimeCandidate.trim()) && HAS_EXPLICIT_TZ_RE.test(rawTimeCandidate.trim())) {
+        const tzDt = new Date(rawTimeCandidate.trim());
+        if (!isNaN(tzDt.getTime())) {
+          dateObj.setHours(tzDt.getHours(), tzDt.getMinutes(), tzDt.getSeconds(), 0);
+          return dateObj;
+        }
+      }
       const match = rawTimeCandidate.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
       if (match) {
         dateObj.setHours(parseInt(match[1], 10), parseInt(match[2], 10), parseInt(match[3] || 0, 10));
@@ -226,9 +291,12 @@ export const extractImmediatePaymentSplitsFromSale = (saleRow = {}) => {
   );
   if (isCortesia) return [];
 
-  let rawPayments = saleRow.payments;
+  let rawPayments = saleRow.payments || saleRow.pagamentosLista || saleRow.pagamentos_json;
   if (typeof rawPayments === 'string') {
     try { rawPayments = JSON.parse(rawPayments); } catch { rawPayments = []; }
+  }
+  if ((!Array.isArray(rawPayments) || rawPayments.length === 0) && Array.isArray(saleRow.pagamentosLista) && saleRow.pagamentosLista.length > 0) {
+    rawPayments = saleRow.pagamentosLista;
   }
 
   if (Array.isArray(rawPayments) && rawPayments.length > 0) {
@@ -317,9 +385,12 @@ export const buildSyncedCashMovementFromSale = (saleRow = {}, existingMov = null
         : parseCurrency(saleRow.RESTANTE ?? saleRow['VALOR RESTANTE'] ?? saleRow.restante ?? 0));
 
   const immediateSplits = extractImmediatePaymentSplitsFromSale(saleRow);
-  const hasExplicitPayments = Array.isArray(saleRow.payments)
-    ? saleRow.payments.length > 0
-    : (typeof saleRow.payments === 'string' && saleRow.payments.trim().startsWith('[') && saleRow.payments.trim() !== '[]');
+  const hasExplicitPayments = (
+    (Array.isArray(saleRow.payments) && saleRow.payments.length > 0) ||
+    (Array.isArray(saleRow.pagamentosLista) && saleRow.pagamentosLista.length > 0) ||
+    (typeof saleRow.payments === 'string' && saleRow.payments.trim().startsWith('[') && saleRow.payments.trim() !== '[]') ||
+    (typeof saleRow.pagamentos_json === 'string' && saleRow.pagamentos_json.trim().startsWith('[') && saleRow.pagamentos_json.trim() !== '[]')
+  );
   const wasEdited = Boolean(
     saleRow.DATA_EDICAO || saleRow.FOI_AJUSTADA || saleRow.AJUSTE_REALIZADO || isCortesia || hasExplicitPayments
   );
@@ -336,7 +407,13 @@ export const buildSyncedCashMovementFromSale = (saleRow = {}, existingMov = null
   ).trim();
 
   const isBoletoMethod = /boleto|carn[eê]|carne|crediario|crediário/i.test(formaRaw);
-  const hasBoleto = !isCortesia && (isBoletoMethod || rawRestanteOS > 0);
+  const isRestanteActuallyBoleto = rawRestanteOS > 0 && (
+    /boleto|carn[eê]|carne|crediario|crediário/i.test(formaRestanteExplicit) ||
+    (!formaRestanteExplicit && isBoletoMethod) ||
+    (Array.isArray(saleRow.parcelas) && saleRow.parcelas.length > 0) ||
+    (typeof saleRow.PARCELAS_JSON === 'string' && saleRow.PARCELAS_JSON.trim().startsWith('[') && saleRow.PARCELAS_JSON.trim() !== '[]')
+  );
+  const hasBoleto = !isCortesia && (isBoletoMethod || isRestanteActuallyBoleto);
 
   let entradaOS = rawEntradaOS;
   let restanteOS = rawRestanteOS;
@@ -402,19 +479,23 @@ export const buildSyncedCashMovementFromSale = (saleRow = {}, existingMov = null
     }
   }
 
+  const existingSplitsValid = Array.isArray(existingMov?.paymentSplits) && existingMov.paymentSplits.length > 0 &&
+    Math.abs(existingMov.paymentSplits.reduce((s, sp) => s + parseCurrency(sp.valor), 0) - effectiveValor) <= 0.05;
   const effectiveSplits = isCortesia
     ? []
     : (isUneditedPartialLegacyLeg
         ? (Array.isArray(existingMov?.paymentSplits) ? existingMov.paymentSplits : [])
         : (immediateSplits.length > 0
             ? immediateSplits
-            : (effectiveValor > 0 && !effectiveFormaPagamento.includes('+')
-                ? [{
-                    forma: normalizePaymentMethodLabel(effectiveFormaPagamento),
-                    formaRaw: effectiveFormaPagamento,
-                    valor: effectiveValor
-                  }]
-                : [])));
+            : (existingSplitsValid
+                ? existingMov.paymentSplits
+                : (effectiveValor > 0 && !effectiveFormaPagamento.includes('+')
+                    ? [{
+                        forma: normalizePaymentMethodLabel(effectiveFormaPagamento),
+                        formaRaw: effectiveFormaPagamento,
+                        valor: effectiveValor
+                      }]
+                    : []))));
 
   const saleBrDate = saleRow['DATA  DA VENDA'] || saleRow['DATA DA VENDA'] || saleRow.DATA_VENDA || saleRow['Data da Venda'] || saleRow.DATA || saleRow.data || existingMov?.DATA || existingMov?.data || '';
   const saleDataHora = saleRow.dataHora || saleRow.DATA_HORA || existingMov?.dataHora || saleBrDate;
@@ -468,7 +549,7 @@ export const buildSyncedCashMovementFromSale = (saleRow = {}, existingMov = null
     'VALOR TOTAL': Number(totalOS.toFixed(2)),
     valorEntradaOS: Number(entradaOS.toFixed(2)),
     valorEntrada: Number(entradaOS.toFixed(2)),
-    valorRestanteBoleto: Number(restanteOS.toFixed(2)),
+    valorRestanteBoleto: hasBoleto ? Number(restanteOS.toFixed(2)) : 0,
     RESTANTE: Number(restanteOS.toFixed(2)),
     formaEntradaOS: isCortesia ? '' : (formaEntradaExplicit || (effectiveSplits.length > 0 ? effectiveSplits.map(s => s.formaRaw || s.forma).join(' + ') : '')),
     formaRestanteOS: isCortesia ? '' : (formaRestanteExplicit || (restanteOS > 0 ? 'Boleto' : '')),
@@ -673,23 +754,29 @@ export const consolidateSplitSalesMovements = (movements = []) => {
  */
 export const buildCombinedShiftMovements = (movList = [], salesList = [], unitName = 'Central', defaultOp = 'Caixa') => {
   const cleanKey = (v) => String(v || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  const buildUnitScopedDigitKey = (osRaw, rowObj) => {
+    const dig = String(osRaw || '').replace(/\D/g, '');
+    if (!dig) return '';
+    const prefixMatch = String(osRaw || '').trim().toUpperCase().match(/^([A-Z]{2,5})/);
+    const unitTag = prefixMatch
+      ? prefixMatch[1]
+      : String(rowObj?.UNIDADE || rowObj?.unidade || rowObj?.CIDADE || rowObj?.cidade || rowObj?.LOJA || rowObj?.loja || '').trim().toUpperCase().slice(0, 4);
+    return unitTag ? `${unitTag}:${dig}` : `DIG:${dig}`;
+  };
   const salesByOs = new Map();
   const salesById = new Map();
-  const salesByDigits = new Map();
-  const salesByCpf = new Map();
+  const salesByScopedDigits = new Map();
 
   (salesList || []).forEach(s => {
     if (!s || typeof s !== 'object') return;
     const osRaw = s['OS DA VENDA'] || s['OS da VENDA'] || s['Nº DA OS'] || s['Num OS'] || s.OS || s.os || s.osNumero || s.numeroOS;
     const osK = cleanKey(osRaw);
     const idK = cleanKey(s.id || s._id || s.saleId || s.sale_id);
-    const digK = String(osRaw || '').replace(/\D/g, '');
-    const cpfK = String(s['CPF / CNPJ'] || s.CPF || s.cpf || '').replace(/\D/g, '');
+    const scopedDigK = buildUnitScopedDigitKey(osRaw, s);
 
     if (osK) salesByOs.set(osK, s);
     if (idK) salesById.set(idK, s);
-    if (digK) salesByDigits.set(digK, s);
-    if (cpfK) salesByCpf.set(cpfK, s);
+    if (scopedDigK) salesByScopedDigits.set(scopedDigK, s);
   });
 
   const seenSaleKeys = new Set();
@@ -698,20 +785,18 @@ export const buildCombinedShiftMovements = (movList = [], salesList = [], unitNa
     const osRaw = m.osNumero || m['OS DA VENDA'] || m.OS || m['Nº DA OS'] || '';
     const osK = cleanKey(osRaw);
     const idK = cleanKey(m.saleId || m.id);
-    const digK = String(osRaw || '').replace(/\D/g, '');
-    const cpfK = String(m.CLIENTE_CPF || m.CPF || m.cpf || '').replace(/\D/g, '');
+    const scopedDigK = buildUnitScopedDigitKey(osRaw, m);
 
     const mTipo = String(m.tipo || m.TIPO || '').toUpperCase();
     if (mTipo === 'VENDA') {
       if (osK) seenSaleKeys.add(osK);
       if (idK) seenSaleKeys.add(idK);
-      if (digK) seenSaleKeys.add(digK);
+      if (scopedDigK) seenSaleKeys.add(scopedDigK);
     }
 
     const matchedSale = (osK && salesByOs.get(osK)) ||
                         (idK && salesById.get(idK)) ||
-                        (digK && salesByDigits.get(digK)) ||
-                        (cpfK && salesByCpf.get(cpfK)) ||
+                        (scopedDigK && salesByScopedDigits.get(scopedDigK)) ||
                         null;
 
     if (mTipo === 'VENDA' && matchedSale) {
@@ -772,14 +857,14 @@ export const buildCombinedShiftMovements = (movList = [], salesList = [], unitNa
     const idRaw = s.id || s._id || s.saleId || '';
     const osK = cleanKey(osRaw);
     const idK = cleanKey(idRaw);
-    const digK = String(osRaw || '').replace(/\D/g, '');
+    const scopedDigK = buildUnitScopedDigitKey(osRaw, s);
 
-    if ((osK && seenSaleKeys.has(osK)) || (idK && seenSaleKeys.has(idK)) || (digK && seenSaleKeys.has(digK))) {
+    if ((osK && seenSaleKeys.has(osK)) || (idK && seenSaleKeys.has(idK)) || (scopedDigK && seenSaleKeys.has(scopedDigK))) {
       return;
     }
     if (osK) seenSaleKeys.add(osK);
     if (idK) seenSaleKeys.add(idK);
-    if (digK) seenSaleKeys.add(digK);
+    if (scopedDigK) seenSaleKeys.add(scopedDigK);
 
     const syncedFromSale = buildSyncedCashMovementFromSale(s, null);
     const sUnit = syncedFromSale.unidade || unitName;

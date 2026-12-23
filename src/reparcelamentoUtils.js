@@ -1954,18 +1954,17 @@ export const resolveDistinctResponsible = (osData = {}, clientData = {}) => {
     ''
   ).trim().toLowerCase();
 
+  // Se o responsável foi explicitamente limpo na OS, respeita a remoção sem ressuscitar do cadastro do cliente
+  if (safeOS.RESPONSAVEL_CLEARED === true || safeRaw.RESPONSAVEL_CLEARED === true) {
+    const explicitNewName = String(safeOS.customRespName || safeOS.RESPONSAVEL_NOME || safeOS.responsavelNome || '').trim();
+    if (!explicitNewName) {
+      return { respName: '', respCpf: '' };
+    }
+  }
+
+  // Prioriza o Responsável definido/editado na própria OS acima do cadastro do cliente
   const nameCandidates = [
     safeOS.customRespName,
-    safeClient['Responsável Nome'],
-    safeClient['Responsável Legal'],
-    safeClient['Responsável'],
-    safeClient['RESPONSAVEL_NOME'],
-    safeClient['RESPONSAVEL_LEGAL'],
-    safeClient['RESPONSAVEL'],
-    safeClient['NOME RESPONSAVEL'],
-    safeClient['Nome Responsável'],
-    safeClient.responsavelNome,
-    safeClient.responsavel,
     safeOS.responsavelNome,
     safeOS.RESPONSAVEL_NOME,
     safeOS['Responsável Nome'],
@@ -1982,6 +1981,16 @@ export const resolveDistinctResponsible = (osData = {}, clientData = {}) => {
     safeRaw.RESPONSAVEL,
     safeRaw.responsavelNome,
     safeRaw.responsavel,
+    safeClient['Responsável Nome'],
+    safeClient['Responsável Legal'],
+    safeClient['Responsável'],
+    safeClient['RESPONSAVEL_NOME'],
+    safeClient['RESPONSAVEL_LEGAL'],
+    safeClient['RESPONSAVEL'],
+    safeClient['NOME RESPONSAVEL'],
+    safeClient['Nome Responsável'],
+    safeClient.responsavelNome,
+    safeClient.responsavel,
     ...(titularTipo === 'responsavel' ? [
       safeOS.boletoPagadorNome,
       safeOS.BOLETO_PAGADOR_NOME,
@@ -2001,16 +2010,16 @@ export const resolveDistinctResponsible = (osData = {}, clientData = {}) => {
 
   const cpfCandidates = [
     safeOS.customRespCpf,
-    safeClient['Responsável CPF'],
-    safeClient['RESPONSAVEL_CPF'],
-    safeClient['CPF Responsável'],
-    safeClient.responsavelCpf,
     safeOS.responsavelCpf,
     safeOS.RESPONSAVEL_CPF,
     safeOS['Responsável CPF'],
     safeRaw['Responsável CPF'],
     safeRaw.RESPONSAVEL_CPF,
     safeRaw.responsavelCpf,
+    safeClient['Responsável CPF'],
+    safeClient['RESPONSAVEL_CPF'],
+    safeClient['CPF Responsável'],
+    safeClient.responsavelCpf,
     ...(titularTipo === 'responsavel' ? [
       safeOS.boletoPagadorCpf,
       safeOS.BOLETO_PAGADOR_CPF,

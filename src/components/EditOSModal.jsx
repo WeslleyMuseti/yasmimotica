@@ -127,11 +127,15 @@ const buildSyncedEditedItems = (osData = {}, formData = {}, targetSubtotal = 0, 
         return {
           ...it,
           nome: nextArm,
+          descricao: nextArm,
           produto: nextArm,
           PRODUTO: nextArm,
           cor: formData.cor || '',
           material: formData.material || '',
-          referenciaSku: formData.referenciaSku || it.referenciaSku || '',
+          referenciaSku: formData.referenciaSku || '',
+          ref: formData.referenciaSku || '',
+          sku: formData.referenciaSku || '',
+          codigo: formData.referenciaSku || '',
           detalhes: formData.detalhes || ''
         };
       }
@@ -141,6 +145,7 @@ const buildSyncedEditedItems = (osData = {}, formData = {}, targetSubtotal = 0, 
         return {
           ...it,
           nome: nextLen,
+          descricao: nextLen,
           produto: nextLen,
           PRODUTO: nextLen,
           material: formData.material || '',
@@ -188,21 +193,36 @@ const buildSyncedEditedItems = (osData = {}, formData = {}, targetSubtotal = 0, 
     const paidItems = nextItems.filter(it => !/brinde|cortesia/i.test(String(it.type || it.tipo || '')));
     if (paidItems.length === 1) {
       const qty = Math.max(1, Number(paidItems[0].qtd || paidItems[0].quantidade || 1));
-      paidItems[0].preco = Number((targetSum / qty).toFixed(2));
-      paidItems[0].subtotal = Number(targetSum.toFixed(2));
+      const unitP = Number((targetSum / qty).toFixed(2));
+      const lineSub = Number(targetSum.toFixed(2));
+      paidItems[0].preco = unitP;
+      paidItems[0].valor = unitP;
+      paidItems[0].subtotal = lineSub;
+      paidItems[0].total = lineSub;
     } else if (paidItems.length > 1) {
-      const currentSum = paidItems.reduce((acc, it) => acc + (cleanVal(it.subtotal ?? it.preco) || 0), 0);
-      if (currentSum > 0 && targetSum > 0) {
+      const currentSum = paidItems.reduce((acc, it) => acc + (cleanVal(it.subtotal ?? it.total ?? it.preco) || 0), 0);
+      if (targetSum > 0) {
         let running = 0;
         paidItems.forEach((it, idx) => {
-          const prevSub = cleanVal(it.subtotal ?? it.preco) || 0;
+          const prevSub = currentSum > 0 ? (cleanVal(it.subtotal ?? it.total ?? it.preco) || 0) : 1;
+          const denom = currentSum > 0 ? currentSum : paidItems.length;
           const qty = Math.max(1, Number(it.qtd || it.quantidade || 1));
           const newSub = idx === paidItems.length - 1
             ? Number(Math.max(0, targetSum - running).toFixed(2))
-            : Number(((prevSub / currentSum) * targetSum).toFixed(2));
+            : Number(((prevSub / denom) * targetSum).toFixed(2));
           running += newSub;
+          const unitP = Number((newSub / qty).toFixed(2));
           it.subtotal = newSub;
-          it.preco = Number((newSub / qty).toFixed(2));
+          it.total = newSub;
+          it.preco = unitP;
+          it.valor = unitP;
+        });
+      } else {
+        paidItems.forEach(it => {
+          it.subtotal = 0;
+          it.total = 0;
+          it.preco = 0;
+          it.valor = 0;
         });
       }
     }
@@ -858,27 +878,30 @@ const EditOSModal = ({
     const isCortesiaEdit = Boolean(isCortesia || discountCalc.effectiveIsCortesia);
     const isSecondary = !isPrimaryOSByNum && Boolean(
       osData?.isSecondaryOS || 
-      (!isCortesiaEdit && osData?.FINANCEIRO_UNIFICADO && (cleanVal(osData?.['VALOR TOTAL']) === 0 || osData?.['VALOR TOTAL'] === '0,00'))
+      (!isCortesiaEdit && (
+        osData?.FINANCEIRO_UNIFICADO ||
+        osData?.financeiroUnificado ||
+        osData?.cobrançaUnica ||
+        osData?.COBRANCA_UNICA
+      ) && (cleanVal(osData?.['VALOR TOTAL']) === 0 || osData?.['VALOR TOTAL'] === '0,00'))
     );
 
     const resolvedSubmitUnit = normalizeStoreCity(formData.unidade || resolveOSUnit(osData, clientData), 'Cajati');
     const rawCandidateOS = (formData.numeroOS && formData.numeroOS.trim()) || osData['OS DA VENDA'] || osData['OS'] || osData['VENDA_OS'] || osData['numeroOS'] || '';
-    const finalNumeroOS = enforceCityOSPrefix(rawCandidateOS, resolvedSubmitUnit, salesData, { preserveExistingValidFormat: true });
+    const finalNumeroOS = enforceCityOSPrefix(rawCandidateOS, resolvedSubmitUnit, salesData, {
+      preserveExistingValidFormat: true,
+      osIndex: osData?.osIndex || null,
+      totalOS: osData?.totalOS || (Array.isArray(osData?.allLinkedOS) ? osData.allLinkedOS.length : 1)
+    });
     const oldOSNumber = String(osData['OS DA VENDA'] || osData['OS'] || osData['VENDA_OS'] || osData['OS da COMPRA'] || osData.numeroOS || '').trim();
     const updatedLinkedOS = Array.isArray(osData.allLinkedOS)
       ? osData.allLinkedOS.map(num => String(num).trim().toLowerCase() === oldOSNumber.toLowerCase() ? finalNumeroOS : num)
       : [finalNumeroOS];
 
-    const resolvedSubmitResp = resolveDistinctResponsible(
-      {
-        ...(osData || {}),
-        customRespName: formData.customRespName,
-        customRespCpf: formData.customRespCpf
-      },
-      clientData
-    );
-    const effectiveRespName = resolvedSubmitResp.respName;
-    const effectiveRespCpf = resolvedSubmitResp.respCpf;
+    // Respeita literalmente o Responsável editado ou limpo pelo usuário no formulário
+    const effectiveRespName = String(formData.customRespName || '').trim();
+    const effectiveRespCpf = effectiveRespName ? String(formData.customRespCpf || '').trim() : '';
+    const respExplicitlyCleared = !effectiveRespName;
 
     const isRespTitular = (formData.boletoTitularType === 'responsavel' || formData.boletoTitularTipo === 'responsavel') && Boolean(effectiveRespName);
     const titularPagadorName = isRespTitular
@@ -891,13 +914,14 @@ const EditOSModal = ({
     if (isSecondary) {
       const secNormDate = buildNormalizedDateTime(formData.dataVenda, osData.hora || osData.HORA);
 
-      // Identifica se a OS estava aguardando confirmação, sob solicitação de ajuste, ou se foi editada pós-lançamento
-      const wasAwaitingConfirmation = (
+      // Identifica se a OS estava aguardando confirmação ou sob solicitação de ajuste (NUNCA confundir Em Produção / Pronto para Retirada com Amarelo de ajuste!)
+      const isSecProductionStatus = ['No Laboratório', 'Aguardando Lente', 'Em Produção', 'Pronto para Retirada', 'Pendente de Entrega', 'Entregue', 'Cancelada'].includes(osData['STATUS_OS']);
+      const wasAwaitingConfirmation = !isSecProductionStatus && (
         osData['STATUS_OS'] === 'Aguardando Confirmação' ||
         osData['STATUS_OS'] === 'Pendente de Correção' ||
         osData['STATUS_OS'] === 'Ajustada / Editada' ||
         osData['COR_SEMAFORO'] === 'Azul' ||
-        osData['COR_SEMAFORO'] === 'Amarelo' ||
+        (osData['COR_SEMAFORO'] === 'Amarelo' && Boolean(osData['MOTIVO_AJUSTE'] || osData.motivoAjuste || osData['STATUS_OS'] === 'Pendente de Correção')) ||
         osData['COR_SEMAFORO'] === 'Roxo' ||
         Boolean(osData['MOTIVO_AJUSTE'] || osData.motivoAjuste) ||
         osData['PAGAMENTO_CONFERIDO'] === 'Pendente de Ajuste' ||
@@ -914,6 +938,8 @@ const EditOSModal = ({
         : (wasAwaitingConfirmation ? 'Ajustada / Editada' : originalSecStatus);
       const finalCorSemaforo = finalStatusOS === 'Entregue'
         ? 'Verde'
+        : finalStatusOS === 'Pendente de Entrega'
+        ? 'Branco'
         : finalStatusOS === 'Pendente de Correção'
         ? 'Amarelo'
         : finalStatusOS === 'Ajustada / Editada'
@@ -923,6 +949,7 @@ const EditOSModal = ({
         : 'Vermelho';
       const secSyncedItems = buildSyncedEditedItems(osData, formData, 0, false);
       const secDioptriaStr = buildDioptriaSummaryString(formData);
+      const secWasAdjusted = finalStatusOS === 'Ajustada / Editada' || wasAwaitingConfirmation;
 
       const updatedRow = {
         ...osData,
@@ -943,8 +970,8 @@ const EditOSModal = ({
         'STATUS': finalStatusOS,
         'status': finalStatusOS,
         'COR_SEMAFORO': finalCorSemaforo,
-        'FOI_AJUSTADA': true,
-        'AJUSTE_REALIZADO': true,
+        'FOI_AJUSTADA': secWasAdjusted ? true : Boolean(osData['FOI_AJUSTADA']),
+        'AJUSTE_REALIZADO': secWasAdjusted ? true : Boolean(osData['AJUSTE_REALIZADO']),
         'DATA_AJUSTE_REALIZADO': new Date().toLocaleDateString('pt-BR') + ' ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
         'AJUSTADO_POR_USUARIO': currentUser?.username || 'Atendente',
         'DATA_ULTIMA_EDICAO': new Date().toISOString(),
@@ -965,8 +992,10 @@ const EditOSModal = ({
         'CLIENTE_BENEFICIARIO': formData.pacienteNome || '',
         'nomePessoa': formData.pacienteNome || '',
         'beneficiario': formData.pacienteNome || '',
+        'pacienteNome': formData.pacienteNome || '',
         'ARMAÇÃO': formData.armacao || '',
         'Armação': formData.armacao || '',
+        'ARMACAO': formData.armacao || '',
         'armacao': formData.armacao || '',
         'LENTE': formData.lente || '',
         'Lente': formData.lente || '',
@@ -987,9 +1016,13 @@ const EditOSModal = ({
         'CODIGO': formData.referenciaSku || '',
         'DETALHES': formData.detalhes || '',
         'detalhes': formData.detalhes || '',
+        'DETALHE': formData.detalhes || '',
         'DETALHES_PRODUTO': formData.detalhes || '',
         'DETALHE DO PRODUTO': formData.detalhes || '',
-        ...(secSyncedItems.length > 0 ? { itens: secSyncedItems, ITENS_JSON: JSON.stringify(secSyncedItems) } : {}),
+        'DETALHES DO PRODUTO': formData.detalhes || '',
+        'OBS_PRODUTO': formData.detalhes || '',
+        itens: secSyncedItems,
+        ITENS_JSON: JSON.stringify(secSyncedItems),
         'BOLETO_TITULAR_TIPO': formData.boletoTitularType || formData.boletoTitularTipo || 'cliente',
         'boletoTitularTipo': formData.boletoTitularType || formData.boletoTitularTipo || 'cliente',
         'BOLETO_PAGADOR_NOME': titularPagadorName,
@@ -998,6 +1031,9 @@ const EditOSModal = ({
         'boletoPagadorCpf': titularPagadorCpf,
         'TITULAR_BOLETO': isRespTitular ? 'Responsável' : 'Cliente',
         'titularBoleto': isRespTitular ? 'Responsável' : 'Cliente',
+        'RESPONSAVEL_CLEARED': respExplicitlyCleared,
+        'customRespName': effectiveRespName,
+        'customRespCpf': effectiveRespCpf,
         'RESPONSAVEL_NOME': effectiveRespName,
         'RESPONSAVEL_CPF': effectiveRespCpf,
         'RESPONSAVEL_LEGAL': effectiveRespName,
@@ -1113,7 +1149,7 @@ const EditOSModal = ({
         'OE_PERTO_ALT': formData.oePertoAlt || '', 'oePertoAlt': formData.oePertoAlt || '',
         'OE_PERTO_DP': formData.oePertoDp || '', 'oePertoDp': formData.oePertoDp || '',
         'OE_PERTO_OPA': formData.oePertoOpa || '', 'oePertoOpa': formData.oePertoOpa || '',
-        'ADICAO': formData.adicao || '', 'adicao': formData.adicao || '', 'ADIÇÃO': formData.adicao || '',
+        'ADICAO': formData.adicao || '', 'adicao': formData.adicao || '', 'ADIÇÃO': formData.adicao || '', 'Adição': formData.adicao || '',
         'OBSERVACOES': formData.observacoes || '',
         'OBS': formData.observacoes || '',
         'Observações': formData.observacoes || '',
@@ -1187,13 +1223,14 @@ const EditOSModal = ({
 
     const normDate = buildNormalizedDateTime(formData.dataVenda, osData.hora || osData.HORA);
 
-    // Identifica se a OS estava aguardando confirmação, sob solicitação de ajuste, ou se foi editada pós-lançamento
-    const wasAwaitingConfirmation = (
+    // Identifica se a OS estava aguardando confirmação ou sob solicitação de ajuste (NUNCA confundir Em Produção / Pronto para Retirada com Amarelo de ajuste!)
+    const isPrimaryProductionStatus = ['No Laboratório', 'Aguardando Lente', 'Em Produção', 'Pronto para Retirada', 'Pendente de Entrega', 'Entregue', 'Cancelada'].includes(osData['STATUS_OS']);
+    const wasAwaitingConfirmation = !isPrimaryProductionStatus && (
       osData['STATUS_OS'] === 'Aguardando Confirmação' ||
       osData['STATUS_OS'] === 'Pendente de Correção' ||
       osData['STATUS_OS'] === 'Ajustada / Editada' ||
       osData['COR_SEMAFORO'] === 'Azul' ||
-      osData['COR_SEMAFORO'] === 'Amarelo' ||
+      (osData['COR_SEMAFORO'] === 'Amarelo' && Boolean(osData['MOTIVO_AJUSTE'] || osData.motivoAjuste || osData['STATUS_OS'] === 'Pendente de Correção')) ||
       osData['COR_SEMAFORO'] === 'Roxo' ||
       Boolean(osData['MOTIVO_AJUSTE'] || osData.motivoAjuste) ||
       osData['PAGAMENTO_CONFERIDO'] === 'Pendente de Ajuste' ||
@@ -1210,6 +1247,8 @@ const EditOSModal = ({
       : (wasAwaitingConfirmation ? 'Ajustada / Editada' : originalPrimaryStatus);
     const finalCorSemaforo = finalStatusOS === 'Entregue'
       ? 'Verde'
+      : finalStatusOS === 'Pendente de Entrega'
+      ? 'Branco'
       : finalStatusOS === 'Pendente de Correção'
       ? 'Amarelo'
       : finalStatusOS === 'Ajustada / Editada'
@@ -1223,6 +1262,18 @@ const EditOSModal = ({
       : effectivePayments.map(p => p.texto).join(' + ');
     const primarySyncedItems = buildSyncedEditedItems(osData, formData, discountCalc.subtotal || totalVal, isCortesiaEdit);
     const primaryDioptriaStr = buildDioptriaSummaryString(formData);
+    const primaryWasAdjusted = finalStatusOS === 'Ajustada / Editada' || wasAwaitingConfirmation;
+    const syncedPagamentosLista = isCortesiaEdit
+      ? []
+      : effectivePayments.map(p => ({
+          method: p.metodo === 'dinheiro' ? 'Dinheiro' : p.metodo === 'pix' ? 'PIX' : p.metodo === 'debito' ? 'Cartão de Débito' : p.metodo === 'credito' ? 'Cartão de Crédito' : p.metodo === 'combinar' ? 'A Combinar na Retirada' : 'Boleto',
+          metodo: p.metodo,
+          amount: cleanVal(p.valor),
+          valor: cleanVal(p.valor),
+          stage: p.stage || (p.metodo === 'carne' || p.metodo === 'boleto' || p.metodo === 'combinar' ? 'restante' : 'entrada'),
+          installments: Number(p.numParcelas || p.parcelas?.length || 1),
+          label: p.texto || ''
+        }));
 
     const updatedRow = {
       ...osData,
@@ -1244,8 +1295,8 @@ const EditOSModal = ({
       'STATUS': finalStatusOS,
       'status': finalStatusOS,
       'COR_SEMAFORO': finalCorSemaforo,
-      'FOI_AJUSTADA': true,
-      'AJUSTE_REALIZADO': true,
+      'FOI_AJUSTADA': primaryWasAdjusted ? true : Boolean(osData['FOI_AJUSTADA']),
+      'AJUSTE_REALIZADO': primaryWasAdjusted ? true : Boolean(osData['AJUSTE_REALIZADO']),
       'DATA_AJUSTE_REALIZADO': new Date().toLocaleDateString('pt-BR') + ' ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
       'AJUSTADO_POR_USUARIO': currentUser?.username || 'Atendente',
       'DATA_ULTIMA_EDICAO': new Date().toISOString(),
@@ -1266,8 +1317,10 @@ const EditOSModal = ({
       'CLIENTE_BENEFICIARIO': formData.pacienteNome || '',
       'nomePessoa': formData.pacienteNome || '',
       'beneficiario': formData.pacienteNome || '',
+      'pacienteNome': formData.pacienteNome || '',
       'ARMAÇÃO': formData.armacao || '',
       'Armação': formData.armacao || '',
+      'ARMACAO': formData.armacao || '',
       'armacao': formData.armacao || '',
       'LENTE': formData.lente || '',
       'Lente': formData.lente || '',
@@ -1288,9 +1341,13 @@ const EditOSModal = ({
       'CODIGO': formData.referenciaSku || '',
       'DETALHES': formData.detalhes || '',
       'detalhes': formData.detalhes || '',
+      'DETALHE': formData.detalhes || '',
       'DETALHES_PRODUTO': formData.detalhes || '',
       'DETALHE DO PRODUTO': formData.detalhes || '',
-      ...(primarySyncedItems.length > 0 ? { itens: primarySyncedItems, ITENS_JSON: JSON.stringify(primarySyncedItems) } : {}),
+      'DETALHES DO PRODUTO': formData.detalhes || '',
+      'OBS_PRODUTO': formData.detalhes || '',
+      itens: primarySyncedItems,
+      ITENS_JSON: JSON.stringify(primarySyncedItems),
       'BOLETO_TITULAR_TIPO': formData.boletoTitularType || formData.boletoTitularTipo || 'cliente',
       'boletoTitularTipo': formData.boletoTitularType || formData.boletoTitularTipo || 'cliente',
       'BOLETO_PAGADOR_NOME': titularPagadorName,
@@ -1299,6 +1356,9 @@ const EditOSModal = ({
       'boletoPagadorCpf': titularPagadorCpf,
       'TITULAR_BOLETO': isRespTitular ? 'Responsável' : 'Cliente',
       'titularBoleto': isRespTitular ? 'Responsável' : 'Cliente',
+      'RESPONSAVEL_CLEARED': respExplicitlyCleared,
+      'customRespName': effectiveRespName,
+      'customRespCpf': effectiveRespCpf,
       'RESPONSAVEL_NOME': effectiveRespName,
       'RESPONSAVEL_CPF': effectiveRespCpf,
       'RESPONSAVEL_LEGAL': effectiveRespName,
@@ -1395,6 +1455,12 @@ const EditOSModal = ({
       'descontoTipo': discountCalc.discountTipo || 'VALOR',
       'isCortesia': isCortesiaEdit,
       'CORTESIA': isCortesiaEdit,
+      ...(isCortesiaEdit ? {
+        'VOUCHER': '',
+        'voucher': '',
+        'DESCONTO_VOUCHER': 0,
+        'descontoVoucher': 0
+      } : {}),
       'FORMA_ENTRADA': isCortesiaEdit ? '' : finalFormaEntrada,
       'formaPagamentoEntrada': isCortesiaEdit ? '' : finalFormaEntrada,
       'FORMA_RESTANTE': isCortesiaEdit ? '' : finalFormaRestante,
@@ -1409,21 +1475,27 @@ const EditOSModal = ({
       'PARCELAS_JSON': JSON.stringify(isCortesiaEdit ? [] : allBoletoParcelas),
       'parcelas': isCortesiaEdit ? [] : allBoletoParcelas,
       'payments': isCortesiaEdit ? [] : effectivePayments,
+      'pagamentosLista': syncedPagamentosLista,
+      'pagamentos_json': JSON.stringify(syncedPagamentosLista),
+      'trocoTotal': 0,
+      'TROCO': 0,
+      'TROCO_TOTAL': 0,
+      'troco': 0,
       'DIOPTRIA': primaryDioptriaStr,
-      'OD_ESF': formData.odEsf || '', 'odEsf': formData.odEsf || '',
-      'OD_CIL': formData.odCil || '', 'odCil': formData.odCil || '',
-      'OD_EIXO': formData.odEixo || '', 'odEixo': formData.odEixo || '',
-      'OD_DNP': formData.odDnp || '', 'odDnp': formData.odDnp || '',
-      'OD_ALT': formData.odAlt || '', 'odAlt': formData.odAlt || '',
-      'OD_DP': formData.odDp || '', 'odDp': formData.odDp || '',
-      'OD_OPA': formData.odOpa || '', 'odOpa': formData.odOpa || '',
-      'OE_ESF': formData.oeEsf || '', 'oeEsf': formData.oeEsf || '',
-      'OE_CIL': formData.oeCil || '', 'oeCil': formData.oeCil || '',
-      'OE_EIXO': formData.oeEixo || '', 'oeEixo': formData.oeEixo || '',
-      'OE_DNP': formData.oeDnp || '', 'oeDnp': formData.oeDnp || '',
-      'OE_ALT': formData.oeAlt || '', 'oeAlt': formData.oeAlt || '',
-      'OE_DP': formData.oeDp || '', 'oeDp': formData.oeDp || '',
-      'OE_OPA': formData.oeOpa || '', 'oeOpa': formData.oeOpa || '',
+      'OD_ESF': formData.odEsf || '', 'odEsf': formData.odEsf || '', 'OD ESF': formData.odEsf || '',
+      'OD_CIL': formData.odCil || '', 'odCil': formData.odCil || '', 'OD CIL': formData.odCil || '',
+      'OD_EIXO': formData.odEixo || '', 'odEixo': formData.odEixo || '', 'OD EIXO': formData.odEixo || '',
+      'OD_DNP': formData.odDnp || '', 'odDnp': formData.odDnp || '', 'OD DNP': formData.odDnp || '',
+      'OD_ALT': formData.odAlt || '', 'odAlt': formData.odAlt || '', 'OD ALT': formData.odAlt || '',
+      'OD_DP': formData.odDp || '', 'odDp': formData.odDp || '', 'OD DP': formData.odDp || '',
+      'OD_OPA': formData.odOpa || '', 'odOpa': formData.odOpa || '', 'OD OPA': formData.odOpa || '',
+      'OE_ESF': formData.oeEsf || '', 'oeEsf': formData.oeEsf || '', 'OE ESF': formData.oeEsf || '',
+      'OE_CIL': formData.oeCil || '', 'oeCil': formData.oeCil || '', 'OE CIL': formData.oeCil || '',
+      'OE_EIXO': formData.oeEixo || '', 'oeEixo': formData.oeEixo || '', 'OE EIXO': formData.oeEixo || '',
+      'OE_DNP': formData.oeDnp || '', 'oeDnp': formData.oeDnp || '', 'OE DNP': formData.oeDnp || '',
+      'OE_ALT': formData.oeAlt || '', 'oeAlt': formData.oeAlt || '', 'OE ALT': formData.oeAlt || '',
+      'OE_DP': formData.oeDp || '', 'oeDp': formData.oeDp || '', 'OE DP': formData.oeDp || '',
+      'OE_OPA': formData.oeOpa || '', 'oeOpa': formData.oeOpa || '', 'OE OPA': formData.oeOpa || '',
       'OD_PERTO_ESF': formData.odPertoEsf || '', 'odPertoEsf': formData.odPertoEsf || '',
       'OD_PERTO_CIL': formData.odPertoCil || '', 'odPertoCil': formData.odPertoCil || '',
       'OD_PERTO_EIXO': formData.odPertoEixo || '', 'odPertoEixo': formData.odPertoEixo || '',
@@ -1438,7 +1510,7 @@ const EditOSModal = ({
       'OE_PERTO_ALT': formData.oePertoAlt || '', 'oePertoAlt': formData.oePertoAlt || '',
       'OE_PERTO_DP': formData.oePertoDp || '', 'oePertoDp': formData.oePertoDp || '',
       'OE_PERTO_OPA': formData.oePertoOpa || '', 'oePertoOpa': formData.oePertoOpa || '',
-      'ADICAO': formData.adicao || '', 'adicao': formData.adicao || '', 'ADIÇÃO': formData.adicao || '',
+      'ADICAO': formData.adicao || '', 'adicao': formData.adicao || '', 'ADIÇÃO': formData.adicao || '', 'Adição': formData.adicao || '',
       'OBSERVACOES': formData.observacoes || '',
       'OBS': formData.observacoes || '',
       'Observações': formData.observacoes || '',
@@ -1495,12 +1567,20 @@ const EditOSModal = ({
                   <span className="text-xs font-mono font-black text-pink-300">
                     {formData.numeroOS ? `#${formData.numeroOS}` : 'Sem número'}
                   </span>
-                  {osData?.['COR_SEMAFORO'] === 'Amarelo' || osData?.['STATUS_OS'] === 'Pendente de Correção' || osData?.['MOTIVO_AJUSTE'] || osData?.motivoAjuste ? (
+                  {(osData?.['STATUS_OS'] === 'Pendente de Correção' || Boolean(osData?.['MOTIVO_AJUSTE'] || osData?.motivoAjuste)) ? (
                     <span className="text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-full flex items-center gap-1 shadow-xs">
                       <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
                       🟡 Em Ajuste / Correção
                     </span>
-                  ) : osData?.['COR_SEMAFORO'] === 'Roxo' || osData?.['STATUS_OS'] === 'Ajustada / Editada' || osData?.['FOI_AJUSTADA'] ? (
+                  ) : osData?.['STATUS_OS'] === 'Pendente de Entrega' || osData?.['COR_SEMAFORO'] === 'Branco' ? (
+                    <span className="text-[10px] font-black uppercase tracking-wider bg-white text-slate-900 border border-slate-300 px-2 py-0.5 rounded-full flex items-center gap-1">
+                      ⚪ Pendente de Entrega
+                    </span>
+                  ) : osData?.['STATUS_OS'] === 'Entregue' ? (
+                    <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-full flex items-center gap-1">
+                      🟢 Entregue
+                    </span>
+                  ) : osData?.['STATUS_OS'] === 'Ajustada / Editada' || osData?.['COR_SEMAFORO'] === 'Roxo' ? (
                     <span className="text-[10px] font-black uppercase tracking-wider bg-purple-500/20 text-purple-200 border border-purple-500/40 px-2 py-0.5 rounded-full flex items-center gap-1 shadow-[0_0_10px_rgba(168,85,247,0.3)]">
                       <span className="w-1.5 h-1.5 rounded-full bg-purple-400 animate-pulse" />
                       🟣 Semáforo Roxo (Ajustada)
@@ -1508,7 +1588,7 @@ const EditOSModal = ({
                   ) : (
                     <span className="text-[10px] font-black uppercase tracking-wider bg-sky-500/20 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded-full flex items-center gap-1">
                       <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
-                      🔵 Semáforo Azul
+                      {osData?.['STATUS_OS'] || '🔵 Semáforo Azul'}
                     </span>
                   )}
                   {isSecondaryOS && (
@@ -2576,19 +2656,19 @@ const EditOSModal = ({
                           disabled={isCortesia}
                           onChange={e => {
                             handleChange('valorTotal', e.target.value);
-                            if (!discountInput) {
-                              setSubtotalBase(cleanVal(e.target.value));
-                              setSubtotalInput(e.target.value);
+                            const typedVal = cleanVal(e.target.value);
+                            if (discountInput) {
+                              setDiscountInput('');
                             }
+                            setSubtotalBase(typedVal);
+                            setSubtotalInput(e.target.value);
                           }}
                           onBlur={e => {
                             const v = cleanVal(e.target.value);
                             if (v > 0) {
                               handleChange('valorTotal', formatMoney(v));
-                              if (!discountInput) {
-                                setSubtotalBase(v);
-                                setSubtotalInput(formatMoney(v));
-                              }
+                              setSubtotalBase(v);
+                              setSubtotalInput(formatMoney(v));
                             }
                           }}
                           className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-emerald-400 font-black focus:outline-none focus:border-emerald-500 disabled:opacity-60"

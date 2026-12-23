@@ -570,19 +570,25 @@ function App() {
     // 1. Sincronização Canônica Universal
     if (Array.isArray(CANONICAL_ALIASES)) {
       CANONICAL_ALIASES.forEach(group => {
+        // 🛡️ No FLUXO_CAIXA, VALOR é a entrada/recebimento imediato e VALOR TOTAL é o total da OS: NUNCA misturar!
+        if (sheetName === 'FLUXO_CAIXA' && group.id === 'valor') {
+          return;
+        }
         // Se houver oldRow, prioriza o campo especificamente editado pelo usuário para que aliases legados não sobrescrevam a edição
         let changedVal = undefined;
+        let hasExplicitChange = false;
         if (oldRow && typeof oldRow === 'object') {
           for (const key of group.keys) {
             if (row[key] !== undefined && row[key] !== oldRow[key]) {
               changedVal = row[key];
+              hasExplicitChange = true;
               break;
             }
           }
         }
 
         let val = changedVal;
-        if (val === undefined) {
+        if (!hasExplicitChange) {
           for (const key of group.keys) {
             if (row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== '') {
               val = row[key];
@@ -634,7 +640,7 @@ function App() {
         synced['RUA'] = end;
         synced['ENDEREÇO'] = end;
       }
-      const cid = synced['Cidade'] || synced['CIDADE'] || synced['UNIDADE'];
+      const cid = synced['Cidade'] || synced['CIDADE'] || synced['UNIDADE'] || synced['Loja'] || synced['LOJA'];
       if (cid) {
         synced['Cidade'] = cid;
         synced['CIDADE'] = cid;
@@ -649,28 +655,38 @@ function App() {
 
     // 3. Vendas e OSs (Registro_Vendas, BD MARKETING, etc.)
     if (['Registro_Vendas', 'BD MARKETING', 'VENDAS'].includes(sheetName) || row['OS DA VENDA'] || row['OS'] || row['numeroOS']) {
-      const osNum = synced['OS DA VENDA'] || synced['OS'] || synced['VENDA_OS'] || synced['OS da COMPRA'] || synced['numeroOS'] || synced['osNumber'];
-      if (osNum) {
-        synced['OS DA VENDA'] = osNum;
-        synced['OS'] = osNum;
-        synced['VENDA_OS'] = osNum;
-        synced['OS da COMPRA'] = osNum;
-        synced['OS da VENDA'] = osNum;
-        synced['Nº DA OS'] = osNum;
-        synced['Num OS'] = osNum;
-        synced['numeroOS'] = osNum;
-        synced['osNumber'] = osNum;
-        synced['osNumero'] = osNum;
-        synced['os'] = osNum;
+      const osAliases = ['OS DA VENDA', 'OS', 'VENDA_OS', 'OS da COMPRA', 'OS da VENDA', 'Nº DA OS', 'Num OS', 'numeroOS', 'osNumber', 'osNumero', 'os'];
+      let oldOsNum = '';
+      if (oldRow && typeof oldRow === 'object') {
+        for (const k of osAliases) {
+          if (oldRow[k] && String(oldRow[k]).trim()) {
+            oldOsNum = String(oldRow[k]).trim();
+            break;
+          }
+        }
       }
-      const pac = synced['PACIENTE'] || synced['NOME_BENEFICIARIO'] || synced['CLIENTE_BENEFICIARIO'] || synced['nomePessoa'] || synced['beneficiario'] || synced['pacienteNome'];
-      if (pac) {
-        synced['PACIENTE'] = pac;
-        synced['NOME_BENEFICIARIO'] = pac;
-        synced['CLIENTE_BENEFICIARIO'] = pac;
-        synced['nomePessoa'] = pac;
-        synced['beneficiario'] = pac;
-        synced['pacienteNome'] = pac;
+      const osNum = synced['OS DA VENDA'] || synced['OS'] || synced['VENDA_OS'] || synced['OS da COMPRA'] || synced['OS da VENDA'] || synced['Nº DA OS'] || synced['Num OS'] || synced['numeroOS'] || synced['osNumber'] || synced['osNumero'] || synced['os'];
+      if (osNum) {
+        osAliases.forEach(k => { synced[k] = osNum; });
+        if (Array.isArray(synced['allLinkedOS']) && oldOsNum && oldOsNum !== String(osNum).trim()) {
+          synced['allLinkedOS'] = synced['allLinkedOS'].map(item =>
+            String(item || '').trim().toUpperCase() === oldOsNum.toUpperCase() ? osNum : item
+          );
+        }
+      }
+      const pacAliases = ['PACIENTE', 'NOME_BENEFICIARIO', 'CLIENTE_BENEFICIARIO', 'nomePessoa', 'beneficiario', 'pacienteNome'];
+      const pacExplicitlyCleared = Boolean(
+        oldRow &&
+        pacAliases.some(k => row[k] !== undefined && row[k] === '' && oldRow[k]) &&
+        pacAliases.every(k => row[k] === undefined || row[k] === '' || row[k] === oldRow[k])
+      );
+      if (pacExplicitlyCleared) {
+        pacAliases.forEach(k => { synced[k] = ''; });
+      } else {
+        const pac = synced['PACIENTE'] || synced['NOME_BENEFICIARIO'] || synced['CLIENTE_BENEFICIARIO'] || synced['nomePessoa'] || synced['beneficiario'] || synced['pacienteNome'];
+        if (pac) {
+          pacAliases.forEach(k => { synced[k] = pac; });
+        }
       }
       const nomeCliente = synced['CLIENTE'] || synced['NOME CLIENTE'] || synced['NOME'] || synced['Nome Completo'] || synced['Cliente'] || synced['cliente'];
       if (nomeCliente) {
@@ -706,13 +722,26 @@ function App() {
         synced['SITUAÇÃO'] = row['STATUS_OS'];
         if (synced['STATUS'] !== undefined) synced['STATUS'] = row['STATUS_OS'];
       }
-      // Garante que FORMAS_PAGAMENTO editada na OS nunca seja sobrescrita por MEIO_PAGAMENTO antigo
-      if (row['FORMAS_PAGAMENTO'] !== undefined && (!oldRow || row['FORMAS_PAGAMENTO'] !== oldRow['FORMAS_PAGAMENTO'])) {
-        synced['FORMAS_PAGAMENTO'] = row['FORMAS_PAGAMENTO'];
-        synced['FORMA_PAGTO'] = row['FORMAS_PAGAMENTO'];
-        if (synced['MEIO_PAGAMENTO'] !== undefined) synced['MEIO_PAGAMENTO'] = row['FORMAS_PAGAMENTO'];
-        if (synced['FORMA DE PAGAMENTO'] !== undefined) synced['FORMA DE PAGAMENTO'] = row['FORMAS_PAGAMENTO'];
-        if (synced['FORMA_PAGAMENTO'] !== undefined) synced['FORMA_PAGAMENTO'] = row['FORMAS_PAGAMENTO'];
+      // Garante sincronização bidirecional de FORMAS_PAGAMENTO / FORMA_PAGTO / MEIO_PAGAMENTO
+      const fpAliases = ['FORMAS_PAGAMENTO', 'FORMA_PAGTO', 'MEIO_PAGAMENTO', 'FORMA DE PAGAMENTO', 'FORMA_PAGAMENTO', 'formasPagamento'];
+      let changedFp = undefined;
+      if (oldRow && typeof oldRow === 'object') {
+        for (const k of fpAliases) {
+          if (row[k] !== undefined && row[k] !== oldRow[k]) {
+            changedFp = row[k];
+            break;
+          }
+        }
+      } else if (row['FORMAS_PAGAMENTO'] !== undefined) {
+        changedFp = row['FORMAS_PAGAMENTO'];
+      }
+      if (changedFp !== undefined) {
+        synced['FORMAS_PAGAMENTO'] = changedFp;
+        synced['FORMA_PAGTO'] = changedFp;
+        if (synced['MEIO_PAGAMENTO'] !== undefined) synced['MEIO_PAGAMENTO'] = changedFp;
+        if (synced['FORMA DE PAGAMENTO'] !== undefined) synced['FORMA DE PAGAMENTO'] = changedFp;
+        if (synced['FORMA_PAGAMENTO'] !== undefined) synced['FORMA_PAGAMENTO'] = changedFp;
+        if (synced['formasPagamento'] !== undefined) synced['formasPagamento'] = changedFp;
       }
     }
 
@@ -1070,6 +1099,122 @@ function App() {
     });
     setIsDrawerOpen(false);
     setView('login');
+  };
+
+  // 🛡️ Sincronização Financeira Global para edições de CONTAS_RECEBER / CONTAS_PAGAR vindas do Dashboard ou Busca Global
+  const handleGlobalFinancialRowUpdate = async (sheetName, oldRow, newRow) => {
+    const res = await handleRowUpdate(sheetName, oldRow, newRow);
+    if (res && res.ok === false) return res;
+
+    const parseCurrLocal = (v) => {
+      if (v === null || v === undefined || v === '') return 0;
+      if (typeof v === 'number') return isNaN(v) ? 0 : v;
+      let s = String(v).replace(/R\$\s?/g, '').trim();
+      if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+      const n = parseFloat(s);
+      return isNaN(n) ? 0 : n;
+    };
+
+    if (sheetName === 'CONTAS_RECEBER') {
+      const oldSt = String(oldRow?.STATUS || oldRow?.status || '').trim().toLowerCase();
+      const newSt = String(newRow?.STATUS || newRow?.status || '').trim().toLowerCase();
+      const wasPaid = ['recebido', 'pago', 'liquidado'].includes(oldSt);
+      const isPaid = ['recebido', 'pago', 'liquidado'].includes(newSt);
+      const valNum = parseCurrLocal(newRow?.VALOR || newRow?.valor || oldRow?.VALOR || oldRow?.valor);
+      const nowL = new Date();
+      const todayIsoL = `${nowL.getFullYear()}-${String(nowL.getMonth() + 1).padStart(2, '0')}-${String(nowL.getDate()).padStart(2, '0')}`;
+      const payDateRaw = newRow?.DATA_PAGAMENTO || newRow?.DATA_RECEBIMENTO || todayIsoL;
+      const isoPay = /^\d{4}-\d{2}-\d{2}/.test(payDateRaw) ? payDateRaw.slice(0, 10) : (/^\d{2}\/\d{2}\/\d{4}$/.test(payDateRaw) ? payDateRaw.split('/').reverse().join('-') : todayIsoL);
+      const brPay = isoPay.split('-').reverse().join('/');
+      const targetId = newRow?.id || oldRow?.id || '';
+      const fluxoList = Array.isArray(data?.['FLUXO_CAIXA']) ? data['FLUXO_CAIXA'] : [];
+      const linkedCash = fluxoList.filter(m => m && String(m.tipo || '').toUpperCase() === 'RECEBIMENTO' && targetId && (m.installmentId === targetId || m.parcelaId === targetId));
+
+      if (!wasPaid && isPaid && newRow?.CONTAR_NO_CAIXA !== 'Não' && linkedCash.length === 0) {
+        await handleAddRow('FLUXO_CAIXA', {
+          id: `mov_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+          installmentId: targetId,
+          parcelaId: targetId,
+          osNumero: newRow?.VENDA_OS || newRow?.OS || '',
+          tipo: 'RECEBIMENTO',
+          dataHora: `${isoPay}T${nowL.toTimeString().slice(0, 8)}`,
+          timestamp: Date.now(),
+          data: brPay,
+          DATA: brPay,
+          hora: nowL.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+          HORA: nowL.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+          unidade: newRow?.CIDADE || newRow?.LOJA || newRow?.UNIDADE || currentUser?.city || 'Cajati',
+          operador: currentUser?.username || 'Sistema',
+          valor: valNum,
+          formaPagamento: newRow?.MEIO_PAGAMENTO || newRow?.FORMA_PAGAMENTO || 'DINHEIRO',
+          motivo: `Recebimento - ${newRow?.CLIENTE || 'Cliente'}`,
+          detalhes: newRow?.DOCUMENTO || newRow?.DESCRICAO || 'Recebimento de Parcela',
+          cliente: newRow?.CLIENTE || 'Cliente',
+          CLIENTE_ID: newRow?.CLIENTE_ID || '',
+          CLIENTE_CPF: newRow?.CLIENTE_CPF || newRow?.CPF || '',
+          CPF: newRow?.CLIENTE_CPF || newRow?.CPF || ''
+        }).catch(() => {});
+      } else if (wasPaid && !isPaid && linkedCash.length > 0) {
+        for (const m of linkedCash) {
+          await handleDeleteRow('FLUXO_CAIXA', m).catch(() => {});
+        }
+      }
+
+      // Recalcula Valor Devido do cliente vinculado
+      const clientsList = Array.isArray(data?.['CLIENTES_CADASTRADOS']) ? data['CLIENTES_CADASTRADOS'] : [];
+      const matchedCli = clientsList.find(c => isSameClient(c, newRow));
+      if (matchedCli) {
+        const nextReceber = (data?.['CONTAS_RECEBER'] || []).map(r => (r === oldRow || (oldRow?.id && r?.id === oldRow.id)) ? newRow : r);
+        const openInvs = nextReceber.filter(r => {
+          const st = String(r?.STATUS || r?.status || 'Pendente').trim().toLowerCase();
+          return r && isSameClient(matchedCli, r) && !['recebido', 'pago', 'liquidado', 'cancelado', 'reparcelado', 'substituido'].includes(st);
+        });
+        const nextDebt = openInvs.reduce((s, r) => s + parseCurrLocal(r.VALOR || r.valor), 0);
+        await handleRowUpdate('CLIENTES_CADASTRADOS', matchedCli, {
+          ...matchedCli,
+          'Valor Devido': nextDebt.toFixed(2).replace('.', ','),
+          'Status de Pagamento': nextDebt <= 0 ? 'Em dia' : (matchedCli['Status de Pagamento'] === 'Inadimplente' ? 'Inadimplente' : 'Pendente')
+        }).catch(() => {});
+      }
+    } else if (sheetName === 'CONTAS_PAGAR') {
+      const oldSt = String(oldRow?.STATUS || oldRow?.status || '').trim().toLowerCase();
+      const newSt = String(newRow?.STATUS || newRow?.status || '').trim().toLowerCase();
+      const wasPaid = ['pago', 'liquidado', 'recebido'].includes(oldSt);
+      const isPaid = ['pago', 'liquidado', 'recebido'].includes(newSt);
+      const valNum = parseCurrLocal(newRow?.VALOR || newRow?.valor || oldRow?.VALOR || oldRow?.valor);
+      const targetId = newRow?.id || oldRow?.id || '';
+      const fluxoList = Array.isArray(data?.['FLUXO_CAIXA']) ? data['FLUXO_CAIXA'] : [];
+      const linkedCash = fluxoList.filter(m => m && ['SAÍDA', 'SAIDA', 'PAGAMENTO'].includes(String(m.tipo || '').toUpperCase()) && targetId && (m.contaPagarId === targetId || m.billId === targetId));
+      const nowL = new Date();
+      const todayIsoL = `${nowL.getFullYear()}-${String(nowL.getMonth() + 1).padStart(2, '0')}-${String(nowL.getDate()).padStart(2, '0')}`;
+      const payDateRaw = newRow?.DATA_PAGAMENTO || todayIsoL;
+      const isoPay = /^\d{4}-\d{2}-\d{2}/.test(payDateRaw) ? payDateRaw.slice(0, 10) : (/^\d{2}\/\d{2}\/\d{4}$/.test(payDateRaw) ? payDateRaw.split('/').reverse().join('-') : todayIsoL);
+      const brPay = isoPay.split('-').reverse().join('/');
+
+      if (!wasPaid && isPaid && linkedCash.length === 0) {
+        await handleAddRow('FLUXO_CAIXA', {
+          id: `mov_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+          contaPagarId: targetId,
+          billId: targetId,
+          tipo: 'SAÍDA',
+          dataHora: `${isoPay}T${nowL.toTimeString().slice(0, 8)}`,
+          timestamp: Date.now(),
+          data: brPay,
+          DATA: brPay,
+          unidade: newRow?.CIDADE || newRow?.LOJA || currentUser?.city || 'Cajati',
+          operador: currentUser?.username || 'Sistema',
+          valor: valNum,
+          formaPagamento: newRow?.MEIO_PAGAMENTO || newRow?.FORMA_PAGAMENTO || 'DINHEIRO',
+          motivo: `Pagamento Despesa - ${newRow?.FORNECEDOR || 'Fornecedor'}`,
+          detalhes: newRow?.DESCRICAO || 'Pagamento de Despesa'
+        }).catch(() => {});
+      } else if (wasPaid && !isPaid && linkedCash.length > 0) {
+        for (const m of linkedCash) {
+          await handleDeleteRow('FLUXO_CAIXA', m).catch(() => {});
+        }
+      }
+    }
+    return res;
   };
 
   const handleRowUpdate = async (sheetName, oldRow, newRow) => {
@@ -2014,7 +2159,7 @@ function App() {
               onDataLoaded={handleDataLoaded}
               data={sanitizedDashboardData} 
               isSynced={true} 
-              onRowUpdate={handleRowUpdate} 
+              onRowUpdate={handleGlobalFinancialRowUpdate} 
               onAddClick={(sheetName, emptyRow) => setAddingRowData({ sheetName, row: emptyRow })}
               onOpenOSManagement={() => setView('os-management')}
               onOpenPOS={() => setView('pos')}
@@ -2039,7 +2184,7 @@ function App() {
         isOpen={!!editingRowData}
         onClose={() => setEditingRowData(null)}
         onSave={(updatedRow) => {
-          handleRowUpdate(editingRowData.sheetName, editingRowData.row, updatedRow);
+          handleGlobalFinancialRowUpdate(editingRowData.sheetName, editingRowData.row, updatedRow);
           setEditingRowData(null); // Fecha o modal após salvar
         }}
         rowData={editingRowData?.row}

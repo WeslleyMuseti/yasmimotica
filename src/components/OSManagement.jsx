@@ -725,11 +725,47 @@ const OSManagement = ({
       : null) || rawSaleBase;
     const sheetName = data?.['Registro_Vendas'] ? 'Registro_Vendas' : 'BD MARKETING';
 
-    // 1. Sincronização segura de duplicatas em CONTAS_RECEBER vinculadas a esta OS
     const oldOSNum = String(editingOrder.osNumber || rawSale['OS DA VENDA'] || rawSale['OS'] || rawSale['VENDA_OS'] || '').trim();
     const newOSNum = String(finalizedRow['OS DA VENDA'] || finalizedRow['OS'] || finalizedRow.numeroOS || '').trim();
-    const receberList = data?.['CONTAS_RECEBER'] || [];
     const isOSRenamed = Boolean(oldOSNum && newOSNum && oldOSNum !== '—' && oldOSNum.toLowerCase() !== newOSNum.toLowerCase());
+
+    // 0. Salva a linha da OS PRIMEIRO — se falhar no Firestore, aborta sem corromper CONTAS_RECEBER / FLUXO_CAIXA / CLIENTES
+    if (onUpdateRow) {
+      const saveRes = await onUpdateRow(sheetName, rawSale, finalizedRow);
+      if (saveRes && saveRes.ok === false) {
+        alert(`Não foi possível salvar as alterações da OS: ${saveRes.error || 'erro ao gravar no banco de dados.'}`);
+        return;
+      }
+    }
+
+    // 0.1. Se o número da OS foi alterado em uma venda Multi-OS, atualiza o allLinkedOS das OSs irmãs
+    if (isOSRenamed && onUpdateRow && Array.isArray(liveSalesPool)) {
+      const oldLower = oldOSNum.toLowerCase();
+      const siblings = liveSalesPool.filter(s => {
+        if (!s || s === rawSale || (rawSale.id && s.id === rawSale.id)) return false;
+        const linkedArr = Array.isArray(s.allLinkedOS) ? s.allLinkedOS : [];
+        return linkedArr.some(num => String(num || '').trim().toLowerCase() === oldLower);
+      });
+      for (const sib of siblings) {
+        const updatedLinked = (sib.allLinkedOS || []).map(num =>
+          String(num || '').trim().toLowerCase() === oldLower ? newOSNum : num
+        );
+        await onUpdateRow(sheetName, sib, { ...sib, allLinkedOS: updatedLinked }).catch(() => {});
+      }
+    }
+
+    // 1. Sincronização segura de duplicatas em CONTAS_RECEBER vinculadas a esta OS
+    const receberList = data?.['CONTAS_RECEBER'] || [];
+    let effectiveReceber = Array.isArray(receberList) ? [...receberList] : [];
+    const applyLocalReceberUpdate = (oldInv, newInv) => {
+      effectiveReceber = effectiveReceber.map(r => (r === oldInv || (oldInv?.id && r?.id === oldInv.id)) ? newInv : r);
+    };
+    const applyLocalReceberDelete = (oldInv) => {
+      effectiveReceber = effectiveReceber.filter(r => !(r === oldInv || (oldInv?.id && r?.id === oldInv.id)));
+    };
+    const applyLocalReceberAdd = (items) => {
+      effectiveReceber = [...effectiveReceber, ...items];
+    };
 
     const isRespTitular = (
       finalizedRow.BOLETO_TITULAR_TIPO === 'responsavel' ||
@@ -752,11 +788,17 @@ const OSManagement = ({
       ? (finalizedRow.BOLETO_PAGADOR_CPF || finalizedRow.boletoPagadorCpf || finalizedRow['Responsável CPF'] || finalizedRow.RESPONSAVEL_CPF || '')
       : (finalizedRow.CPF || rawSale.CPF || '');
 
-    const effectiveRespName = finalizedRow.RESPONSAVEL_NOME || finalizedRow.RESPONSAVEL || finalizedRow['Responsável Nome'] || finalizedRow['Responsável'] || '';
-    const effectiveRespCpf = finalizedRow.RESPONSAVEL_CPF || finalizedRow['Responsável CPF'] || finalizedRow.responsavelCpf || rawSale.RESPONSAVEL_CPF || rawSale['Responsável CPF'] || '';
+    const effectiveRespName = finalizedRow.RESPONSAVEL_CLEARED ? '' : (finalizedRow.RESPONSAVEL_NOME || finalizedRow.RESPONSAVEL || finalizedRow['Responsável Nome'] || finalizedRow['Responsável'] || '');
+    const effectiveRespCpf = finalizedRow.RESPONSAVEL_CLEARED ? '' : (finalizedRow.RESPONSAVEL_CPF || finalizedRow['Responsável CPF'] || finalizedRow.responsavelCpf || '');
     const osStoreUnit = finalizedRow.CIDADE || finalizedRow.LOJA || finalizedRow.UNIDADE || finalizedRow.selectedCity || editingOrder.unit || 'Cajati';
     const clientName = finalizedRow.CLIENTE || rawSale.CLIENTE || 'Cliente';
     const osProductDesc = finalizedRow.PRODUTO || finalizedRow.LENTE || rawSale.PRODUTO || 'Óculos Completo';
+    const isOrderConfirmed = Boolean(
+      finalizedRow.PAGAMENTO_CONFERIDO === 'Sim' ||
+      finalizedRow.PAGAMENTO_CONFERIDO === true ||
+      finalizedRow.DUPLICATAS_GERADAS === true ||
+      editingOrder.isConfirmed
+    );
 
     // Sincroniza número da OS, pagador, titular, valores e parcelas no Contas a Receber
     if (Array.isArray(receberList) && (oldOSNum || newOSNum)) {
@@ -766,7 +808,10 @@ const OSManagement = ({
       );
 
       const paidInvoices = linkedInvoices.filter(inv => inv.STATUS === 'Recebido' || inv.STATUS === 'Pago');
-      const pendingInvoices = linkedInvoices.filter(inv => inv.STATUS !== 'Recebido' && inv.STATUS !== 'Pago');
+      const pendingInvoices = linkedInvoices.filter(inv => {
+        const st = String(inv.STATUS || '').trim().toLowerCase();
+        return st !== 'recebido' && st !== 'pago' && st !== 'cancelado' && st !== 'reparcelado' && st !== 'liquidado' && st !== 'substituido';
+      });
 
       // Extrai as novas parcelas estruturadas salvas da edição
       let newParcelas = [];
@@ -780,8 +825,8 @@ const OSManagement = ({
         newParcelas = [];
       }
 
-      // Se houver parcelas novas e já existiam duplicatas pendentes, atualiza/sincroniza de forma cirúrgica
-      if (newParcelas && newParcelas.length > 0 && (pendingInvoices.length > 0 || linkedInvoices.length > 0)) {
+      // Se houver parcelas novas e já existiam duplicatas (ou a OS já está confirmada — ex: trocou À Vista -> Boleto), sincroniza/gera de forma cirúrgica
+      if (newParcelas && newParcelas.length > 0 && (pendingInvoices.length > 0 || linkedInvoices.length > 0 || isOrderConfirmed)) {
         // Filtra quais novas parcelas ainda NÃO foram pagas
         const unpaidNewParcelas = newParcelas.filter(np => {
           const numP = np.numero || 1;
@@ -837,6 +882,7 @@ const OSManagement = ({
             UNIDADE: osStoreUnit,
             MEIO_PAGAMENTO: 'Boleto'
           };
+          applyLocalReceberUpdate(inv, updatedInv);
           if (onUpdateRow) await onUpdateRow('CONTAS_RECEBER', inv, updatedInv).catch(() => {});
         }
 
@@ -887,6 +933,7 @@ const OSManagement = ({
             });
           }
           if (toAdd.length > 0) {
+            applyLocalReceberAdd(toAdd);
             if (onAddBatch) await onAddBatch('CONTAS_RECEBER', toAdd).catch(() => {});
             else if (onAddRow) {
               for (const item of toAdd) await onAddRow('CONTAS_RECEBER', item).catch(() => {});
@@ -897,6 +944,7 @@ const OSManagement = ({
         // 3. Se houver menos parcelas novas do que faturas pendentes, remove as pendentes excedentes
         if (pendingInvoices.length > unpaidNewParcelas.length && onDeleteRow) {
           for (let i = unpaidNewParcelas.length; i < pendingInvoices.length; i++) {
+            applyLocalReceberDelete(pendingInvoices[i]);
             await onDeleteRow('CONTAS_RECEBER', pendingInvoices[i]).catch(() => {});
           }
         }
@@ -936,6 +984,7 @@ const OSManagement = ({
                 LOJA: osStoreUnit,
                 UNIDADE: osStoreUnit
               };
+              applyLocalReceberUpdate(inv, updatedPaid);
               await onUpdateRow('CONTAS_RECEBER', inv, updatedPaid).catch(() => {});
             } catch (_) {}
           }
@@ -943,12 +992,17 @@ const OSManagement = ({
       } else if (parseCurrency(finalizedRow.RESTANTE) <= 0 && pendingInvoices.length > 0 && onDeleteRow) {
         // Se a OS foi quitada integralmente na edição, purga faturas pendentes para não deixar débitos fantasmas
         for (const pend of pendingInvoices) {
+          applyLocalReceberDelete(pend);
           await onDeleteRow('CONTAS_RECEBER', pend).catch(() => {});
         }
       } else {
-        // Sincronização padrão para todas as faturas vinculadas (inclusive pagas)
+        // Sincronização padrão para todas as faturas vinculadas (inclusive pagas e saldo restante não-Boleto)
+        const editedRestVal = parseCurrency(finalizedRow.RESTANTE);
+        const editedRestMethod = finalizedRow.FORMA_RESTANTE || finalizedRow.formaPagamentoRestante || '';
+        const editedDueIso = toIsoDate(finalizedRow.PREVISAO_ENTREGA || finalizedRow.DATA_ENTREGA || '') || '';
         for (const inv of linkedInvoices) {
           try {
+            const isSinglePendingNonBoleto = pendingInvoices.length === 1 && inv === pendingInvoices[0] && editedRestVal > 0 && (!newParcelas || newParcelas.length === 0);
             const updatedInv = {
               ...inv,
               ...(isOSRenamed ? {
@@ -958,6 +1012,11 @@ const OSManagement = ({
                 osNumero: newOSNum,
                 DESCRICAO: String(inv.DESCRICAO || '').replace(new RegExp(oldOSNum, 'gi'), newOSNum),
                 DOCUMENTO: String(inv.DOCUMENTO || '').replace(new RegExp(oldOSNum, 'gi'), newOSNum)
+              } : {}),
+              ...(isSinglePendingNonBoleto ? {
+                VALOR: formatMoney(editedRestVal),
+                ...(editedRestMethod ? { MEIO_PAGAMENTO: editedRestMethod } : {}),
+                ...(editedDueIso ? { DATA_VENCIMENTO: editedDueIso, 'DATA VENCIMENTO': editedDueIso, VENCIMENTO: editedDueIso } : {})
               } : {}),
               CLIENTE: titularPagadorName,
               'NOME CLIENTE': titularPagadorName,
@@ -980,6 +1039,7 @@ const OSManagement = ({
               LOJA: osStoreUnit,
               UNIDADE: osStoreUnit
             };
+            applyLocalReceberUpdate(inv, updatedInv);
             if (onUpdateRow) await onUpdateRow('CONTAS_RECEBER', inv, updatedInv);
           } catch (updateErr) {
             console.warn('Aviso ao sincronizar duplicata no Contas a Receber:', updateErr);
@@ -1047,8 +1107,12 @@ const OSManagement = ({
       }
     }
 
-    // 3. Atualizar ficha e saldo devedor do titular em CLIENTES_CADASTRADOS
-    const updatedReceber = data?.['CONTAS_RECEBER'] || [];
+    // 3. Atualizar ficha e saldo devedor do titular em CLIENTES_CADASTRADOS usando effectiveReceber (pós-mutações)
+    const isInvoiceOpenDebt = (r) => {
+      const st = String(r?.STATUS || '').trim().toLowerCase();
+      return st !== 'recebido' && st !== 'pago' && st !== 'cancelado' && st !== 'reparcelado' && st !== 'liquidado' && st !== 'substituido';
+    };
+    const updatedReceber = effectiveReceber;
     const patientClientRecord = (clientsData || []).find(c => isSameClient(c, finalizedRow)) || editingOrder.clientData;
 
     if (isRespTitular) {
@@ -1067,7 +1131,7 @@ const OSManagement = ({
           const isMatch = (respClientRecord.id && r.CLIENTE_ID === respClientRecord.id) ||
                           (titularPagadorCpf && (r.CLIENTE_CPF === titularPagadorCpf || r.CPF === titularPagadorCpf)) ||
                           (titularPagadorName && (r.CLIENTE === titularPagadorName || r.NOME === titularPagadorName));
-          return isMatch && r.STATUS !== 'Recebido' && r.STATUS !== 'Pago';
+          return isMatch && isInvoiceOpenDebt(r);
         });
         const respDebt = respPendingInvoices.reduce((sum, r) => sum + parseCurrency(r.VALOR), 0);
         const updatedResp = {
@@ -1084,7 +1148,7 @@ const OSManagement = ({
           const isMatch = (patientClientRecord.id && r.CLIENTE_ID === patientClientRecord.id) ||
                           (patientClientRecord['CPF / CNPJ'] && r.CPF === patientClientRecord['CPF / CNPJ']) ||
                           (clientName && (r.CLIENTE === clientName || r.PACIENTE === clientName));
-          return isMatch && r.STATUS !== 'Recebido' && r.STATUS !== 'Pago' && r.TITULAR_TIPO !== 'responsavel';
+          return isMatch && isInvoiceOpenDebt(r) && r.TITULAR_TIPO !== 'responsavel';
         });
         const patientDebt = patientPendingInvoices.reduce((sum, r) => sum + parseCurrency(r.VALOR), 0);
         const updatedPatient = {
@@ -1107,7 +1171,7 @@ const OSManagement = ({
           const isMatch = (patientClientRecord.id && r.CLIENTE_ID === patientClientRecord.id) ||
                           (titularPagadorCpf && (r.CLIENTE_CPF === titularPagadorCpf || r.CPF === titularPagadorCpf)) ||
                           (titularPagadorName && (r.CLIENTE === titularPagadorName || r.NOME === titularPagadorName));
-          return isMatch && r.STATUS !== 'Recebido' && r.STATUS !== 'Pago';
+          return isMatch && isInvoiceOpenDebt(r);
         });
         const realDebt = clientPendingInvoices.reduce((sum, r) => sum + parseCurrency(r.VALOR), 0);
         const updatedClient = {
@@ -1125,17 +1189,9 @@ const OSManagement = ({
       }
     }
 
-    // 4. Salva a linha da OS atualizada e valida o retorno real antes de fechar o modal
-    if (onUpdateRow) {
-      const saveRes = await onUpdateRow(sheetName, rawSale, finalizedRow);
-      if (saveRes && saveRes.ok === false) {
-        alert(`Não foi possível salvar as alterações da OS: ${saveRes.error || 'erro ao gravar no banco de dados.'}`);
-        return;
-      }
-    }
     setEditingOrder(null);
     const osNum = finalizedRow['OS DA VENDA'] || finalizedRow['OS'] || finalizedRow.numeroOS || 'Atualizada';
-    if (finalizedRow.COR_SEMAFORO === 'Roxo' || finalizedRow.STATUS_OS === 'Ajustada / Editada' || finalizedRow.FOI_AJUSTADA) {
+    if (finalizedRow.COR_SEMAFORO === 'Roxo' || finalizedRow.STATUS_OS === 'Ajustada / Editada') {
       setSuccessToast(`🟣 OS #${osNum} ajustada com sucesso! Semáforo alterado para Roxo para nova conferência da gerência.`);
     } else {
       setSuccessToast(`✅ OS #${osNum} atualizada com sucesso!`);
@@ -1175,27 +1231,31 @@ const OSManagement = ({
       'CPF / CNPJ': order.clientCPF
     })) || {};
 
+    const titularLabelName = order.titularClientName || clientMatch?.['Nome Completo'] || order.raw?.['CLIENTE'] || order.clientName || '';
     setLabelModalData({
       ...clientMatch,
       ...order.raw,
       numeroOS: order.osNumber,
       osNumber: order.osNumber,
-      clientName: order.clientName,
+      clientName: titularLabelName,
+      NOME: order.armacao || order.product || order.raw?.['ARMAÇÃO'] || order.raw?.['PRODUTO'] || '',
+      pacienteNome: order.pacienteNome || order.raw?.['PACIENTE'] || order.raw?.['NOME_BENEFICIARIO'] || order.raw?.['nomePessoa'] || '',
+      PACIENTE: order.pacienteNome || order.raw?.['PACIENTE'] || order.raw?.['NOME_BENEFICIARIO'] || order.raw?.['nomePessoa'] || '',
       armacao: order.armacao,
       lente: order.lente,
       unidade: order.unit,
       dtEntrega: formatDate(order.dtEntrega),
-      odEsf: order.odEsf || order.raw?.OD_ESF || order.raw?.odEsf || clientMatch?.['OD_ESF'] || '',
-      odCil: order.odCil || order.raw?.OD_CIL || order.raw?.odCil || clientMatch?.['OD_CIL'] || '',
-      odEixo: order.odEixo || order.raw?.OD_EIXO || order.raw?.odEixo || clientMatch?.['OD_EIXO'] || '',
-      odDnp: order.odDnp || order.raw?.OD_DNP || order.raw?.odDnp || clientMatch?.['OD_DNP'] || '',
-      odAlt: order.odAlt || order.raw?.OD_ALT || order.raw?.odAlt || clientMatch?.['OD_ALT'] || '',
-      oeEsf: order.oeEsf || order.raw?.OE_ESF || order.raw?.oeEsf || clientMatch?.['OE_ESF'] || '',
-      oeCil: order.oeCil || order.raw?.OE_CIL || order.raw?.oeCil || clientMatch?.['OE_CIL'] || '',
-      oeEixo: order.oeEixo || order.raw?.OE_EIXO || order.raw?.oeEixo || clientMatch?.['OE_EIXO'] || '',
-      oeDnp: order.oeDnp || order.raw?.OE_DNP || order.raw?.oeDnp || clientMatch?.['OE_DNP'] || '',
-      oeAlt: order.oeAlt || order.raw?.OE_ALT || order.raw?.oeAlt || clientMatch?.['OE_ALT'] || '',
-      adicao: order.adicao || order.raw?.ADICAO || order.raw?.adicao || clientMatch?.['ADICAO'] || ''
+      odEsf: order.odEsf || order.raw?.OD_ESF || order.raw?.odEsf || '',
+      odCil: order.odCil || order.raw?.OD_CIL || order.raw?.odCil || '',
+      odEixo: order.odEixo || order.raw?.OD_EIXO || order.raw?.odEixo || '',
+      odDnp: order.odDnp || order.raw?.OD_DNP || order.raw?.odDnp || '',
+      odAlt: order.odAlt || order.raw?.OD_ALT || order.raw?.odAlt || '',
+      oeEsf: order.oeEsf || order.raw?.OE_ESF || order.raw?.oeEsf || '',
+      oeCil: order.oeCil || order.raw?.OE_CIL || order.raw?.oeCil || '',
+      oeEixo: order.oeEixo || order.raw?.OE_EIXO || order.raw?.oeEixo || '',
+      oeDnp: order.oeDnp || order.raw?.OE_DNP || order.raw?.oeDnp || '',
+      oeAlt: order.oeAlt || order.raw?.OE_ALT || order.raw?.oeAlt || '',
+      adicao: order.adicao || order.raw?.ADICAO || order.raw?.adicao || ''
     });
   };
 
@@ -1290,7 +1350,12 @@ const OSManagement = ({
       const dataAjuste = sale["DATA_SOLICITACAO_AJUSTE"] || sale["dataAjuste"] || "";
       const ajustadoPor = sale["SOLICITADO_POR_AJUSTE"] || sale["ajustadoPor"] || "";
       
-      const foiAjustada = Boolean(sale["FOI_AJUSTADA"] || sale["AJUSTE_REALIZADO"] || sale["foiAjustada"] || status === "Ajustada / Editada" || sale["COR_SEMAFORO"] === "Roxo");
+      const isPreConfirmationWorkflow = status === "Aguardando Confirmação" || status === "Pendente de Correção" || status === "Ajustada / Editada";
+      const foiAjustada = Boolean(
+        ((sale["FOI_AJUSTADA"] || sale["AJUSTE_REALIZADO"] || sale["foiAjustada"]) && isPreConfirmationWorkflow) ||
+        status === "Ajustada / Editada" ||
+        sale["COR_SEMAFORO"] === "Roxo"
+      );
       let corSemaforo = sale["COR_SEMAFORO"] || (
         status === "Pendente de Entrega" ? "Branco" :
         (status === "Ajustada / Editada" ? "Roxo" :
@@ -1592,7 +1657,7 @@ const OSManagement = ({
           (sale["PAGAMENTO_CONFERIDO"] !== true && sale["PAGAMENTO_CONFERIDO"] !== "Sim" && status !== "Entregue" && status !== "Cancelada" && status !== "No Laboratório")
         ),
         isAdjustmentPending: Boolean(
-          (status === "Pendente de Correção" || corSemaforo === "Amarelo" || Boolean(motivoAjuste)) &&
+          (status === "Pendente de Correção" || (Boolean(motivoAjuste) && status !== "Em Produção" && status !== "Pronto para Retirada" && status !== "Pendente de Entrega" && status !== "Entregue" && status !== "Cancelada")) &&
           status !== "Ajustada / Editada" &&
           corSemaforo !== "Roxo"
         ),
@@ -1841,7 +1906,7 @@ const OSManagement = ({
       // 2. Limpeza preventiva de quaisquer duplicatas pendentes pré-existentes desta OS (evita duplicidades após edição)
       const clientId = order.clientData?.id || order.raw?.CLIENTE_ID || '';
       const clientCpf = order.clientCPF || order.raw?.CLIENTE_CPF || '';
-      const clientName = order.clientName || order.raw?.CLIENTE || 'Cliente';
+      const clientName = order.titularClientName || order.raw?.TITULAR_NOME || order.raw?.CLIENTE || order.clientName || 'Cliente';
 
       const isRespTitular = (
         order.boletoTitularTipo === 'responsavel' ||
@@ -2531,13 +2596,17 @@ const OSManagement = ({
     const respName = resolvedPrintResp.respName;
     const respCpf = resolvedPrintResp.respCpf;
 
+    const titularNameForPrint = order.titularClientName || targetClient["Nome Completo"] || targetClient["NOME"] || order.raw?.['CLIENTE'] || order.clientName || order.raw?.['NOME'];
     const cData = {
       ...order.raw,
       ...(order.clientData || {}),
       ...(targetClient || {}),
-      "Nome Completo": order.clientName || targetClient["Nome Completo"] || targetClient["NOME"] || order.raw?.['CLIENTE'] || order.raw?.['NOME'],
+      "Nome Completo": titularNameForPrint,
       "WhatsApp": order.clientPhone || targetClient["WhatsApp"] || targetClient["TELEFONE"] || order.raw?.['TELEFONE'],
       "Cidade": order.clientCity || targetClient["Cidade"] || targetClient["CIDADE"] || order.unit,
+      "Instagram": order.instagram || order.raw?.['Instagram'] || targetClient?.['Instagram'] || '',
+      "Facebook": order.facebook || order.raw?.['Facebook'] || targetClient?.['Facebook'] || '',
+      "TikTok": order.tiktok || order.raw?.['TikTok'] || targetClient?.['TikTok'] || '',
       "Responsável Nome": respName,
       "Responsável": respName,
       "RESPONSAVEL_NOME": respName,
@@ -2603,7 +2672,7 @@ const OSManagement = ({
       formasPagamento: cleanedFP,
       parcelas: orderParcelas,
       PARCELAS_JSON: JSON.stringify(orderParcelas),
-      observacoes: order.raw["OBSERVACOES"] || order.obsEntrega || "",
+      observacoes: order.observacoes || order.raw["OBSERVACOES"] || order.obsEntrega || "",
       odEsf: order.odEsf || order.raw["OD_ESF"] || "",
       odCil: order.odCil || order.raw["OD_CIL"] || "",
       odEixo: order.odEixo || order.raw["OD_EIXO"] || "",
@@ -2694,6 +2763,7 @@ const OSManagement = ({
       ...labFormData,
       Laboratório: labFormData.LABORATORIO || '',
       laboratorio: labFormData.LABORATORIO || '',
+      LAB: labFormData.LABORATORIO || '',
       odEsf: labFormData.OD_ESF || '',
       odCil: labFormData.OD_CIL || '',
       odEixo: labFormData.OD_EIXO || '',
@@ -2710,7 +2780,7 @@ const OSManagement = ({
       alturaVertical: labFormData.ALTURA_VERTICAL || '',
       ponte: labFormData.PONTE || '',
       aro: labFormData.ARO || '',
-      DIOPTRIA: labDioptriaParts.join(' ') || order.raw?.DIOPTRIA || ''
+      DIOPTRIA: labDioptriaParts.join(' ')
     };
     
     const salesSheetName = data?.['Registro_Vendas'] ? 'Registro_Vendas' : 'BD MARKETING';
@@ -2724,10 +2794,11 @@ const OSManagement = ({
     setReceiptPrintData(null);
     setLabelModalData(null);
     const labPacienteNome = order.pacienteNome || updatedRaw?.['PACIENTE'] || updatedRaw?.['NOME_BENEFICIARIO'] || updatedRaw?.['nomePessoa'] || '';
+    const labTitularNome = order.titularClientName || order.clientData?.['Nome Completo'] || updatedRaw?.['CLIENTE'] || order.clientName || updatedRaw?.['NOME'];
     const cData = {
       ...updatedRaw,
       ...(order.clientData || {}),
-      "Nome Completo": order.clientName || updatedRaw?.['CLIENTE'] || updatedRaw?.['NOME'],
+      "Nome Completo": labTitularNome,
       "WhatsApp": order.clientPhone || updatedRaw?.['TELEFONE'],
       "Cidade": order.clientCity || order.unit,
       "PACIENTE": labPacienteNome,
@@ -2740,7 +2811,7 @@ const OSManagement = ({
       numeroOS: order.osNumber,
       selectedCity: order.unit,
       unidade: order.unit,
-      clientName: order.clientName || updatedRaw?.['CLIENTE'] || updatedRaw?.['NOME'],
+      clientName: labTitularNome,
       pacienteNome: labPacienteNome,
       PACIENTE: labPacienteNome,
       laboratorio: updatedRaw["LABORATORIO"] || "",
@@ -2753,8 +2824,8 @@ const OSManagement = ({
       referenciaSku: order.referenciaSku || updatedRaw["REFERENCIA_SKU"] || "",
       detalhes: order.detalhes || updatedRaw["DETALHES"] || "",
       valorTotal: order.valorTotal,
-      valorEntrada: updatedRaw["VALOR ENTRADA"] || "0,00",
-      restante: updatedRaw["RESTANTE"] || "0,00",
+      valorEntrada: order.valorEntrada || updatedRaw["VALOR ENTRADA"] || "0,00",
+      restante: order.restante || updatedRaw["RESTANTE"] || "0,00",
       dataEntrega: order.dtEntrega,
       formasPagamento: cleanBoletoDisplay(updatedRaw["FORMAS_PAGAMENTO"] || updatedRaw["MEIO_PAGAMENTO"] || ""),
       observacoes: updatedRaw["OBSERVACOES"] || order.observacoes || order.obsEntrega || "",
@@ -2867,13 +2938,17 @@ const OSManagement = ({
     const primaryRespName = primary.responsavelNome || primary.raw?.["RESPONSAVEL_NOME"] || primary.raw?.["RESPONSAVEL_LEGAL"] || targetClient["Responsável Legal"] || targetClient["RESPONSAVEL_LEGAL"] || "";
     const primaryRespCpf = primary.responsavelCpf || primary.raw?.["RESPONSAVEL_CPF"] || targetClient["Responsável CPF"] || targetClient["RESPONSAVEL_CPF"] || "";
 
+    const primaryTitularName = primary.titularClientName || targetClient["Nome Completo"] || targetClient["NOME"] || primary.raw?.['CLIENTE'] || primary.clientName || primary.raw?.['NOME'];
     const cData = {
       ...primary.raw,
       ...(primary.clientData || {}),
       ...(targetClient || {}),
-      "Nome Completo": primary.clientName || targetClient["Nome Completo"] || targetClient["NOME"] || primary.raw?.['CLIENTE'] || primary.raw?.['NOME'],
+      "Nome Completo": primaryTitularName,
       "WhatsApp": primary.clientPhone || targetClient["WhatsApp"] || targetClient["TELEFONE"] || primary.raw?.['TELEFONE'],
       "Cidade": primary.clientCity || targetClient["Cidade"] || targetClient["CIDADE"] || primary.unit,
+      "Instagram": primary.instagram || primary.raw?.['Instagram'] || targetClient?.['Instagram'] || '',
+      "Facebook": primary.facebook || primary.raw?.['Facebook'] || targetClient?.['Facebook'] || '',
+      "TikTok": primary.tiktok || primary.raw?.['TikTok'] || targetClient?.['TikTok'] || '',
       "FORMAS_PAGAMENTO": primaryCleanedFP,
       "FORMA_PAGTO": primaryCleanedFP,
       "FORMA_ENTRADA": primary.formaEntrada || primary.raw?.["FORMA_ENTRADA"] || "",
@@ -2953,7 +3028,7 @@ const OSManagement = ({
         formasPagamento: cleanPaymentMethodForOS(o.raw?.["FORMAS_PAGAMENTO"] || o.raw?.["MEIO_PAGAMENTO"] || o.formasPagamento || ""),
         parcelas: orderParcelas,
         PARCELAS_JSON: JSON.stringify(orderParcelas),
-        observacoes: o.raw?.["OBSERVACOES"] || o.obsEntrega || "",
+        observacoes: o.observacoes || o.raw?.["OBSERVACOES"] || o.obsEntrega || "",
         odEsf: o.odEsf || o.raw?.["OD_ESF"] || "",
         odCil: o.odCil || o.raw?.["OD_CIL"] || "",
         odEixo: o.odEixo || o.raw?.["OD_EIXO"] || "",
@@ -2997,8 +3072,7 @@ const OSManagement = ({
         aro: o.raw?.["ARO"] || o.aro || "",
         osIndex: o.osIndex || (idx + 1),
         totalOS: ordersToPrint.length,
-        isMultiOS: true,
-        clientData: cData
+        isMultiOS: true
       };
     });
 
@@ -3049,7 +3123,7 @@ const OSManagement = ({
       ...primary.raw,
       ...(primary.clientData || {}),
       ...(targetClient || {}),
-      "Nome Completo": primary.clientName || targetClient["Nome Completo"] || targetClient["NOME"] || primary.raw?.['CLIENTE'] || primary.raw?.['NOME'],
+      "Nome Completo": primary.titularClientName || targetClient["Nome Completo"] || targetClient["NOME"] || primary.raw?.['CLIENTE'] || primary.clientName || primary.raw?.['NOME'],
       "WhatsApp": primary.clientPhone || targetClient["WhatsApp"] || targetClient["TELEFONE"] || primary.raw?.['TELEFONE'],
       "Cidade": primary.clientCity || targetClient["Cidade"] || targetClient["CIDADE"] || primary.unit,
       responsavelNome: primaryRespName,
@@ -3113,11 +3187,11 @@ const OSManagement = ({
         valorArmacao: o.valorArmacao || o.raw?.["VALOR ARMAÇÃO"] || o.raw?.["VALOR_ARMACAO"] || "",
         valorLente: o.valorLente || o.raw?.["VALOR LENTE"] || o.raw?.["VALOR_LENTE"] || "",
         valorTotal: o.valorTotal,
-        valorEntrada: o.raw?.["VALOR ENTRADA"] || "0,00",
-        restante: o.raw?.["RESTANTE"] || "0,00",
+        valorEntrada: o.valorEntrada || o.raw?.["VALOR ENTRADA"] || "0,00",
+        restante: o.restante || o.raw?.["RESTANTE"] || "0,00",
         dataEntrega: o.dtEntrega,
         formasPagamento: cleanBoletoDisplay(o.raw?.["FORMAS_PAGAMENTO"] || o.raw?.["MEIO_PAGAMENTO"] || ""),
-        observacoes: o.raw?.["OBSERVACOES"] || o.obsEntrega || "",
+        observacoes: o.observacoes || o.raw?.["OBSERVACOES"] || o.obsEntrega || "",
         odEsf: o.odEsf || o.raw?.["OD_ESF"] || "",
         odCil: o.odCil || o.raw?.["OD_CIL"] || "",
         odEixo: o.odEixo || o.raw?.["OD_EIXO"] || "",
@@ -3193,12 +3267,14 @@ const OSManagement = ({
         'CPF / CNPJ': o.clientCPF || o.raw?.["CPF"] || o.raw?.["CPF / CNPJ"]
       })) || clientMatch;
 
+      const oTitularName = o.titularClientName || oClient?.["Nome Completo"] || o.raw?.["CLIENTE"] || o.clientName || "";
       return {
         ...oClient,
         ...o.raw,
         numeroOS: o.osNumber,
         osNumber: o.osNumber,
-        clientName: o.clientName || o.raw?.["CLIENTE"] || oClient?.["Nome Completo"] || "",
+        clientName: oTitularName,
+        NOME: o.armacao || o.product || o.raw?.["ARMAÇÃO"] || o.raw?.["PRODUTO"] || "",
         pacienteNome: o.pacienteNome || o.raw?.["PACIENTE"] || o.raw?.["NOME_BENEFICIARIO"] || o.raw?.["nomePessoa"] || "",
         PACIENTE: o.pacienteNome || o.raw?.["PACIENTE"] || o.raw?.["NOME_BENEFICIARIO"] || o.raw?.["nomePessoa"] || "",
         laboratorio: o.laboratorio || o.raw?.["LABORATORIO"] || "",
@@ -3208,17 +3284,17 @@ const OSManagement = ({
         dtEntrega: formatDate(o.dtEntrega || o.raw?.["PREVISAO_ENTREGA"] || o.raw?.["DATA_ENTREGA"] || o.raw?.["Previsão Entrega"]),
         dataEntrega: formatDate(o.dtEntrega || o.raw?.["PREVISAO_ENTREGA"] || o.raw?.["DATA_ENTREGA"] || o.raw?.["Previsão Entrega"]),
         PREVISAO_ENTREGA: formatDate(o.dtEntrega || o.raw?.["PREVISAO_ENTREGA"] || o.raw?.["DATA_ENTREGA"] || o.raw?.["Previsão Entrega"]),
-        odEsf: o.odEsf || o.raw?.OD_ESF || o.raw?.odEsf || oClient?.['OD_ESF'] || '',
-        odCil: o.odCil || o.raw?.OD_CIL || o.raw?.odCil || oClient?.['OD_CIL'] || '',
-        odEixo: o.odEixo || o.raw?.OD_EIXO || o.raw?.odEixo || oClient?.['OD_EIXO'] || '',
-        odDnp: o.odDnp || o.raw?.OD_DNP || o.raw?.odDnp || oClient?.['OD_DNP'] || '',
-        odAlt: o.odAlt || o.raw?.OD_ALT || o.raw?.odAlt || oClient?.['OD_ALT'] || '',
-        oeEsf: o.oeEsf || o.raw?.OE_ESF || o.raw?.oeEsf || oClient?.['OE_ESF'] || '',
-        oeCil: o.oeCil || o.raw?.OE_CIL || o.raw?.oeCil || oClient?.['OE_CIL'] || '',
-        oeEixo: o.oeEixo || o.raw?.OE_EIXO || o.raw?.oeEixo || oClient?.['OE_EIXO'] || '',
-        oeDnp: o.oeDnp || o.raw?.OE_DNP || o.raw?.oeDnp || oClient?.['OE_DNP'] || '',
-        oeAlt: o.oeAlt || o.raw?.OE_ALT || o.raw?.oeAlt || oClient?.['OE_ALT'] || '',
-        adicao: o.adicao || o.raw?.ADICAO || o.raw?.adicao || oClient?.['ADICAO'] || '',
+        odEsf: o.odEsf || o.raw?.OD_ESF || o.raw?.odEsf || '',
+        odCil: o.odCil || o.raw?.OD_CIL || o.raw?.odCil || '',
+        odEixo: o.odEixo || o.raw?.OD_EIXO || o.raw?.odEixo || '',
+        odDnp: o.odDnp || o.raw?.OD_DNP || o.raw?.odDnp || '',
+        odAlt: o.odAlt || o.raw?.OD_ALT || o.raw?.odAlt || '',
+        oeEsf: o.oeEsf || o.raw?.OE_ESF || o.raw?.oeEsf || '',
+        oeCil: o.oeCil || o.raw?.OE_CIL || o.raw?.oeCil || '',
+        oeEixo: o.oeEixo || o.raw?.OE_EIXO || o.raw?.oeEixo || '',
+        oeDnp: o.oeDnp || o.raw?.OE_DNP || o.raw?.oeDnp || '',
+        oeAlt: o.oeAlt || o.raw?.OE_ALT || o.raw?.oeAlt || '',
+        adicao: o.adicao || o.raw?.ADICAO || o.raw?.adicao || '',
         osIndex: o.osIndex || (idx + 1),
         totalOS: ordersToPrint.length
       };
@@ -3274,14 +3350,15 @@ const OSManagement = ({
       orderItens = [];
     }
 
+    const receiptTitularName = order.titularClientName || targetClient["Nome Completo"] || order.raw?.["CLIENTE"] || order.clientName;
     const receiptPayload = {
       ...order.raw,
       numeroOS: order.osNumber,
       'OS DA VENDA': order.osNumber,
       OS: order.osNumber,
       VENDA_OS: order.osNumber,
-      CLIENTE: order.clientName || targetClient["Nome Completo"] || order.raw?.["CLIENTE"],
-      clientName: order.clientName || targetClient["Nome Completo"],
+      CLIENTE: receiptTitularName,
+      clientName: receiptTitularName,
       CPF: order.clientCPF || targetClient["CPF / CNPJ"] || targetClient["CPF"],
       clientCPF: order.clientCPF || targetClient["CPF / CNPJ"] || targetClient["CPF"],
       TELEFONE: order.clientPhone || targetClient["WhatsApp"] || targetClient["TELEFONE"],
@@ -3290,8 +3367,8 @@ const OSManagement = ({
       vendedor: order.raw?.["VENDEDOR"] || order.vendedor || currentUser?.username || 'Yasmin Ótica',
       VENDEDOR: order.raw?.["VENDEDOR"] || order.vendedor || currentUser?.username || 'Yasmin Ótica',
       valorTotal: order.valorTotal || order.raw?.["VALOR TOTAL"] || '0,00',
-      valorEntrada: order.raw?.["VALOR ENTRADA"] || '0,00',
-      restante: order.raw?.["RESTANTE"] || '0,00',
+      valorEntrada: order.valorEntrada || order.raw?.["VALOR ENTRADA"] || '0,00',
+      restante: order.restante || order.raw?.["RESTANTE"] || '0,00',
       formaPagamento: order.raw?.["FORMAS_PAGAMENTO"] || order.formasPagamento || '',
       FORMAS_PAGAMENTO: order.raw?.["FORMAS_PAGAMENTO"] || order.formasPagamento || '',
       pacienteNome: pacName,

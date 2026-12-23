@@ -162,9 +162,7 @@ export const buildDeliveryDatesPayload = ({
     payload["data_retirada"] = val;
     payload["DATA_ENTREGA_REAL"] = val;
     payload["DATA_BAIXA_ENTREGA"] = val;
-    if (val) {
-      payload["DATA_RECEBIMENTO"] = val;
-    }
+    payload["DATA_RECEBIMENTO"] = val;
   }
 
   if (quemRetirou !== undefined) {

@@ -21,6 +21,22 @@ const RowEditModal = ({
   const [formData, setFormData] = useState({});
   // 🛡️ Guarda de sessão aberta: evita que atualizações em segundo plano do Firestore apaguem a edição da linha
   const initializedRowKeyRef = useRef(null);
+  // 🛡️ Preserva campos estruturados (arrays, objetos e booleanos) para nunca corromper itens/parcelas/payments/isCortesia ao salvar
+  const preservedStructuredFieldsRef = useRef({});
+
+  const isDateFieldKey = (k) => {
+    const kl = String(k || '').toLowerCase();
+    return kl.includes('data') || kl.includes('venc') || kl.includes('nasc') || kl.includes('validade') || kl.includes('recebimento') || kl.includes('pagamento');
+  };
+
+  const toDateInputIso = (val) => {
+    if (!val) return '';
+    const s = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const br = s.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+    return '';
+  };
 
   useEffect(() => {
     if (!isOpen || !rowData) {
@@ -32,16 +48,27 @@ const RowEditModal = ({
     initializedRowKeyRef.current = rowKey;
     if (rowData) {
       const initialData = {};
+      const preserved = {};
       Object.keys(rowData).forEach(key => {
         let val = rowData[key];
+        // Preserva arrays, objetos simples e booleanos sem corromper em "[object Object]" ou "false"
+        if (Array.isArray(val) || (val && typeof val === 'object' && !(val instanceof Date))) {
+          preserved[key] = val;
+          return;
+        }
+        if (typeof val === 'boolean') {
+          preserved[key] = val;
+          return;
+        }
         if (val instanceof Date) {
-          val = val.toLocaleDateString('pt-BR');
-        } else if (typeof val === 'number' && val > 30000 && val < 60000) {
+          val = val.toISOString().split('T')[0];
+        } else if (typeof val === 'number' && val > 30000 && val < 60000 && isDateFieldKey(key)) {
           const d = new Date((val - 25569) * 86400 * 1000);
-          val = d.toLocaleDateString('pt-BR');
+          val = d.toISOString().split('T')[0];
         }
         initialData[key] = val !== undefined && val !== null ? String(val) : '';
       });
+      preservedStructuredFieldsRef.current = preserved;
 
       // Sincroniza valores entre aliases do mesmo grupo para não deixar campos canônicos vazios
       CANONICAL_ALIASES.forEach(group => {
@@ -104,11 +131,23 @@ const RowEditModal = ({
 
   const handleSave = () => {
     const cleanData = {};
+    // Restaura primeiro arrays, objetos e booleanos preservados da linha original
+    Object.keys(preservedStructuredFieldsRef.current || {}).forEach(k => {
+      if (!k.startsWith('_')) {
+        cleanData[k] = preservedStructuredFieldsRef.current[k];
+      }
+    });
     Object.keys(formData).forEach(k => {
       if (!k.startsWith('_')) {
         cleanData[k] = formData[k];
       }
     });
+    // Preserva booleanos que possam ter sido alterados explicitamente (ex: contarNoCaixa)
+    if (formData.CONTAR_NO_CAIXA === 'Não') {
+      cleanData.contarNoCaixa = false;
+    } else if (formData.CONTAR_NO_CAIXA === 'Sim') {
+      cleanData.contarNoCaixa = true;
+    }
     onSave(cleanData);
   };
 
@@ -455,10 +494,19 @@ const RowEditModal = ({
       );
     }
 
-    // Status de Pagamento / Registro
+    // Status de Pagamento / Registro (contexto por coleção)
     if (k.includes('status')) {
-      const currentStatus = String(value || 'Pendente').trim();
-      const options = ['Em dia', 'Pago', 'Recebido', 'Pendente', 'Atrasado', 'Inadimplente'];
+      const currentStatus = String(value || (sheetName === 'VOUCHERS' ? 'Ativo' : 'Pendente')).trim();
+      const options =
+        sheetName === 'VOUCHERS'
+          ? ['Ativo', 'Inativo', 'Esgotado']
+          : sheetName === 'CONTAS_PAGAR'
+          ? ['Pendente', 'Pago', 'Atrasado', 'Cancelado']
+          : sheetName === 'CONTAS_RECEBER'
+          ? ['Pendente', 'Recebido', 'Atrasado', 'Cancelado']
+          : sheetName === 'CLIENTES_CADASTRADOS'
+          ? ['Em dia', 'Pendente', 'Inadimplente']
+          : ['Em dia', 'Pago', 'Recebido', 'Pendente', 'Atrasado', 'Inadimplente'];
 
       return (
         <div className="space-y-1.5">
@@ -467,7 +515,7 @@ const RowEditModal = ({
               const isSelected = currentStatus.toLowerCase() === opt.toLowerCase();
               let btnStyle = 'bg-slate-900/60 text-slate-400 border-slate-800 hover:border-slate-700';
               if (isSelected) {
-                if (['em dia', 'pago', 'recebido'].includes(opt.toLowerCase())) {
+                if (['em dia', 'pago', 'recebido', 'ativo'].includes(opt.toLowerCase())) {
                   btnStyle = 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 shadow-sm';
                 } else if (['pendente'].includes(opt.toLowerCase())) {
                   btnStyle = 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-sm';
@@ -546,17 +594,48 @@ const RowEditModal = ({
 
     // Unidade / Cidade / Loja
     if (k === 'unidade' || k === 'cidade' || k === 'loja') {
+      const baseOptions = sheetName === 'VOUCHERS'
+        ? [
+            { value: 'Todas', label: 'Todas as Lojas' },
+            { value: 'Cajati', label: 'Cajati (CAJ)' },
+            { value: 'Registro', label: 'Registro (REG)' },
+            { value: 'Jacupiranga', label: 'Jacupiranga (JAC)' },
+            { value: 'Venda Externa', label: 'Venda Externa (EXT)' },
+            { value: 'Central', label: 'Central' }
+          ]
+        : [
+            { value: 'Central', label: 'Central (Todas as Lojas)' },
+            { value: 'Cajati', label: 'Cajati (CAJ)' },
+            { value: 'Registro', label: 'Registro (REG)' },
+            { value: 'Jacupiranga', label: 'Jacupiranga (JAC)' },
+            { value: 'Venda Externa', label: 'Venda Externa (EXT)' },
+            { value: 'Eldorado', label: 'Eldorado' },
+            { value: 'Pariquera-Açu', label: 'Pariquera-Açu' },
+            { value: 'Barra do Turvo', label: 'Barra do Turvo' },
+            { value: 'Iguape', label: 'Iguape' },
+            { value: 'Cananéia', label: 'Cananéia' },
+            { value: 'Sete Barras', label: 'Sete Barras' },
+            { value: 'Ilha Comprida', label: 'Ilha Comprida' },
+            { value: 'Juquiá', label: 'Juquiá' },
+            { value: 'Miracatu', label: 'Miracatu' },
+            { value: 'Itariri', label: 'Itariri' },
+            { value: 'Pedro de Toledo', label: 'Pedro de Toledo' }
+          ];
+      const currentVal = String(value || '').trim();
+      const hasCurrentInOptions = !currentVal || baseOptions.some(opt => opt.value.toLowerCase() === currentVal.toLowerCase());
       return (
         <select
-          value={value || 'Central'}
+          value={currentVal}
           onChange={(e) => handleChange(col, e.target.value)}
           className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white font-bold focus:outline-none focus:border-sky-500 transition-all cursor-pointer"
         >
-          <option value="Central" className="bg-slate-900 text-white">Central (Todas as Lojas)</option>
-          <option value="Cajati" className="bg-slate-900 text-white">Cajati (CAJ)</option>
-          <option value="Registro" className="bg-slate-900 text-white">Registro (REG)</option>
-          <option value="Jacupiranga" className="bg-slate-900 text-white">Jacupiranga (JAC)</option>
-          <option value="Venda Externa" className="bg-slate-900 text-white">Venda Externa (EXT)</option>
+          <option value="" className="bg-slate-900 text-slate-400">— Selecione —</option>
+          {!hasCurrentInOptions && (
+            <option value={currentVal} className="bg-slate-900 text-white">{currentVal}</option>
+          )}
+          {baseOptions.map(opt => (
+            <option key={opt.value} value={opt.value} className="bg-slate-900 text-white">{opt.label}</option>
+          ))}
         </select>
       );
     }
@@ -609,17 +688,40 @@ const RowEditModal = ({
       );
     }
 
+    // Datas estruturadas (Vencimento, Pagamento, Recebimento, Validade) -> ISO YYYY-MM-DD para comparação segura
+    if (
+      k === 'data_vencimento' || k === 'data vencimento' || k === 'vencimento' || k === 'data de vencimento' ||
+      k === 'data_recebimento' || k === 'data recebimento' || k === 'data_pagamento' || k === 'data pagamento' ||
+      k === 'validade'
+    ) {
+      const isoVal = toDateInputIso(value);
+      return (
+        <input
+          type="date"
+          value={isoVal}
+          onChange={(e) => handleChange(col, e.target.value)}
+          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono font-bold focus:outline-none focus:border-sky-500 transition-all"
+        />
+      );
+    }
+
     // Preços / Valores
     if (k.includes('preco') || k.includes('preço') || k.includes('valor') || k.includes('custo') || k.includes('devido')) {
+      const isVoucherPercent =
+        sheetName === 'VOUCHERS' &&
+        k.includes('desconto') &&
+        String(formData.TIPO_DESCONTO || formData.tipo_desconto || '').toUpperCase().includes('PORCENT');
       return (
         <div className="relative">
-          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-black text-emerald-400">R$</span>
+          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-black text-emerald-400">
+            {isVoucherPercent ? '%' : 'R$'}
+          </span>
           <input
             type="text"
             value={value}
             onChange={(e) => handleChange(col, e.target.value)}
             className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-10 pr-3.5 py-2.5 text-xs text-white font-mono font-bold placeholder-slate-600 focus:outline-none focus:border-emerald-500 transition-all"
-            placeholder="0,00"
+            placeholder={isVoucherPercent ? '10' : '0,00'}
           />
         </div>
       );

@@ -152,9 +152,13 @@ const ClientProfileModal = ({
   const [receiptModalInvoice, setReceiptModalInvoice] = useState(null);
   const [localRegisteredPayments, setLocalRegisteredPayments] = useState([]);
 
-  // Modal de Quitação de Parcela com Opção de Contar no Caixa
+  // Modal de Quitação de Parcela com Opção de Contar no Caixa e Meio de Pagamento
   const [settleModalInvoice, setSettleModalInvoice] = useState(null);
-  const [settlePaymentDate, setSettlePaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [settlePaymentDate, setSettlePaymentDate] = useState(() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+  });
+  const [settlePaymentMethod, setSettlePaymentMethod] = useState('Dinheiro');
   const [settleCountInCash, setSettleCountInCash] = useState(true);
   const [isSubmittingSettle, setIsSubmittingSettle] = useState(false);
   const [printReparcelamentoReceiptData, setPrintReparcelamentoReceiptData] = useState(null);
@@ -185,46 +189,7 @@ const ClientProfileModal = ({
       'DUPLICATAS_GERADAS': wasAlreadyConfirmed ? (updatedRow['DUPLICATAS_GERADAS'] ?? true) : false
     };
 
-    // 2. Limpeza atômica de parcelas antigas/duplicatas pendentes em CONTAS_RECEBER vinculadas a esta OS (apenas se não estiver confirmada ou se as parcelas mudaram)
-    const osNum = String(editingOS?.['OS DA VENDA'] || editingOS?.['OS'] || editingOS?.['VENDA_OS'] || editingOS?.['OS da COMPRA'] || '').trim();
-    if (osNum && osNum !== '—' && Array.isArray(receberData) && receberData.length > 0 && !wasAlreadyConfirmed) {
-      const targetOS = osNum.toLowerCase();
-      const pendingInvoices = receberData.filter(inv => {
-        return isMatchingOS(inv, targetOS) && inv.STATUS !== 'Recebido' && inv.STATUS !== 'Pago';
-      });
-
-      if (onDeleteRow && pendingInvoices.length > 0) {
-        for (const inv of pendingInvoices) {
-          try {
-            await onDeleteRow('CONTAS_RECEBER', inv);
-          } catch (delErr) {
-            console.warn('Erro ao remover duplicata pendente da OS antiga:', delErr);
-          }
-        }
-      }
-
-      // Se havia duplicatas pendentes, ajusta o débito do cliente para não haver cobrança dupla
-      const totalRemoved = pendingInvoices.reduce((sum, inv) => sum + parseCurrency(inv.VALOR), 0);
-      if (totalRemoved > 0 && currentClient && onUpdateRow) {
-        const curDebt = parseCurrency(currentClient['Valor Devido']);
-        const newDebt = Math.max(0, curDebt - totalRemoved);
-        const updatedClient = {
-          ...currentClient,
-          'Valor Devido': newDebt.toFixed(2).replace('.', ','),
-          'Status de Pagamento': newDebt === 0 ? 'Em dia' : currentClient['Status de Pagamento']
-        };
-        try {
-          await onUpdateRow('CLIENTES_CADASTRADOS', currentClient, updatedClient);
-          setCurrentClient(updatedClient);
-          if (onUpdateClient) {
-            onUpdateClient({ oldRow: currentClient, newRow: updatedClient });
-          }
-        } catch (debtErr) {
-          console.warn('Erro ao atualizar débito do cliente na reconfirmação da OS:', debtErr);
-        }
-      }
-    }
-
+    // 2. Salva a OS PRIMEIRO — aborta se falhar no Firestore
     let saveRes = { ok: true };
     if (onUpdateSale && editingOS) {
       const res = await onUpdateSale(editingOS, finalizedRow);
@@ -239,6 +204,192 @@ const ClientProfileModal = ({
       return;
     }
 
+    // 3. Sincronização de CONTAS_RECEBER (suporta tanto OS pendente quanto OS já confirmada!)
+    const osNum = String(editingOS?.['OS DA VENDA'] || editingOS?.['OS'] || editingOS?.['VENDA_OS'] || editingOS?.['OS da COMPRA'] || '').trim();
+    const newOSNum = String(finalizedRow['OS DA VENDA'] || finalizedRow['OS'] || finalizedRow.numeroOS || osNum || '').trim();
+    const isOSRenamed = Boolean(osNum && newOSNum && osNum !== '—' && osNum.toLowerCase() !== newOSNum.toLowerCase());
+    const toIsoVencDate = (dStr) => {
+      if (!dStr) return '';
+      const s = String(dStr).trim();
+      if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+      if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) {
+        const [d, m, y] = s.split('/');
+        return `${y}-${m}-${d}`;
+      }
+      return '';
+    };
+
+    if ((osNum || newOSNum) && osNum !== '—' && Array.isArray(receberData)) {
+      let effectiveReceber = [...receberData];
+      const linkedInvoices = receberData.filter(inv =>
+        (osNum && isMatchingOS(inv, osNum.toLowerCase())) ||
+        (newOSNum && isMatchingOS(inv, newOSNum.toLowerCase()))
+      );
+      const isInvOpen = (inv) => {
+        const st = String(inv?.STATUS || '').trim().toLowerCase();
+        return st !== 'recebido' && st !== 'pago' && st !== 'cancelado' && st !== 'reparcelado' && st !== 'liquidado' && st !== 'substituido';
+      };
+      const paidInvoices = linkedInvoices.filter(inv => {
+        const st = String(inv?.STATUS || '').trim().toLowerCase();
+        return st === 'recebido' || st === 'pago';
+      });
+      const pendingInvoices = linkedInvoices.filter(isInvOpen);
+
+      let newParcelas = [];
+      try {
+        if (Array.isArray(finalizedRow.parcelas) && finalizedRow.parcelas.length > 0) newParcelas = finalizedRow.parcelas;
+        else if (finalizedRow.PARCELAS_JSON) newParcelas = typeof finalizedRow.PARCELAS_JSON === 'string' ? JSON.parse(finalizedRow.PARCELAS_JSON) : finalizedRow.PARCELAS_JSON;
+      } catch (_) { newParcelas = []; }
+
+      const isRespTit = (
+        finalizedRow.BOLETO_TITULAR_TIPO === 'responsavel' ||
+        finalizedRow.boletoTitularTipo === 'responsavel' ||
+        finalizedRow.TITULAR_BOLETO === 'Responsável'
+      ) && Boolean(finalizedRow.BOLETO_PAGADOR_NOME || finalizedRow.RESPONSAVEL_NOME || finalizedRow['Responsável Nome']);
+      const pagadorName = isRespTit
+        ? (finalizedRow.BOLETO_PAGADOR_NOME || finalizedRow.RESPONSAVEL_NOME || finalizedRow['Responsável Nome'] || 'Responsável')
+        : (finalizedRow.CLIENTE || currentClient?.['Nome Completo'] || 'Cliente');
+      const pagadorCpf = isRespTit
+        ? (finalizedRow.BOLETO_PAGADOR_CPF || finalizedRow.RESPONSAVEL_CPF || finalizedRow['Responsável CPF'] || '')
+        : (finalizedRow.CPF || currentClient?.['CPF / CNPJ'] || '');
+      const storeUnit = finalizedRow.CIDADE || finalizedRow.LOJA || finalizedRow.UNIDADE || currentClient?.['Cidade'] || 'Cajati';
+      const restVal = parseCurrency(finalizedRow.RESTANTE);
+
+      if (!wasAlreadyConfirmed) {
+        // OS ainda não confirmada: remove duplicatas pendentes órfãs se existirem
+        if (onDeleteRow && pendingInvoices.length > 0) {
+          for (const inv of pendingInvoices) {
+            effectiveReceber = effectiveReceber.filter(r => !(r === inv || (inv.id && r.id === inv.id)));
+            await onDeleteRow('CONTAS_RECEBER', inv).catch(() => {});
+          }
+        }
+      } else if (newParcelas.length > 0) {
+        const unpaidNew = newParcelas.filter(np => {
+          const numP = np.numero || 1;
+          const totP = np.totalParcelas || newParcelas.length;
+          return !paidInvoices.some(paid => {
+            const doc = String(paid.DOCUMENTO || '').toLowerCase();
+            const desc = String(paid.DESCRICAO || '').toLowerCase();
+            return doc.includes(`${numP}/${totP}`) || desc.includes(`parcela ${numP}/${totP}`) || doc.includes(`parcela ${numP}`) || doc.includes(`${numP}ª`);
+          });
+        });
+        const limit = Math.min(pendingInvoices.length, unpaidNew.length);
+        for (let i = 0; i < limit; i++) {
+          const inv = pendingInvoices[i];
+          const np = unpaidNew[i];
+          const numP = np.numero || (i + 1);
+          const totP = np.totalParcelas || newParcelas.length;
+          const valP = typeof np.valor === 'number' ? formatMoney(np.valor) : String(np.valor || '0,00');
+          const isoVenc = toIsoVencDate(np.vencimento) || inv.DATA_VENCIMENTO || '';
+          const updatedInv = {
+            ...inv,
+            OS: newOSNum, 'OS DA VENDA': newOSNum, VENDA_OS: newOSNum, osNumero: newOSNum,
+            DOCUMENTO: `BOLETO ${numP}/${totP} - OS ${newOSNum}`,
+            DESCRICAO: `OS #${newOSNum} - Parcela ${numP}/${totP} (${finalizedRow.PRODUTO || 'Óculos Completo'})`,
+            VALOR: valP,
+            DATA_VENCIMENTO: isoVenc, 'DATA VENCIMENTO': isoVenc, VENCIMENTO: isoVenc,
+            CLIENTE: pagadorName, 'NOME CLIENTE': pagadorName, NOME: pagadorName, PAGADOR: pagadorName, PAGADOR_NOME: pagadorName,
+            PAGADOR_CPF: pagadorCpf, CLIENTE_CPF: pagadorCpf, CPF: pagadorCpf,
+            PAGADOR_TIPO: isRespTit ? 'Responsável' : 'Cliente',
+            TITULAR_PARCELA: pagadorName, TITULAR_TIPO: isRespTit ? 'responsavel' : 'cliente',
+            CIDADE: storeUnit, LOJA: storeUnit, UNIDADE: storeUnit, MEIO_PAGAMENTO: 'Boleto'
+          };
+          effectiveReceber = effectiveReceber.map(r => (r === inv || (inv.id && r.id === inv.id)) ? updatedInv : r);
+          if (onUpdateRow) await onUpdateRow('CONTAS_RECEBER', inv, updatedInv).catch(() => {});
+        }
+        if (unpaidNew.length > pendingInvoices.length && onAddRow) {
+          for (let i = pendingInvoices.length; i < unpaidNew.length; i++) {
+            const np = unpaidNew[i];
+            const numP = np.numero || (i + 1);
+            const totP = np.totalParcelas || newParcelas.length;
+            const valP = typeof np.valor === 'number' ? formatMoney(np.valor) : String(np.valor || '0,00');
+            const isoVenc = toIsoVencDate(np.vencimento) || new Date().toISOString().split('T')[0];
+            const newInv = {
+              CLIENTE_ID: finalizedRow.CLIENTE_ID || currentClient?.id || '',
+              CLIENTE_CPF: pagadorCpf, CPF: pagadorCpf, CLIENTE: pagadorName, 'NOME CLIENTE': pagadorName, NOME: pagadorName,
+              PAGADOR: pagadorName, PAGADOR_NOME: pagadorName, PAGADOR_CPF: pagadorCpf,
+              PAGADOR_TIPO: isRespTit ? 'Responsável' : 'Cliente', TITULAR_PARCELA: pagadorName, TITULAR_TIPO: isRespTit ? 'responsavel' : 'cliente',
+              PACIENTE: finalizedRow.CLIENTE || currentClient?.['Nome Completo'] || '',
+              DESCRICAO: `OS #${newOSNum} - Parcela ${numP}/${totP} (${finalizedRow.PRODUTO || 'Óculos Completo'})`,
+              VENDA_OS: newOSNum, OS: newOSNum, 'OS DA VENDA': newOSNum, DOCUMENTO: `BOLETO ${numP}/${totP} - OS ${newOSNum}`,
+              VALOR: valP, DATA_VENCIMENTO: isoVenc, 'DATA VENCIMENTO': isoVenc, VENCIMENTO: isoVenc,
+              STATUS: 'Pendente', CIDADE: storeUnit, LOJA: storeUnit, UNIDADE: storeUnit, MEIO_PAGAMENTO: 'Boleto',
+              DATA_CADASTRO: new Date().toLocaleDateString('pt-BR')
+            };
+            effectiveReceber.push(newInv);
+            await onAddRow('CONTAS_RECEBER', newInv).catch(() => {});
+          }
+        }
+        if (pendingInvoices.length > unpaidNew.length && onDeleteRow) {
+          for (let i = unpaidNew.length; i < pendingInvoices.length; i++) {
+            const delInv = pendingInvoices[i];
+            effectiveReceber = effectiveReceber.filter(r => !(r === delInv || (delInv.id && r.id === delInv.id)));
+            await onDeleteRow('CONTAS_RECEBER', delInv).catch(() => {});
+          }
+        }
+        if (paidInvoices.length > 0 && isOSRenamed && onUpdateRow) {
+          for (const inv of paidInvoices) {
+            const updatedPaid = {
+              ...inv, OS: newOSNum, 'OS DA VENDA': newOSNum, VENDA_OS: newOSNum, osNumero: newOSNum,
+              DESCRICAO: String(inv.DESCRICAO || '').replace(new RegExp(osNum, 'gi'), newOSNum),
+              DOCUMENTO: String(inv.DOCUMENTO || '').replace(new RegExp(osNum, 'gi'), newOSNum)
+            };
+            effectiveReceber = effectiveReceber.map(r => (r === inv || (inv.id && r.id === inv.id)) ? updatedPaid : r);
+            await onUpdateRow('CONTAS_RECEBER', inv, updatedPaid).catch(() => {});
+          }
+        }
+      } else if (restVal <= 0 && pendingInvoices.length > 0 && onDeleteRow) {
+        for (const pend of pendingInvoices) {
+          effectiveReceber = effectiveReceber.filter(r => !(r === pend || (pend.id && r.id === pend.id)));
+          await onDeleteRow('CONTAS_RECEBER', pend).catch(() => {});
+        }
+      } else if (linkedInvoices.length > 0 && onUpdateRow) {
+        for (const inv of linkedInvoices) {
+          const isSinglePending = pendingInvoices.length === 1 && inv === pendingInvoices[0] && restVal > 0;
+          const updatedInv = {
+            ...inv,
+            ...(isOSRenamed ? {
+              OS: newOSNum, 'OS DA VENDA': newOSNum, VENDA_OS: newOSNum, osNumero: newOSNum,
+              DESCRICAO: String(inv.DESCRICAO || '').replace(new RegExp(osNum, 'gi'), newOSNum),
+              DOCUMENTO: String(inv.DOCUMENTO || '').replace(new RegExp(osNum, 'gi'), newOSNum)
+            } : {}),
+            ...(isSinglePending ? {
+              VALOR: formatMoney(restVal),
+              ...(finalizedRow.FORMA_RESTANTE ? { MEIO_PAGAMENTO: finalizedRow.FORMA_RESTANTE } : {})
+            } : {}),
+            CLIENTE: pagadorName, 'NOME CLIENTE': pagadorName, NOME: pagadorName, PAGADOR: pagadorName, PAGADOR_NOME: pagadorName,
+            PAGADOR_CPF: pagadorCpf, CLIENTE_CPF: pagadorCpf, CPF: pagadorCpf,
+            CIDADE: storeUnit, LOJA: storeUnit, UNIDADE: storeUnit
+          };
+          effectiveReceber = effectiveReceber.map(r => (r === inv || (inv.id && r.id === inv.id)) ? updatedInv : r);
+          await onUpdateRow('CONTAS_RECEBER', inv, updatedInv).catch(() => {});
+        }
+      }
+
+      // Recalcula o Valor Devido real do cliente com base em effectiveReceber pós-mutações
+      if (currentClient && onUpdateRow) {
+        const clientOpenInvoices = effectiveReceber.filter(r => {
+          const matchCli = (currentClient.id && r.CLIENTE_ID === currentClient.id) ||
+            (currentClient['CPF / CNPJ'] && (r.CPF === currentClient['CPF / CNPJ'] || r.CLIENTE_CPF === currentClient['CPF / CNPJ'])) ||
+            (currentClient['Nome Completo'] && (r.CLIENTE === currentClient['Nome Completo'] || r.NOME === currentClient['Nome Completo']));
+          return matchCli && isInvOpen(r);
+        });
+        const newDebt = clientOpenInvoices.reduce((sum, inv) => sum + parseCurrency(inv.VALOR), 0);
+        const updatedClient = {
+          ...currentClient,
+          'Valor Devido': formatMoney(newDebt),
+          'Status de Pagamento': newDebt === 0 ? 'Em dia' : currentClient['Status de Pagamento']
+        };
+        try {
+          await onUpdateRow('CLIENTES_CADASTRADOS', currentClient, updatedClient);
+          setCurrentClient(updatedClient);
+          if (onUpdateClient) onUpdateClient({ oldRow: currentClient, newRow: updatedClient });
+        } catch (debtErr) {
+          console.warn('Erro ao atualizar débito do cliente na edição da OS:', debtErr);
+        }
+      }
+    }
+
     if (onUpdateRow && editingOS) {
       const fullData = data && Object.keys(data).length > 0 ? data : {
         Registro_Vendas: clientHistory,
@@ -246,7 +397,7 @@ const ClientProfileModal = ({
       };
       // 🛡️ skipSalesUpdate: true impede que syncOSPaymentDate sobrescreva a OS recém-salva com o closure antigo de clientHistory!
       await syncOSPaymentDate({
-        osNumber: finalizedRow['OS DA VENDA'] || finalizedRow['OS'],
+        osNumber: newOSNum || osNum,
         saleRow: finalizedRow,
         newDate: finalizedRow['DATA DA VENDA'] || finalizedRow['DATA'],
         newTime: finalizedRow.hora || finalizedRow.HORA,
@@ -254,10 +405,20 @@ const ClientProfileModal = ({
         onUpdateRow,
         skipSalesUpdate: true
       });
+      if (isOSRenamed && osNum) {
+        await syncOSPaymentDate({
+          osNumber: osNum,
+          saleRow: finalizedRow,
+          newDate: finalizedRow['DATA DA VENDA'] || finalizedRow['DATA'],
+          newTime: finalizedRow.hora || finalizedRow.HORA,
+          data: fullData,
+          onUpdateRow,
+          skipSalesUpdate: true
+        });
+      }
 
       // 🛡️ Sincronização completa no FLUXO_CAIXA (valor, formaPagamento, paymentSplits, loja, nº OS, motivo, detalhes e cortesia)
       const fluxoList = Array.isArray(fullData['FLUXO_CAIXA']) ? fullData['FLUXO_CAIXA'] : [];
-      const newOSNum = String(finalizedRow['OS DA VENDA'] || finalizedRow['OS'] || finalizedRow.numeroOS || '').trim();
       const matchingCash = fluxoList.filter(m =>
         isCashMovementMatchingOS(m, {
           saleId: editingOS?.id || finalizedRow?.id || '',
@@ -628,20 +789,23 @@ const ClientProfileModal = ({
     let totalRecebidoReal = 0;
     let hasOverdue = false;
     let hasPending = false;
-    const todayStr = new Date().toISOString().split('T')[0];
+    const nowL = new Date();
+    const todayStr = `${nowL.getFullYear()}-${String(nowL.getMonth() + 1).padStart(2, '0')}-${String(nowL.getDate()).padStart(2, '0')}`;
 
     clientErpInvoices.forEach(inv => {
       const val = parseCurrency(inv.VALOR || inv.valor || 0);
-      const st = String(inv.STATUS || inv.status || 'Pendente').trim();
-      const isPaid = st === 'Recebido' || st === 'Pago';
-      const dtVenc = String(inv.DATA_VENCIMENTO || inv['DATA VENCIMENTO'] || inv.VENCIMENTO || '');
+      const stNorm = String(inv.STATUS || inv.status || 'Pendente').trim().toLowerCase();
+      const isPaid = stNorm === 'recebido' || stNorm === 'pago';
+      const isInactive = stNorm === 'cancelado' || stNorm === 'reparcelado' || stNorm === 'liquidado' || stNorm === 'substituido';
+      const rawDtVenc = String(inv.DATA_VENCIMENTO || inv['DATA VENCIMENTO'] || inv.VENCIMENTO || '').trim();
+      const isoDtVenc = /^\d{2}\/\d{2}\/\d{4}$/.test(rawDtVenc) ? rawDtVenc.split('/').reverse().join('-') : rawDtVenc.slice(0, 10);
 
       if (isPaid) {
         totalRecebidoReal += val;
-      } else {
+      } else if (!isInactive) {
         saldoDevedorReal += val;
         hasPending = true;
-        if (dtVenc && dtVenc < todayStr) {
+        if (isoDtVenc && isoDtVenc < todayStr) {
           hasOverdue = true;
         }
       }
@@ -653,7 +817,9 @@ const ClientProfileModal = ({
 
     let statusReal = 'Em dia';
     if (saldoDevedorReal > 0) {
-      statusReal = hasOverdue ? 'Inadimplente' : 'Pendente';
+      statusReal = hasOverdue ? 'Inadimplente' : (clientErpInvoices.length === 0 && currentClient?.['Status de Pagamento'] === 'Inadimplente' ? 'Inadimplente' : 'Pendente');
+    } else if (clientErpInvoices.length === 0 && currentClient?.['Status de Pagamento'] === 'Inadimplente') {
+      statusReal = 'Inadimplente';
     }
 
     return {
@@ -733,20 +899,21 @@ const ClientProfileModal = ({
 
   // 🧾 Imprime o Recibo Oficial A4 de uma Venda / Compra do Histórico
   const handlePrintPurchaseReceipt = (compra) => {
-    const valTotal = parseCurrency(compra['VALOR TOTAL'] || compra['VALOR'] || compra['VALOR DA VENDA'] || 0);
-    const valEntrada = parseCurrency(compra['VALOR ENTRADA'] || compra['SINAL'] || 0);
+    const resolvedFin = resolveOSFinancials(compra, currentClient);
+    const valEntrada = resolvedFin.entradaNum;
+    const valRestante = resolvedFin.restanteNum;
     const osNum = String(compra['OS DA VENDA'] || compra['OS'] || compra['VENDA_OS'] || '').replace(/^#/, '');
     const forma = compra['FORMAS_PAGAMENTO'] || compra['FORMA_PAGTO'] || compra['MEIO_PAGAMENTO'] || compra['FORMA DE PAGAMENTO'] || 'Dinheiro';
     const dataCompra = compra['DATA  DA VENDA'] || compra['DATA DA VENDA'] || compra['DATA'] || compra['data_venda'] || new Date().toLocaleDateString('pt-BR');
     
     const payload = buildGeneralPaymentReceiptPayload({
-      amount: valEntrada > 0 ? valEntrada : valTotal,
+      amount: valEntrada,
       osNumero: osNum,
       paymentDate: dataCompra,
       paymentMethod: forma,
       clientData: currentClient,
       currentUser,
-      saldoRestante: Math.max(0, valTotal - valEntrada)
+      saldoRestante: valRestante
     });
     setPrintReparcelamentoReceiptData(payload);
     setTimeout(() => {
@@ -947,8 +1114,11 @@ const ClientProfileModal = ({
   };
 
   const handleSettleSingleInvoice = (inv) => {
+    const n = new Date();
     setSettleModalInvoice(inv);
-    setSettlePaymentDate(new Date().toISOString().split('T')[0]);
+    setSettlePaymentDate(`${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`);
+    const existingMethod = String(inv?.MEIO_PAGAMENTO || inv?.FORMA_PAGAMENTO || '').trim();
+    setSettlePaymentMethod(existingMethod && !/boleto|carn[eê]/i.test(existingMethod) ? existingMethod : 'Dinheiro');
     setSettleCountInCash(true);
   };
 
@@ -958,12 +1128,13 @@ const ClientProfileModal = ({
     const inv = settleModalInvoice;
     const val = parseCurrency(inv.VALOR || inv.valor);
     const osNum = inv.VENDA_OS || inv.OS || inv.venda_os || '';
+    const effectiveMethod = settlePaymentMethod || 'Dinheiro';
 
     try {
       if (onRegisterPayment) {
         onRegisterPayment(val, osNum, inv, {
           paymentDate: settlePaymentDate,
-          paymentMethod: inv.MEIO_PAGAMENTO || inv.FORMA_PAGAMENTO || 'Boleto',
+          paymentMethod: effectiveMethod,
           countInCash: settleCountInCash
         });
         const currentDebt = parseCurrency(currentClient?.['Valor Devido']);
@@ -976,8 +1147,13 @@ const ClientProfileModal = ({
         }));
       } else {
         // (a) update installment in CONTAS_RECEBER to STATUS: 'Recebido' e sincroniza no FLUXO_CAIXA apenas se settleCountInCash for true
+        const invWithMethod = {
+          ...inv,
+          MEIO_PAGAMENTO: effectiveMethod,
+          FORMA_PAGAMENTO: effectiveMethod
+        };
         await syncInstallmentPaymentDate({
-          installmentRow: inv,
+          installmentRow: invWithMethod,
           newPaymentDate: settlePaymentDate || new Date().toISOString().split('T')[0],
           data,
           onUpdateRow,
@@ -1062,9 +1238,12 @@ const ClientProfileModal = ({
   const handleStatusToggle = () => {
     const currentStatus = realFinancials.statusReal || currentClient['Status de Pagamento'] || 'Em dia';
     const newStatus = currentStatus === 'Em dia' ? 'Inadimplente' : 'Em dia';
+    if (onUpdateStatus) {
+      onUpdateStatus(newStatus);
+      return;
+    }
     const updated = { ...currentClient, 'Status de Pagamento': newStatus };
     setCurrentClient(updated);
-    if (onUpdateStatus) onUpdateStatus(newStatus);
     if (onUpdateClient) onUpdateClient({ oldRow: currentClient, newRow: updated });
   };
 
@@ -1108,6 +1287,17 @@ const ClientProfileModal = ({
     const trimmedName = String(editFormData['Nome Completo'] || '').trim();
     if (!trimmedName) {
       alert('Informe o Nome Completo do cliente antes de salvar.');
+      return;
+    }
+
+    const cliCpfDigits = String(editFormData['CPF / CNPJ'] || '').replace(/\D/g, '');
+    if (cliCpfDigits.length > 0 && cliCpfDigits.length !== 11 && cliCpfDigits.length !== 14) {
+      alert('CPF/CNPJ do cliente incompleto. Informe 11 dígitos (CPF) ou 14 dígitos (CNPJ), ou deixe em branco.');
+      return;
+    }
+    const respCpfDigits = String(editFormData['Responsável CPF'] || '').replace(/\D/g, '');
+    if (respCpfDigits.length > 0 && respCpfDigits.length !== 11 && respCpfDigits.length !== 14) {
+      alert('CPF/CNPJ do Responsável incompleto. Informe 11 dígitos (CPF) ou 14 dígitos (CNPJ), ou deixe em branco.');
       return;
     }
 
@@ -1652,6 +1842,94 @@ const ClientProfileModal = ({
                         />
                       </div>
                       <div className="space-y-1.5">
+                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Data de Nascimento (Responsável)</label>
+                        <input
+                          type="date"
+                          name="Responsável Data de Nascimento"
+                          value={editFormData['Responsável Data de Nascimento'] || ''}
+                          onChange={handleEditChange}
+                          className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500/50"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">RG do Responsável</label>
+                        <input
+                          type="text"
+                          name="Responsável RG"
+                          value={editFormData['Responsável RG'] || ''}
+                          onChange={handleEditChange}
+                          placeholder="00.000.000-0"
+                          className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500/50"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">CEP (Responsável)</label>
+                        <input
+                          type="text"
+                          name="Responsável CEP"
+                          value={editFormData['Responsável CEP'] || ''}
+                          onChange={handleEditChange}
+                          placeholder="00000-000"
+                          className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500/50"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Rua / Logradouro (Responsável)</label>
+                        <input
+                          type="text"
+                          name="Responsável Rua"
+                          value={editFormData['Responsável Rua'] || ''}
+                          onChange={handleEditChange}
+                          placeholder="Endereço do Responsável"
+                          className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500/50"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Número (Responsável)</label>
+                        <input
+                          type="text"
+                          name="Responsável Número"
+                          value={editFormData['Responsável Número'] || ''}
+                          onChange={handleEditChange}
+                          placeholder="Nº"
+                          className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500/50"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Bairro (Responsável)</label>
+                        <input
+                          type="text"
+                          name="Responsável Bairro"
+                          value={editFormData['Responsável Bairro'] || ''}
+                          onChange={handleEditChange}
+                          placeholder="Bairro"
+                          className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500/50"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Cidade (Responsável)</label>
+                        <input
+                          type="text"
+                          name="Responsável Cidade"
+                          value={editFormData['Responsável Cidade'] || ''}
+                          onChange={handleEditChange}
+                          placeholder="Cidade"
+                          className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500/50"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] font-black uppercase tracking-widest text-slate-400">Estado / UF (Responsável)</label>
+                        <input
+                          type="text"
+                          name="Responsável Estado"
+                          value={editFormData['Responsável Estado'] || ''}
+                          onChange={handleEditChange}
+                          placeholder="SP"
+                          maxLength={2}
+                          className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white uppercase focus:outline-none focus:border-sky-500/50"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
                         <label className="text-[10px] font-black uppercase tracking-widest text-slate-400 flex items-center gap-1">
                           <InstagramIcon size={12} className="text-pink-400" /> Resp. Instagram
                         </label>
@@ -1820,6 +2098,7 @@ const ClientProfileModal = ({
                           className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500/50"
                         >
                           <option value="Em dia">✅ Em dia</option>
+                          <option value="Pendente">🕒 Pendente</option>
                           <option value="Inadimplente">⚠️ Inadimplente</option>
                         </select>
                       </div>
@@ -2390,8 +2669,8 @@ const ClientProfileModal = ({
                                         ...compra,
                                         raw: compra,
                                         numeroOS: compra['OS DA VENDA'] || compra['OS'] || compra['VENDA_OS'],
-                                        selectedCity: compra['CIDADE'] || compra['UNIDADE'] || currentClient['Cidade'] || 'Central',
-                                        unidade: compra['CIDADE'] || compra['UNIDADE'] || currentClient['Cidade'] || 'Central',
+                                        selectedCity: resolveOSUnit(compra, currentClient),
+                                        unidade: resolveOSUnit(compra, currentClient),
                                         medico: compra['MEDICO'] || '',
                                         lente: compra['LENTE'] || '',
                                         armacao: compra['ARMAÇÃO'] || '',
@@ -2427,7 +2706,7 @@ const ClientProfileModal = ({
                                         aro: compra['ARO'] || compra['aro'] || '',
                                         itens: compItens,
                                         ITENS_JSON: compra.ITENS_JSON || JSON.stringify(compItens),
-                                        observacoes: compra['OBSERVACOES'] || '',
+                                        observacoes: compra['OBSERVACOES'] || compra['OBS'] || compra['Observações'] || compra.observacoes || '',
                                         odEsf: compra['OD_ESF'] || compra['odEsf'] || '',
                                         odCil: compra['OD_CIL'] || compra['odCil'] || '',
                                         odEixo: compra['OD_EIXO'] || compra['odEixo'] || '',
@@ -3020,6 +3299,9 @@ const ClientProfileModal = ({
         row={receiptModalInvoice}
         onSave={async ({ comprovante, nomeArquivo, dataAnexo, markAsPaid }) => {
           if (onUpdateRow && receiptModalInvoice) {
+            const nowL = new Date();
+            const todayIsoL = `${nowL.getFullYear()}-${String(nowL.getMonth() + 1).padStart(2, '0')}-${String(nowL.getDate()).padStart(2, '0')}`;
+            const wasAlreadyPaid = ['recebido', 'pago'].includes(String(receiptModalInvoice.STATUS || receiptModalInvoice.status || '').trim().toLowerCase());
             const updated = {
               ...receiptModalInvoice,
               COMPROVANTE: comprovante,
@@ -3029,9 +3311,40 @@ const ClientProfileModal = ({
               RECIBO_PAGAMENTO: comprovante,
               DATA_COMPROVANTE: dataAnexo,
               NOME_COMPROVANTE: nomeArquivo,
-              ...(markAsPaid ? { STATUS: 'Recebido', status: 'Recebido', DATA_RECEBIMENTO: new Date().toLocaleDateString('pt-BR') } : {})
+              ...(markAsPaid ? { STATUS: 'Recebido', status: 'Recebido', DATA_RECEBIMENTO: todayIsoL, DATA_PAGAMENTO: todayIsoL } : {})
             };
             await onUpdateRow('CONTAS_RECEBER', receiptModalInvoice, updated);
+            if (markAsPaid && !wasAlreadyPaid) {
+              const valInv = parseCurrency(receiptModalInvoice.VALOR || receiptModalInvoice.valor);
+              if (onRegisterPayment) {
+                onRegisterPayment(valInv, receiptModalInvoice.VENDA_OS || receiptModalInvoice.OS || '', updated, {
+                  paymentDate: todayIsoL,
+                  paymentMethod: receiptModalInvoice.MEIO_PAGAMENTO || 'PIX',
+                  countInCash: true
+                });
+              } else {
+                await syncInstallmentPaymentDate({
+                  installmentRow: updated,
+                  newPaymentDate: todayIsoL,
+                  data,
+                  onUpdateRow,
+                  onAddRow,
+                  currentUser,
+                  contarNoCaixa: true,
+                  skipInstallmentUpdate: true
+                });
+                const curDebt = parseCurrency(currentClient?.['Valor Devido']);
+                const nextDebt = Math.max(0, curDebt - valInv);
+                const updCli = {
+                  ...currentClient,
+                  'Valor Devido': nextDebt.toFixed(2).replace('.', ','),
+                  'Status de Pagamento': nextDebt <= 0 ? 'Em dia' : currentClient?.['Status de Pagamento']
+                };
+                setCurrentClient(updCli);
+                if (onUpdateClient) onUpdateClient({ oldRow: currentClient, newRow: updCli });
+                else onUpdateRow('CLIENTES_CADASTRADOS', currentClient, updCli);
+              }
+            }
             setReceiptModalInvoice(updated);
           }
         }}
@@ -3104,16 +3417,34 @@ const ClientProfileModal = ({
                 )}
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-black uppercase tracking-wider text-slate-300">
-                  Data Efetiva do Pagamento
-                </label>
-                <input
-                  type="date"
-                  value={settlePaymentDate}
-                  onChange={(e) => setSettlePaymentDate(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-black uppercase tracking-wider text-slate-300">
+                    Data Efetiva do Pagamento
+                  </label>
+                  <input
+                    type="date"
+                    value={settlePaymentDate}
+                    onChange={(e) => setSettlePaymentDate(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-black uppercase tracking-wider text-slate-300">
+                    Forma de Recebimento
+                  </label>
+                  <select
+                    value={settlePaymentMethod}
+                    onChange={(e) => setSettlePaymentMethod(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white font-bold focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="Dinheiro">💵 Dinheiro</option>
+                    <option value="PIX">⚡ PIX</option>
+                    <option value="Cartão de Débito">💳 Cartão de Débito</option>
+                    <option value="Cartão de Crédito">💳 Cartão de Crédito</option>
+                    <option value="Boleto">📄 Boleto / Carnê</option>
+                  </select>
+                </div>
               </div>
 
               {/* Opção para Contar no Caixa ou Não */}

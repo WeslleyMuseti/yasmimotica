@@ -934,28 +934,44 @@ const ErpOptica = ({
     } else if (activeTab === 'pagar') {
       const valPagar = parseCurrency(pagarForm.VALOR);
       const pagarStatus = (pagarForm.STATUS || 'Pendente').trim().toLowerCase();
+      const newBillId = `pagar_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+      const nowLocal = new Date();
+      const rawPayDt = pagarForm.DATA_PAGAMENTO || '';
+      const isoPayDt = /^\d{4}-\d{2}-\d{2}/.test(rawPayDt) ? rawPayDt.slice(0, 10) : `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+      const [py, pm, pd] = isoPayDt.split('-').map(Number);
+      const payDtObj = new Date(py, pm - 1, pd, nowLocal.getHours(), nowLocal.getMinutes(), 0);
+      const payBrStr = `${String(pd).padStart(2, '0')}/${String(pm).padStart(2, '0')}/${py}`;
+      const payTimeStr = `${String(nowLocal.getHours()).padStart(2, '0')}:${String(nowLocal.getMinutes()).padStart(2, '0')}`;
       onAddRow('CONTAS_PAGAR', {
         ...pagarForm,
+        id: newBillId,
         VALOR: valPagar.toFixed(2).replace('.', ','),
-        DATA_CADASTRO: new Date().toLocaleDateString('pt-BR')
+        DATA_CADASTRO: nowLocal.toLocaleDateString('pt-BR')
       });
       if (['pago', 'liquidado', 'recebido'].includes(pagarStatus) && onAddRow) {
         onAddRow('FLUXO_CAIXA', {
           id: `mov_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+          contaPagarId: newBillId,
+          billId: newBillId,
           tipo: 'SAÍDA',
-          dataHora: new Date().toISOString(),
-          data: new Date().toLocaleDateString('pt-BR'),
-          unidade: defaultFormCity || 'Cajati',
+          dataHora: payDtObj.toISOString(),
+          DATA_HORA: `${payBrStr} às ${payTimeStr}`,
+          timestamp: payDtObj.getTime(),
+          data: payBrStr,
+          DATA: payBrStr,
+          hora: payTimeStr,
+          HORA: payTimeStr,
+          unidade: pagarForm.CIDADE || defaultFormCity || 'Cajati',
           operador: currentUser?.username || 'ERP',
           valor: valPagar,
-          formaPagamento: 'DINHEIRO',
+          formaPagamento: pagarForm.MEIO_PAGAMENTO || 'DINHEIRO',
           motivo: `Pagamento Despesa - ${pagarForm.FORNECEDOR || 'Fornecedor'}`,
           detalhes: pagarForm.DESCRICAO || 'Pagamento de Despesa'
         });
       }
       setPagarForm({
         DESCRICAO: '', CATEGORIA: 'Fornecedores', VALOR: '',
-        DATA_VENCIMENTO: new Date().toISOString().split('T')[0],
+        DATA_VENCIMENTO: `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`,
         DATA_PAGAMENTO: '', STATUS: 'Pendente', FORNECEDOR: '', OBSERVACOES: ''
       });
       setSuccessMsg('Conta a pagar registrada no financeiro!');
@@ -976,34 +992,52 @@ const ErpOptica = ({
 
       const clientId = matchedClient?.id || matchedClient?.['_id'] || receberForm.CLIENTE_ID || '';
       const clientCpf = matchedClient?.['CPF / CNPJ'] || matchedClient?.['CPF'] || receberForm.CLIENTE_CPF || receberForm.CPF || '';
+      const newRecId = `rec_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
+      const nowLocalRec = new Date();
+      const rawRecDt = receberForm.DATA_RECEBIMENTO || receberForm.DATA_PAGAMENTO || '';
+      const isoRecDt = /^\d{4}-\d{2}-\d{2}/.test(rawRecDt) ? rawRecDt.slice(0, 10) : `${nowLocalRec.getFullYear()}-${String(nowLocalRec.getMonth() + 1).padStart(2, '0')}-${String(nowLocalRec.getDate()).padStart(2, '0')}`;
+      const [ry, rm, rd] = isoRecDt.split('-').map(Number);
+      const recDtObj = new Date(ry, rm - 1, rd, nowLocalRec.getHours(), nowLocalRec.getMinutes(), 0);
+      const recBrStr = `${String(rd).padStart(2, '0')}/${String(rm).padStart(2, '0')}/${ry}`;
+      const recTimeStr = `${String(nowLocalRec.getHours()).padStart(2, '0')}:${String(nowLocalRec.getMinutes()).padStart(2, '0')}`;
 
       onAddRow('CONTAS_RECEBER', {
         ...receberForm,
+        id: newRecId,
         CLIENTE_ID: clientId,
         CLIENTE_CPF: clientCpf,
         CPF: clientCpf,
         CLIENTE: receivingName,
         NOME: receivingName,
         VALOR: valorNum.toFixed(2).replace('.', ','),
-        DATA_CADASTRO: new Date().toLocaleDateString('pt-BR')
+        DATA_CADASTRO: nowLocalRec.toLocaleDateString('pt-BR')
       });
 
       const statusConta = (receberForm.STATUS || 'Pendente').trim();
       const statusContaNorm = statusConta.toLowerCase();
 
-      // Se cadastrada já como Recebido/Pago, registrar no FLUXO_CAIXA
+      // Se cadastrada já como Recebido/Pago, registrar no FLUXO_CAIXA respeitando data retroativa e vinculando installmentId
       if (['recebido', 'pago', 'liquidado'].includes(statusContaNorm) && onAddRow) {
         onAddRow('FLUXO_CAIXA', {
           id: `mov_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+          installmentId: newRecId,
+          parcelaId: newRecId,
+          osNumero: receberForm.VENDA_OS || receberForm.OS || '',
           tipo: 'RECEBIMENTO',
-          dataHora: new Date().toISOString(),
-          data: new Date().toLocaleDateString('pt-BR'),
-          unidade: defaultFormCity || 'Cajati',
+          dataHora: recDtObj.toISOString(),
+          DATA_HORA: `${recBrStr} às ${recTimeStr}`,
+          timestamp: recDtObj.getTime(),
+          data: recBrStr,
+          DATA: recBrStr,
+          hora: recTimeStr,
+          HORA: recTimeStr,
+          unidade: receberForm.CIDADE || defaultFormCity || 'Cajati',
           operador: currentUser?.username || 'ERP',
           valor: valorNum,
           formaPagamento: receberForm.MEIO_PAGAMENTO || 'DINHEIRO',
           motivo: `Recebimento ERP - ${receivingName || 'Cliente'}`,
           detalhes: receberForm.DESCRICAO || 'Recebimento de Conta',
+          cliente: receivingName || 'Cliente',
           CLIENTE_ID: clientId,
           CLIENTE_CPF: clientCpf,
           CPF: clientCpf
@@ -1138,15 +1172,25 @@ const ErpOptica = ({
         const newFormaRestante = numNewParc > 0
           ? (numNewParc > 1 ? `Boleto (${numNewParc}x)` : 'Boleto')
           : '';
+        let parsedUpdatedParcelas = [];
+        try {
+          if (Array.isArray(payload.updatedParcelas)) parsedUpdatedParcelas = payload.updatedParcelas;
+          else if (typeof payload.updatedParcelasJson === 'string') parsedUpdatedParcelas = JSON.parse(payload.updatedParcelasJson);
+        } catch (_) { parsedUpdatedParcelas = []; }
+        const restFormatted = Number(payload.totalNovoParcelado || 0).toFixed(2).replace('.', ',');
         const updatedSale = {
           ...matchedSale,
           FORMA_PAGAMENTO: numNewParc > 0 ? 'Boleto' : (payload.entradaMeioPagamento || matchedSale.FORMA_PAGAMENTO || 'Boleto'),
+          FORMAS_PAGAMENTO: numNewParc > 0 ? `📄 Boleto (${numNewParc}x): R$ ${restFormatted}` : (payload.entradaMeioPagamento || matchedSale.FORMAS_PAGAMENTO || 'Boleto'),
+          FORMA_PAGTO: numNewParc > 0 ? `📄 Boleto (${numNewParc}x): R$ ${restFormatted}` : (payload.entradaMeioPagamento || matchedSale.FORMA_PAGTO || 'Boleto'),
           'FORMA DE PAGAMENTO': numNewParc > 0 ? 'Boleto' : (payload.entradaMeioPagamento || matchedSale['FORMA DE PAGAMENTO'] || 'Boleto'),
           FORMA_RESTANTE: newFormaRestante,
           formaPagamentoRestante: newFormaRestante,
-          PARCELAS: String(numNewParc || 1),
-          RESTANTE: Number(payload.totalNovoParcelado || 0).toFixed(2).replace('.', ','),
-          PARCELAS_JSON: payload.updatedParcelasJson || matchedSale.PARCELAS_JSON,
+          PARCELAS: String(numNewParc || 0),
+          RESTANTE: restFormatted,
+          restante: restFormatted,
+          parcelas: parsedUpdatedParcelas,
+          PARCELAS_JSON: payload.updatedParcelasJson || JSON.stringify(parsedUpdatedParcelas),
           OBSERVACOES_FINANCEIRO: numNewParc > 0
             ? `Reparcelado em ${new Date().toLocaleDateString('pt-BR')} (${numNewParc}x Boleto)`
             : `Quitado integralmente em renegociação de OS em ${new Date().toLocaleDateString('pt-BR')}`
@@ -1197,96 +1241,219 @@ const ErpOptica = ({
     setTimeout(() => setSuccessMsg(''), 5000);
   };
 
-  const handleRowUpdateWithSync = (sheetName, oldRow, newRow) => {
-    onUpdateRow(sheetName, oldRow, newRow);
+  const isOpenReceberStatus = (st) => {
+    const norm = String(st || 'Pendente').trim().toLowerCase();
+    return !['recebido', 'pago', 'liquidado', 'cancelado', 'reparcelado', 'substituido'].includes(norm);
+  };
 
-    // Se editarmos/baixarmos uma Conta a Receber no ERP, sincroniza o saldo com a tabela de Clientes por ID/CPF único!
+  const syncClientDebtFromReceberList = (targetRow, updatedReceberList) => {
+    if (!clientsData || clientsData.length === 0 || !onUpdateRow) return;
+    const rowClientId = targetRow.CLIENTE_ID || targetRow.cliente_id;
+    const rowCpf = targetRow.CLIENTE_CPF || targetRow.CPF || targetRow.cpf || '';
+    const clienteNome = (targetRow.CLIENTE || targetRow.cliente || targetRow.NOME || '').trim();
+    const matchedClient = clientsData.find(c => isSameClient(c, {
+      id: rowClientId,
+      CLIENTE_ID: rowClientId,
+      'CPF / CNPJ': rowCpf,
+      CPF: rowCpf,
+      'Nome Completo': clienteNome,
+      NOME: clienteNome,
+      CLIENTE: clienteNome
+    }));
+    if (!matchedClient) return;
+
+    const openInvoices = (updatedReceberList || []).filter(r =>
+      r && isSameClient(matchedClient, r) && isOpenReceberStatus(r.STATUS || r.status)
+    );
+    const totalOpen = openInvoices.reduce((acc, r) => acc + parseCurrency(r.VALOR || r.valor || 0), 0);
+    const nowL = new Date();
+    const todayLocalIso = `${nowL.getFullYear()}-${String(nowL.getMonth() + 1).padStart(2, '0')}-${String(nowL.getDate()).padStart(2, '0')}`;
+    const hasOverdue = openInvoices.some(r => {
+      const isoV = normalizeInstallmentDateIso(r.DATA_VENCIMENTO || r['DATA VENCIMENTO'] || r.VENCIMENTO || '');
+      return isoV && isoV < todayLocalIso;
+    });
+    const sortedDueDates = openInvoices
+      .map(r => normalizeInstallmentDateIso(r.DATA_VENCIMENTO || r['DATA VENCIMENTO'] || r.VENCIMENTO || ''))
+      .filter(Boolean)
+      .sort();
+    const nextStatus = totalOpen <= 0 ? 'Em dia' : (hasOverdue ? 'Inadimplente' : 'Pendente');
+
+    onUpdateRow('CLIENTES_CADASTRADOS', matchedClient, {
+      ...matchedClient,
+      'Valor Devido': totalOpen > 0 ? totalOpen.toFixed(2).replace('.', ',') : '0,00',
+      'Status de Pagamento': nextStatus,
+      'Data de Vencimento': sortedDueDates[0] || (totalOpen <= 0 ? '' : (matchedClient['Data de Vencimento'] || ''))
+    });
+  };
+
+  const findLinkedCashForReceber = (row) => {
+    const fluxo = Array.isArray(data?.['FLUXO_CAIXA']) ? data['FLUXO_CAIXA'] : [];
+    const targetId = row?.id || row?._id || '';
+    const targetOS = String(row?.VENDA_OS || row?.OS || '').replace(/^#/, '').trim().toLowerCase();
+    const targetDoc = String(row?.DOCUMENTO || '').trim().toLowerCase();
+    return fluxo.filter(m => {
+      if (!m || String(m.tipo || m.TIPO || '').toUpperCase() !== 'RECEBIMENTO') return false;
+      if (targetId && (m.installmentId === targetId || m.parcelaId === targetId)) return true;
+      if (targetOS && targetDoc) {
+        const mOs = String(m.osNumero || m.OS || '').replace(/^#/, '').trim().toLowerCase();
+        const mDet = String(m.detalhes || m.motivo || '').toLowerCase();
+        if (mOs === targetOS && mDet.includes(targetDoc)) return true;
+      }
+      return false;
+    });
+  };
+
+  const findLinkedCashForPagar = (row) => {
+    const fluxo = Array.isArray(data?.['FLUXO_CAIXA']) ? data['FLUXO_CAIXA'] : [];
+    const targetId = row?.id || row?._id || '';
+    const targetDesc = String(row?.DESCRICAO || row?.descricao || '').trim().toLowerCase();
+    const targetForn = String(row?.FORNECEDOR || row?.fornecedor || '').trim().toLowerCase();
+    return fluxo.filter(m => {
+      if (!m) return false;
+      const t = String(m.tipo || m.TIPO || '').toUpperCase();
+      if (t !== 'SAÍDA' && t !== 'SAIDA' && t !== 'PAGAMENTO') return false;
+      if (targetId && (m.contaPagarId === targetId || m.billId === targetId)) return true;
+      if (targetDesc && targetForn) {
+        const mMot = String(m.motivo || '').toLowerCase();
+        const mDet = String(m.detalhes || '').toLowerCase();
+        if (mMot.includes(targetForn) && mDet.includes(targetDesc)) return true;
+      }
+      return false;
+    });
+  };
+
+  const handleRowDeleteWithSync = async (sheetName, rowToDelete) => {
+    if (!onDeleteRow || !rowToDelete) return;
+    await onDeleteRow(sheetName, rowToDelete);
+
     if (sheetName === 'CONTAS_RECEBER') {
-      const oldStatus = (oldRow.STATUS || oldRow.status || '').trim();
-      const newStatus = (newRow.STATUS || newRow.status || '').trim();
-      const oldStatusNorm = oldStatus.toLowerCase();
-      const newStatusNorm = newStatus.toLowerCase();
+      const remainingReceber = (data?.['CONTAS_RECEBER'] || []).filter(r => !(r === rowToDelete || (rowToDelete.id && r?.id === rowToDelete.id)));
+      syncClientDebtFromReceberList(rowToDelete, remainingReceber);
+      const linkedCash = findLinkedCashForReceber(rowToDelete);
+      for (const m of linkedCash) {
+        await onDeleteRow('FLUXO_CAIXA', m).catch(() => {});
+      }
+    } else if (sheetName === 'CONTAS_PAGAR') {
+      const linkedCash = findLinkedCashForPagar(rowToDelete);
+      for (const m of linkedCash) {
+        await onDeleteRow('FLUXO_CAIXA', m).catch(() => {});
+      }
+    }
+  };
+
+  const handleRowUpdateWithSync = async (sheetName, oldRow, newRow) => {
+    if (sheetName === 'CONTAS_RECEBER') {
+      const oldStatusNorm = (oldRow.STATUS || oldRow.status || '').trim().toLowerCase();
+      const newStatusNorm = (newRow.STATUS || newRow.status || '').trim().toLowerCase();
+      const wasPaid = ['recebido', 'pago', 'liquidado'].includes(oldStatusNorm);
+      const isPaid = ['recebido', 'pago', 'liquidado'].includes(newStatusNorm);
+      const isPaidNow = !wasPaid && isPaid;
+      const isReopened = wasPaid && !isPaid;
       const valorRow = parseCurrency(newRow.VALOR || newRow.valor || oldRow.VALOR || oldRow.valor);
-      const isPaidNow = (!['recebido', 'pago', 'liquidado'].includes(oldStatusNorm)) &&
-                        (['recebido', 'pago', 'liquidado'].includes(newStatusNorm));
 
-      // 🛡️ Sincronização Absoluta de Data de Pagamento no FLUXO_CAIXA
-      const effectivePayDate = newRow.DATA_PAGAMENTO || newRow.DATA_RECEBIMENTO || newRow.data_pagamento || newRow.data_recebimento || newRow.DATA || '';
-      const isDateChanged = oldRow.DATA_PAGAMENTO !== newRow.DATA_PAGAMENTO || oldRow.DATA_RECEBIMENTO !== newRow.DATA_RECEBIMENTO;
+      const finalReceberRow = isReopened
+        ? {
+            ...newRow,
+            DATA_PAGAMENTO: '',
+            DATA_RECEBIMENTO: '',
+            data_pagamento: '',
+            data_recebimento: '',
+            dataPagamento: ''
+          }
+        : newRow;
 
-      const contarNoCaixa = newRow.CONTAR_NO_CAIXA !== 'Não' && newRow.contarNoCaixa !== false;
-      if ((isPaidNow || (['recebido', 'pago', 'liquidado'].includes(newStatusNorm) && isDateChanged)) && (onAddRow || onUpdateRow)) {
-        syncInstallmentPaymentDate({
-          installmentRow: newRow,
-          newPaymentDate: effectivePayDate || new Date().toISOString().split('T')[0],
+      await onUpdateRow(sheetName, oldRow, finalReceberRow);
+
+      // 🛡️ Sincronização Absoluta no FLUXO_CAIXA
+      const effectivePayDate = finalReceberRow.DATA_PAGAMENTO || finalReceberRow.DATA_RECEBIMENTO || finalReceberRow.data_pagamento || finalReceberRow.data_recebimento || '';
+      const isDateChanged = oldRow.DATA_PAGAMENTO !== finalReceberRow.DATA_PAGAMENTO || oldRow.DATA_RECEBIMENTO !== finalReceberRow.DATA_RECEBIMENTO;
+      const isMethodOrValChanged = oldRow.VALOR !== finalReceberRow.VALOR || oldRow.MEIO_PAGAMENTO !== finalReceberRow.MEIO_PAGAMENTO || oldRow.CIDADE !== finalReceberRow.CIDADE;
+      const contarNoCaixa = finalReceberRow.CONTAR_NO_CAIXA !== 'Não' && finalReceberRow.contarNoCaixa !== false;
+
+      if ((isReopened || (isPaid && !contarNoCaixa)) && onDeleteRow) {
+        const linkedCash = findLinkedCashForReceber(oldRow);
+        for (const m of linkedCash) {
+          await onDeleteRow('FLUXO_CAIXA', m).catch(() => {});
+        }
+      } else if (isPaid && contarNoCaixa && (isPaidNow || isDateChanged || isMethodOrValChanged) && (onAddRow || onUpdateRow)) {
+        const nowL = new Date();
+        const todayLocalIso = `${nowL.getFullYear()}-${String(nowL.getMonth() + 1).padStart(2, '0')}-${String(nowL.getDate()).padStart(2, '0')}`;
+        await syncInstallmentPaymentDate({
+          installmentRow: finalReceberRow,
+          newPaymentDate: effectivePayDate || todayLocalIso,
           data,
           onUpdateRow,
           onAddRow,
           currentUser,
-          contarNoCaixa
+          contarNoCaixa,
+          skipInstallmentUpdate: true
         });
-      }
-
-      if (clientsData && clientsData.length > 0) {
-        const rowClientId = newRow.CLIENTE_ID || newRow.cliente_id || oldRow.CLIENTE_ID || oldRow.cliente_id;
-        const rowCpf = newRow.CLIENTE_CPF || newRow.CPF || newRow.cpf || oldRow.CLIENTE_CPF || oldRow.CPF || oldRow.cpf || '';
-        const clienteNome = (newRow.CLIENTE || newRow.cliente || oldRow.CLIENTE || oldRow.cliente || '').trim();
-
-        const matchedClient = clientsData.find(c => isSameClient(c, {
-          id: rowClientId,
-          CLIENTE_ID: rowClientId,
-          'CPF / CNPJ': rowCpf,
-          CPF: rowCpf,
-          'Nome Completo': clienteNome,
-          NOME: clienteNome,
-          CLIENTE: clienteNome
-        }));
-
-        if (matchedClient) {
-          // Se baixou/recebeu a conta agora (antes era pendente/atrasado e agora virou Recebido/Pago)
-          if (isPaidNow) {
-            const currentDebt = parseCurrency(matchedClient['Valor Devido'] || 0);
-            const newDebt = Math.max(0, currentDebt - valorRow);
-            onUpdateRow('CLIENTES_CADASTRADOS', matchedClient, {
-              ...matchedClient,
-              'Valor Devido': newDebt > 0 ? newDebt.toFixed(2).replace('.', ',') : '0,00',
-              'Status de Pagamento': newDebt > 0 ? 'Inadimplente' : 'Em dia'
-            });
-          }
-          // Se reabriu a conta (antes era Recebido/Pago e agora virou Pendente/Atrasado)
-          else if (['recebido', 'pago', 'liquidado'].includes(oldStatusNorm) && ['pendente', 'atrasado', 'inadimplente'].includes(newStatusNorm)) {
-            const currentDebt = parseCurrency(matchedClient['Valor Devido'] || 0);
-            const newDebt = currentDebt + valorRow;
-            onUpdateRow('CLIENTES_CADASTRADOS', matchedClient, {
-              ...matchedClient,
-              'Valor Devido': newDebt.toFixed(2).replace('.', ','),
-              'Status de Pagamento': 'Inadimplente'
-            });
+        // Atualiza também valor / forma / unidade em movimentos vinculados existentes
+        if (!isPaidNow && isMethodOrValChanged && onUpdateRow) {
+          const linkedCash = findLinkedCashForReceber(finalReceberRow);
+          for (const m of linkedCash) {
+            await onUpdateRow('FLUXO_CAIXA', m, {
+              ...m,
+              valor: valorRow,
+              VALOR: valorRow,
+              formaPagamento: finalReceberRow.MEIO_PAGAMENTO || finalReceberRow.FORMA_PAGAMENTO || m.formaPagamento,
+              unidade: finalReceberRow.CIDADE || finalReceberRow.LOJA || finalReceberRow.UNIDADE || m.unidade
+            }).catch(() => {});
           }
         }
       }
-    } else if (sheetName === 'CONTAS_PAGAR') {
-      const oldStatus = (oldRow.STATUS || oldRow.status || '').trim();
-      const newStatus = (newRow.STATUS || newRow.status || '').trim();
-      const oldStatusNorm = oldStatus.toLowerCase();
-      const newStatusNorm = newStatus.toLowerCase();
+
+      // Recalcula o saldo devedor exato do cliente (cobre quitação, estorno, edição de valor, cancelamento e vencimento)
+      const nextReceberList = (data?.['CONTAS_RECEBER'] || []).map(r =>
+        (r === oldRow || (oldRow?.id && r?.id === oldRow.id)) ? finalReceberRow : r
+      );
+      syncClientDebtFromReceberList(finalReceberRow, nextReceberList);
+      return;
+    }
+
+    await onUpdateRow(sheetName, oldRow, newRow);
+
+    if (sheetName === 'CONTAS_PAGAR') {
+      const oldStatusNorm = (oldRow.STATUS || oldRow.status || '').trim().toLowerCase();
+      const newStatusNorm = (newRow.STATUS || newRow.status || '').trim().toLowerCase();
+      const wasPaid = ['pago', 'liquidado', 'recebido'].includes(oldStatusNorm);
+      const isPaid = ['pago', 'liquidado', 'recebido'].includes(newStatusNorm);
+      const isPaidNow = !wasPaid && isPaid;
+      const isReopened = wasPaid && !isPaid;
       const valorRow = parseCurrency(newRow.VALOR || newRow.valor || oldRow.VALOR || oldRow.valor);
-      const isPaidNow = (!['pago', 'liquidado', 'recebido'].includes(oldStatusNorm)) &&
-                        (['pago', 'liquidado', 'recebido'].includes(newStatusNorm));
 
-      // 🛡️ Fix 5: Ao marcar Conta a Pagar como Pago, registrar saída no FLUXO_CAIXA
-      if (isPaidNow && onAddRow) {
-        const todayStr = new Date().toLocaleDateString('pt-BR');
-        const favorecido = newRow.FORNECEDOR || newRow.fornecedor || newRow.BENEFICIARIO || newRow.beneficiario || oldRow.FORNECEDOR || oldRow.fornecedor || 'Fornecedor';
-        const doc = newRow.DOCUMENTO || newRow.documento || oldRow.DOCUMENTO || oldRow.documento || '';
-        const desc = newRow.DESCRICAO || newRow.descricao || oldRow.DESCRICAO || oldRow.descricao || 'Pagamento de Despesa';
-        const unidade = newRow.CIDADE || newRow.cidade || oldRow.CIDADE || oldRow.cidade || defaultFormCity || 'Cajati';
+      const nowL = new Date();
+      const rawPayDt = newRow.DATA_PAGAMENTO || '';
+      const isoPayDt = /^\d{4}-\d{2}-\d{2}/.test(rawPayDt)
+        ? rawPayDt.slice(0, 10)
+        : (/^\d{2}\/\d{2}\/\d{4}$/.test(rawPayDt) ? rawPayDt.split('/').reverse().join('-') : `${nowL.getFullYear()}-${String(nowL.getMonth() + 1).padStart(2, '0')}-${String(nowL.getDate()).padStart(2, '0')}`);
+      const [py, pm, pd] = isoPayDt.split('-').map(Number);
+      const payDtObj = new Date(py, pm - 1, pd, nowL.getHours(), nowL.getMinutes(), 0);
+      const payBrStr = `${String(pd).padStart(2, '0')}/${String(pm).padStart(2, '0')}/${py}`;
+      const payTimeStr = `${String(nowL.getHours()).padStart(2, '0')}:${String(nowL.getMinutes()).padStart(2, '0')}`;
+      const favorecido = newRow.FORNECEDOR || newRow.fornecedor || newRow.BENEFICIARIO || newRow.beneficiario || oldRow.FORNECEDOR || oldRow.fornecedor || 'Fornecedor';
+      const doc = newRow.DOCUMENTO || newRow.documento || oldRow.DOCUMENTO || oldRow.documento || '';
+      const desc = newRow.DESCRICAO || newRow.descricao || oldRow.DESCRICAO || oldRow.descricao || 'Pagamento de Despesa';
+      const unidade = newRow.CIDADE || newRow.cidade || oldRow.CIDADE || oldRow.cidade || defaultFormCity || 'Cajati';
 
-        onAddRow('FLUXO_CAIXA', {
+      if (isReopened && onDeleteRow) {
+        const linkedCash = findLinkedCashForPagar(oldRow);
+        for (const m of linkedCash) {
+          await onDeleteRow('FLUXO_CAIXA', m).catch(() => {});
+        }
+      } else if (isPaidNow && onAddRow) {
+        await onAddRow('FLUXO_CAIXA', {
           id: `mov_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+          contaPagarId: newRow.id || oldRow.id || '',
+          billId: newRow.id || oldRow.id || '',
           tipo: 'SAÍDA',
-          dataHora: new Date().toISOString(),
-          data: todayStr,
+          dataHora: payDtObj.toISOString(),
+          DATA_HORA: `${payBrStr} às ${payTimeStr}`,
+          timestamp: payDtObj.getTime(),
+          data: payBrStr,
+          DATA: payBrStr,
+          hora: payTimeStr,
+          HORA: payTimeStr,
           unidade: unidade,
           operador: currentUser?.username || 'ERP',
           valor: valorRow,
@@ -1294,6 +1461,24 @@ const ErpOptica = ({
           motivo: `Pagamento Despesa - ${favorecido}`,
           detalhes: doc ? `${doc} - ${desc}` : desc
         });
+      } else if (wasPaid && isPaid && onUpdateRow) {
+        const linkedCash = findLinkedCashForPagar(oldRow);
+        for (const m of linkedCash) {
+          await onUpdateRow('FLUXO_CAIXA', m, {
+            ...m,
+            dataHora: payDtObj.toISOString(),
+            DATA_HORA: `${payBrStr} às ${payTimeStr}`,
+            timestamp: payDtObj.getTime(),
+            data: payBrStr,
+            DATA: payBrStr,
+            unidade: unidade,
+            valor: valorRow,
+            VALOR: valorRow,
+            formaPagamento: newRow.MEIO_PAGAMENTO || newRow.FORMA_PAGAMENTO || m.formaPagamento,
+            motivo: `Pagamento Despesa - ${favorecido}`,
+            detalhes: doc ? `${doc} - ${desc}` : desc
+          }).catch(() => {});
+        }
       }
     } else if (sheetName === 'Registro_Vendas' || sheetName === 'BD MARKETING') {
       const oldDate = oldRow['DATA DA VENDA'] || oldRow['DATA  DA VENDA'] || oldRow['DATA'] || '';
@@ -1305,7 +1490,8 @@ const ErpOptica = ({
           newDate: newDate,
           newTime: newRow.hora || newRow.HORA,
           data,
-          onUpdateRow
+          onUpdateRow,
+          skipSalesUpdate: true
         });
       }
     }
@@ -4057,7 +4243,7 @@ const ErpOptica = ({
               sheetName={getSheetName()}
               rows={currentTabRows}
               onRowUpdate={handleRowUpdateWithSync}
-              onDeleteRow={onDeleteRow}
+              onDeleteRow={handleRowDeleteWithSync}
               onViewInstallments={activeTab === 'receber' ? handleViewInstallments : undefined}
               onReparcelarOS={activeTab === 'receber' ? handleOpenReparcelamento : undefined}
               onViewVoucherUsage={activeTab === 'vouchers' ? handleViewVoucherUsage : undefined}
@@ -4108,7 +4294,7 @@ const ErpOptica = ({
         clientName={clientInstallmentsInfo?.clientName}
         rows={clientInstallmentRows}
         onRowUpdate={handleRowUpdateWithSync}
-        onDeleteRow={onDeleteRow}
+        onDeleteRow={handleRowDeleteWithSync}
         onOpenReparcelamento={(row) => {
           setClientInstallmentsInfo(null);
           handleOpenReparcelamento(row);

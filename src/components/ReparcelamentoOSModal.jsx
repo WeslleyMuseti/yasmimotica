@@ -341,7 +341,8 @@ const ReparcelamentoOSModal = ({
   };
 
   const handleScheduleValueChange = (index, newValStr) => {
-    setCustomSchedule(prev => prev.map((item, idx) => idx === index ? { ...item, valor: newValStr } : item));
+    const parsedNum = parseCurrencyValue(newValStr);
+    setCustomSchedule(prev => prev.map((item, idx) => idx === index ? { ...item, valor: newValStr, valorNum: parsedNum } : item));
   };
 
   const handleRecalculateSchedule = () => {
@@ -415,7 +416,10 @@ const ReparcelamentoOSModal = ({
     const intervaloLabelMap = {
       'MESMO_DIA_MES': 'Mensal (mesmo dia a cada mês)',
       'DIAS_30': 'A cada 30 dias corridos',
-      'QUINZENAL': 'A cada 15 dias (quinzenal)'
+      '30_DIAS': 'A cada 30 dias corridos',
+      'QUINZENAL': 'A cada 15 dias (quinzenal)',
+      '15_DIAS': 'A cada 15 dias (quinzenal)',
+      '7_DIAS': 'A cada 7 dias (semanal)'
     };
     return {
       osNumero: osInput || 'AVULSO',

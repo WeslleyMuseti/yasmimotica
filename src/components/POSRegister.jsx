@@ -185,7 +185,12 @@ const POSRegister = ({
   const [dueDateAutoFixNote, setDueDateAutoFixNote] = useState('');
   const [customDueDates, setCustomDueDates] = useState({});
   const [cashTendered, setCashTendered] = useState('');
-  const [posSaleDate, setPosSaleDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const getLocalTodayIso = (d = new Date()) => {
+    const dt = d instanceof Date && !isNaN(d.getTime()) ? d : new Date();
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  };
+  const lastCartSnapshotRef = useRef([]);
+  const [posSaleDate, setPosSaleDate] = useState(() => getLocalTodayIso());
   const [posSaleTime, setPosSaleTime] = useState(() => {
     const d = new Date();
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -449,8 +454,15 @@ const POSRegister = ({
       else if (tipo === 'SAÍDA' || tipo === 'SAIDA' || tipo === 'PAGAMENTO') saldo -= v;
       else if (tipo === 'RECEBIMENTO' && (fp.includes('DINHEIRO') || !fp)) {
         saldo += v;
-      } else if (tipo === 'VENDA' && fp.includes('DINHEIRO')) {
-        saldo += v;
+      } else if (tipo === 'VENDA') {
+        if (Array.isArray(m.paymentSplits) && m.paymentSplits.length > 0) {
+          m.paymentSplits.forEach(sp => {
+            const spFp = String(sp.forma || sp.formaRaw || '').toUpperCase();
+            if (spFp.includes('DINHEIRO')) saldo += cleanVal(sp.valor);
+          });
+        } else if (fp.includes('DINHEIRO')) {
+          saldo += v;
+        }
       }
     });
     return saldo; // Permite saldo negativo se sangrias excederem o caixa
@@ -1587,9 +1599,13 @@ const POSRegister = ({
         parcelas: []
       }];
     } else {
-      // Se houver pagamentos fracionados lançados, mas ainda falta cobrir
+      // Se houver pagamentos fracionados lançados, mas ainda falta cobrir ou excedeu o total
       if (effectivePayments.length > 0 && remaining > 0.01) {
         alert(`Ainda resta um saldo de ${fmtMoeda(remaining)} para cobrir o total de ${fmtMoeda(totalFinal)}. Adicione a forma de pagamento do restante antes de finalizar.`);
+        return;
+      }
+      if (effectivePayments.length > 0 && totalPaid > totalFinal + 0.01) {
+        alert(`O valor total dos pagamentos adicionados (${fmtMoeda(totalPaid)}) excede o total da compra (${fmtMoeda(totalFinal)}) em ${fmtMoeda(totalPaid - totalFinal)}. Remova ou ajuste os pagamentos antes de finalizar.`);
         return;
       }
 
@@ -1634,20 +1650,22 @@ const POSRegister = ({
     const clientName = selectedClient['Nome Completo'] || selectedClient['NOME'] || 'Cliente';
     const hasVendaExternaItem = cart.some(i => isProductFromVendaExterna(i?.rawProduct || i));
     const city = normalizeStoreCity(
-      (isExternalVendor || hasVendaExternaItem || selectedCityStock === 'Venda Externa' || selectedPOSCity === 'Venda Externa')
+      (isExternalVendor || hasVendaExternaItem || (!userFixedCity && selectedCityStock === 'Venda Externa') || selectedPOSCity === 'Venda Externa')
         ? 'Venda Externa'
         : (selectedPOSCity || userFixedCity || currentUser?.city),
       'Cajati'
     );
 
-    // 🛡️ Cálculo preciso da data e horário da venda informados pelo operador (respeita data e horário retroativos ou customizados)
+    // 🛡️ Cálculo preciso da data e horário da venda informados pelo operador (respeita data e horário retroativos ou customizados, inclusive 00:xx)
     const getSaleDateInfo = () => {
       const now = new Date();
       const defaultTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       const effectiveTime = posSaleTime || defaultTime;
       const [hStr, mStr] = effectiveTime.split(':');
-      const hours = parseInt(hStr, 10) || now.getHours();
-      const minutes = parseInt(mStr, 10) || now.getMinutes();
+      const parsedH = parseInt(hStr, 10);
+      const parsedM = parseInt(mStr, 10);
+      const hours = Number.isFinite(parsedH) ? parsedH : now.getHours();
+      const minutes = Number.isFinite(parsedM) ? parsedM : now.getMinutes();
 
       let targetYear = now.getFullYear();
       let targetMonth = now.getMonth();
@@ -2020,6 +2038,7 @@ const POSRegister = ({
     };
 
     // 🛡️ 1. ABERTURA INSTANTÂNEA E GARANTIDA DO MODAL DE COMPROVANTE & ORDEM DE SERVIÇO
+    lastCartSnapshotRef.current = [...cart];
     setSavedClientForOS(clientForOS);
     setCompletedSale(finalSaleData);
 
@@ -2035,7 +2054,7 @@ const POSRegister = ({
     setAppliedVouchers([]);
     setVoucherCodeInput('');
     setVoucherError('');
-    setPosSaleDate(new Date().toISOString().slice(0, 10));
+    setPosSaleDate(getLocalTodayIso());
     const resetNowTime = new Date();
     setPosSaleTime(`${String(resetNowTime.getHours()).padStart(2, '0')}:${String(resetNowTime.getMinutes()).padStart(2, '0')}`);
     setIsFinalizingSale(false);
@@ -2099,8 +2118,8 @@ const POSRegister = ({
                   cliente: clientName,
                   cpf: clientCpf,
                   loja: city,
-                  dataHora: new Date().toLocaleString('pt-BR'),
-                  os: newSale?.['OS DA VENDA'] || newSale?.['OS'] || selectedClient?.['OS'] || selectedClient?.['OS DA VENDA'] || 'PDV',
+                  dataHora: effectiveSaleDateTimeFmt,
+                  os: newSale?.['OS DA VENDA'] || newSale?.['OS'] || 'PDV',
                   codigoGerado: generatedSeqCode,
                   codigoUtilizado: generatedSeqCode,
                   numeroSequencial: uItem.sequenceNumber || (currentUsed + uIdx + 1),
@@ -2135,7 +2154,7 @@ const POSRegister = ({
             if (item.type === 'armacoes') sheetName = 'CAD_ARMACOES';
             else if (item.type === 'acessorios') sheetName = 'CAD_ACESSORIOS';
             else if (item.type === 'brindes') sheetName = 'CAD_BRINDES';
-            else if (item.type === 'geral') sheetName = 'ESTOQUE';
+            else if (item.type === 'geral') sheetName = (data && data['ESTOQUE ENTRADA SAÍDAS']) ? 'ESTOQUE ENTRADA SAÍDAS' : 'ESTOQUE';
             else if (item.type === 'lentes') {
               const rawLenteStock = item.rawProduct['ESTOQUE'] !== undefined ? item.rawProduct['ESTOQUE'] : (item.rawProduct['EM ESTOQUE'] !== undefined ? item.rawProduct['EM ESTOQUE'] : item.rawProduct['estoque']);
               const isInfiniteVal = rawLenteStock === 'infinito' || rawLenteStock === 'Infinito' || rawLenteStock === 999999 || rawLenteStock === '999999' || rawLenteStock === '♾️' || String(rawLenteStock || '').toLowerCase().includes('infinito');
@@ -2166,6 +2185,12 @@ const POSRegister = ({
                 await withTimeout(decrementStockAtomically(sheetName, targetDocId, item.qtd, item.rawProduct), 3000);
               } catch (stockErr) {
                 console.warn('Aviso no decremento atômico de estoque:', stockErr);
+              }
+            } else if (onUpdateRow) {
+              try {
+                await withTimeout(onUpdateRow(sheetName, item.rawProduct, updatedProduct), 3000);
+              } catch (stockErr) {
+                console.warn('Aviso ao persistir estoque legado sem id:', stockErr);
               }
             }
 
@@ -2304,7 +2329,8 @@ const POSRegister = ({
             valor: totalImediatoMov,
             valorTotalOS: cleanVal(newSale['VALOR TOTAL'] || newSale['VALOR DA VENDA'] || totalFinal),
             valorEntradaOS: cleanVal(newSale['VALOR ENTRADA'] || newSale['ENTRADA'] || totalPagoImediato || totalImediatoMov),
-            valorRestanteBoleto: cleanVal(newSale['RESTANTE'] || Math.max(0, totalFinal - totalPagoImediato) || 0),
+            valorRestanteBoleto: hasCarne ? cleanVal(newSale['RESTANTE'] || Math.max(0, totalFinal - totalPagoImediato) || 0) : 0,
+            RESTANTE: cleanVal(newSale['RESTANTE'] || Math.max(0, totalFinal - totalPagoImediato) || 0),
             'VALOR TOTAL': cleanVal(newSale['VALOR TOTAL'] || newSale['VALOR DA VENDA'] || totalFinal),
             formaPagamento: consolidatedFormaMov,
             paymentSplits,
@@ -2352,10 +2378,13 @@ const POSRegister = ({
       const salesSheetName = (data && data['Registro_Vendas']) ? 'Registro_Vendas' : 'BD MARKETING';
 
       // Fallbacks seguros derivados do carrinho ou da venda em andamento (nunca confundir lente com armação)
-      const fallbackCartDetails = Array.isArray(cart) ? cart.map(i => i?.detalhes || i?.descricao).filter(Boolean).join(' | ') : '';
+      const effectiveCartFallback = (Array.isArray(completedSale?.itens) && completedSale.itens.length > 0)
+        ? completedSale.itens
+        : (Array.isArray(cart) && cart.length > 0 ? cart : (lastCartSnapshotRef.current || []));
+      const fallbackCartDetails = Array.isArray(effectiveCartFallback) ? effectiveCartFallback.map(i => i?.detalhes || i?.descricao).filter(Boolean).join(' | ') : '';
       const isLensItemFb = (i) => Boolean(i && (i.type === 'lentes' || i.rawProduct?._type === 'lentes' || (/lente/i.test(i.nome || '') && !/arma[cç][aã]o/i.test(i.nome || ''))));
-      const fallbackArmacao = Array.isArray(cart) ? cart.find(i => i && !isLensItemFb(i) && (i.type === 'armacoes' || i.rawProduct?._type === 'armacoes' || /arma[cç][aã]o/i.test(i.nome || ''))) : null;
-      const fallbackLente = Array.isArray(cart) ? cart.find(isLensItemFb) : null;
+      const fallbackArmacao = Array.isArray(effectiveCartFallback) ? effectiveCartFallback.find(i => i && !isLensItemFb(i) && (i.type === 'armacoes' || i.rawProduct?._type === 'armacoes' || /arma[cç][aã]o/i.test(i.nome || ''))) : null;
+      const fallbackLente = Array.isArray(effectiveCartFallback) ? effectiveCartFallback.find(isLensItemFb) : null;
       const fallbackArmacaoCor = fallbackArmacao?.cor || fallbackArmacao?.rawProduct?.['COR'] || fallbackArmacao?.rawProduct?.['Cor'] || '';
       const fallbackArmacaoRef = fallbackArmacao?.referenciaSku || fallbackArmacao?.rawProduct?.['REFERENCIA_SKU'] || fallbackArmacao?.rawProduct?.['CODIGO'] || '';
       const fallbackLenteTratamento = fallbackLente?.tratamento || fallbackLente?.rawProduct?.['TRATAMENTO'] || fallbackLente?.rawProduct?.['Tratamento'] || '';
@@ -2412,10 +2441,10 @@ const POSRegister = ({
         const osRestante = resolvedFin.restante;
 
         const singleSaleDate = singleData.dataVenda || completedSale?.['DATA  DA VENDA'] || completedSale?.['DATA'] || todayStr;
-        const singleSaleIso = completedSale?.dataHora || (singleData.dataHora) || new Date().toISOString();
-        const singleSaleTimestamp = completedSale?.timestamp || new Date(singleSaleIso).getTime();
-        const singleSaleDataHoraFmt = completedSale?.DATA_HORA || new Date(singleSaleIso).toLocaleString('pt-BR');
-        const singleSaleHoraFmt = completedSale?.HORA || completedSale?.hora || new Date(singleSaleIso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        const singleSaleIso = singleData.dataHora || completedSale?.dataHora || new Date().toISOString();
+        const singleSaleTimestamp = singleData.timestamp || completedSale?.timestamp || new Date(singleSaleIso).getTime();
+        const singleSaleDataHoraFmt = singleData.DATA_HORA || completedSale?.DATA_HORA || new Date(singleSaleIso).toLocaleString('pt-BR');
+        const singleSaleHoraFmt = singleData.HORA || singleData.hora || completedSale?.HORA || completedSale?.hora || new Date(singleSaleIso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
         const resolvedFormaEntrada = singleData.formaPagamentoEntrada || singleData.FORMA_ENTRADA || completedSale?.['FORMA_ENTRADA'] || completedSale?.formaPagamentoEntrada || '';
         const resolvedFormaRestante = isFreeOrder ? '' : (singleData.formaPagamentoRestante || singleData.FORMA_RESTANTE || completedSale?.['FORMA_RESTANTE'] || completedSale?.formaPagamentoRestante || '');
 
@@ -2423,14 +2452,23 @@ const POSRegister = ({
         const isRespTitular = resolvedBoletoTitular === 'responsavel' && Boolean(effectiveRespName);
         const resolvedPagadorNome = singleData.boletoPagadorNome || completedSale?.BOLETO_PAGADOR_NOME || completedSale?.boletoPagadorNome || (isRespTitular ? effectiveRespName : clientName);
         const resolvedPagadorCpf = singleData.boletoPagadorCpf || completedSale?.BOLETO_PAGADOR_CPF || completedSale?.boletoPagadorCpf || (isRespTitular ? effectiveRespCpf : clientCpf);
+        const resolvedSingleVoucher = singleData.voucher || singleData.VOUCHER || completedSale?.VOUCHER || completedSale?.voucher || '';
+        const resolvedSinglePayments = Array.isArray(singleData.pagamentosLista) && singleData.pagamentosLista.length > 0
+          ? singleData.pagamentosLista
+          : (Array.isArray(singleData.payments) && singleData.payments.length > 0 ? singleData.payments : (completedSale?.pagamentosLista || []));
 
         const mergedSaleData = {
           ...(completedSale || {}),
           'CLIENTE_ID': clientId,
           'CLIENTE_CPF': clientCpf,
           'CPF': clientCpf,
-          'itens': completedSale?.itens || cart || [],
-          'ITENS_JSON': JSON.stringify(completedSale?.itens || cart || []),
+          'VOUCHER': resolvedSingleVoucher,
+          'voucher': resolvedSingleVoucher,
+          'payments': resolvedSinglePayments,
+          'pagamentosLista': resolvedSinglePayments,
+          'pagamentos_json': JSON.stringify(resolvedSinglePayments),
+          'itens': effectiveCartFallback,
+          'ITENS_JSON': JSON.stringify(effectiveCartFallback),
           'DETALHES': singleData.detalhes || completedSale?.DETALHES || completedSale?.detalhes || fallbackCartDetails || '',
           'detalhes': singleData.detalhes || completedSale?.detalhes || completedSale?.DETALHES || fallbackCartDetails || '',
           'COR': singleData.cor || completedSale?.COR || completedSale?.cor || fallbackArmacaoCor || '',
@@ -2662,6 +2700,25 @@ const POSRegister = ({
                 await withTimeout(onDeleteRow('FLUXO_CAIXA', extraMov), 1500).catch(() => {});
               }
             }
+          } else if (matchingMovements.length === 0 && onAddRow && !resolvedFin.isCortesia && resolvedFin.entrada > 0) {
+            const newCashMov = buildSyncedCashMovementFromSale({
+              ...mergedSaleData,
+              id: mergedSaleData.id || completedSale.id,
+              DATA: singleSaleDate,
+              'DATA  DA VENDA': singleSaleDate,
+              dataHora: singleSaleIso,
+              timestamp: singleSaleTimestamp,
+              DATA_HORA: singleSaleDataHoraFmt,
+              hora: singleSaleHoraFmt,
+              HORA: singleSaleHoraFmt,
+              UNIDADE: resolvedSingleUnit,
+              CIDADE: resolvedSingleUnit,
+              LOJA: resolvedSingleUnit,
+              CLIENTE: clientName
+            }, null);
+            if (newCashMov && newCashMov.valor > 0) {
+              await withTimeout(onAddRow('FLUXO_CAIXA', newCashMov), 2000);
+            }
           }
         } catch (syncFcErr) {
           console.warn('Aviso ao sincronizar FLUXO_CAIXA com a OS:', syncFcErr);
@@ -2737,7 +2794,7 @@ const POSRegister = ({
                   cliente: clientName,
                   cpf: clientCpf,
                   loja: resolvedSingleUnit,
-                  dataHora: new Date().toLocaleString('pt-BR'),
+                  dataHora: singleSaleDataHoraFmt,
                   os: singleData.numeroOS,
                   codigoGerado: modalVoucherCode,
                   codigoUtilizado: modalVoucherCode,
@@ -2760,85 +2817,138 @@ const POSRegister = ({
         }
       }
 
-      // 🛡️ Registrar ou atualizar parcelas geradas de Boleto da OS em CONTAS_RECEBER para evitar duplicações
-      if (singleData.parcelas && singleData.parcelas.length > 0 && (onAddBatch || onAddRow || onUpdateRow)) {
+      // 🛡️ Registrar, atualizar ou purgar parcelas geradas de Boleto da OS em CONTAS_RECEBER evitando duplicações
+      {
         const existingReceber = data?.['CONTAS_RECEBER'] || [];
         const normOS = String(singleData.numeroOS || '').replace(/^#/, '').trim();
-        const singleBoletoItems = [];
-        for (const p of singleData.parcelas) {
-          const numP = p.numero || 1;
-          const totP = p.totalParcelas || singleData.parcelas.length;
-          const dueIso = p.vencimento;
+        const oldSaleOS = String(completedSale?.['OS DA VENDA'] || completedSale?.['OS'] || completedSale?.numeroOS || '').replace(/^#/, '').trim();
+        const toIsoDueStr = (v) => {
+          const s = String(v || '').trim();
+          if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+          if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) {
+            const [dd, mm, yy] = s.split('/');
+            return `${yy}-${mm}-${dd}`;
+          }
+          return s;
+        };
+        const linkedPendingReceber = existingReceber.filter(r => {
+          const st = String(r?.STATUS || '').trim().toLowerCase();
+          if (st === 'recebido' || st === 'pago') return false;
+          const rOS = String(r.VENDA_OS || r.OS || '').replace(/^#/, '').trim();
+          return (normOS && rOS === normOS) || (oldSaleOS && rOS === oldSaleOS);
+        });
 
-          // Localiza se já existe parcela desta mesma venda/cliente com mesmo número/vencimento
-          const matchingExisting = existingReceber.find(r => {
-            const rOS = String(r.VENDA_OS || r.OS || '').replace(/^#/, '').trim();
-            const rDoc = String(r.DOCUMENTO || '').toLowerCase();
-            const rCli = String(r.CLIENTE || r.PAGADOR || r['NOME CLIENTE'] || '').trim().toLowerCase();
-            const sameCli = rCli === String(clientName).trim().toLowerCase() || rCli === String(fallbackTitularPagadorName || '').trim().toLowerCase();
-            const sameParcel = rDoc.includes(`${numP}/${totP}`) || r.DATA_VENCIMENTO === dueIso || r.VENCIMENTO === dueIso;
-            return sameCli && sameParcel && (!rOS || rOS === 'PDV' || rOS === normOS || (r.CLIENTE_ID && r.CLIENTE_ID === clientId));
-          });
+        if ((!singleData.parcelas || singleData.parcelas.length === 0 || resolvedFin.isFreeOrder) && linkedPendingReceber.length > 0 && onDeleteRow) {
+          for (const staleInv of linkedPendingReceber) {
+            await withTimeout(onDeleteRow('CONTAS_RECEBER', staleInv), 2000).catch(() => {});
+          }
+        } else if (singleData.parcelas && singleData.parcelas.length > 0 && (onAddBatch || onAddRow || onUpdateRow)) {
+          const singleBoletoItems = [];
+          const matchedIds = new Set();
+          for (const p of singleData.parcelas) {
+            const numP = p.numero || 1;
+            const totP = p.totalParcelas || singleData.parcelas.length;
+            const dueIso = toIsoDueStr(p.vencimento);
+            const valStr = typeof p.valor === 'number' ? p.valor.toFixed(2).replace('.', ',') : String(p.valor || '0,00');
 
-          if (matchingExisting) {
-            const currentROS = String(matchingExisting.VENDA_OS || matchingExisting.OS || '').replace(/^#/, '').trim();
-            if (currentROS !== normOS && onUpdateRow) {
-              const updatedExisting = {
-                ...matchingExisting,
+            // Localiza se já existe parcela desta mesma venda/cliente com mesmo número/vencimento
+            const matchingExisting = existingReceber.find(r => {
+              if (matchedIds.has(r.id || r)) return false;
+              const rOS = String(r.VENDA_OS || r.OS || '').replace(/^#/, '').trim();
+              const rDoc = String(r.DOCUMENTO || '').toLowerCase();
+              const rCli = String(r.CLIENTE || r.PAGADOR || r['NOME CLIENTE'] || '').trim().toLowerCase();
+              const sameCli = rCli === String(clientName).trim().toLowerCase() || rCli === String(resolvedPagadorNome || '').trim().toLowerCase();
+              const rDueIso = toIsoDueStr(r.DATA_VENCIMENTO || r.VENCIMENTO);
+              const sameParcel = rDoc.includes(`${numP}/${totP}`) || (dueIso && rDueIso === dueIso);
+              return sameCli && sameParcel && (!rOS || rOS === 'PDV' || rOS === normOS || (oldSaleOS && rOS === oldSaleOS) || (r.CLIENTE_ID && r.CLIENTE_ID === clientId));
+            });
+
+            if (matchingExisting) {
+              matchedIds.add(matchingExisting.id || matchingExisting);
+              if (onUpdateRow) {
+                const updatedExisting = {
+                  ...matchingExisting,
+                  'CLIENTE': resolvedPagadorNome || clientName,
+                  'NOME CLIENTE': resolvedPagadorNome || clientName,
+                  'NOME': resolvedPagadorNome || clientName,
+                  'PAGADOR': resolvedPagadorNome || clientName,
+                  'PAGADOR_NOME': resolvedPagadorNome || clientName,
+                  'PAGADOR_CPF': resolvedPagadorCpf || clientCpf,
+                  'CLIENTE_CPF': resolvedPagadorCpf || clientCpf,
+                  'CPF': resolvedPagadorCpf || clientCpf,
+                  'PAGADOR_TIPO': isRespTitular ? 'Responsável' : 'Cliente',
+                  'TITULAR_PARCELA': resolvedPagadorNome || clientName,
+                  'TITULAR_TIPO': isRespTitular ? 'responsavel' : 'cliente',
+                  'VALOR': valStr,
+                  'DATA_VENCIMENTO': dueIso,
+                  'DATA VENCIMENTO': dueIso,
+                  'VENCIMENTO': dueIso,
+                  'CIDADE': resolvedSingleUnit,
+                  'LOJA': resolvedSingleUnit,
+                  'UNIDADE': resolvedSingleUnit,
+                  'VENDA_OS': normOS,
+                  'OS': normOS,
+                  'DOCUMENTO': `BOLETO ${numP}/${totP} - OS ${normOS || 'PDV'}`,
+                  'DESCRICAO': `OS #${normOS || 'PDV'} - Parcela ${numP}/${totP} (${mergedSaleData.PRODUTO || fallbackCartDetails || 'Óculos'})`
+                };
+                await withTimeout(onUpdateRow('CONTAS_RECEBER', matchingExisting, updatedExisting), 2000).catch(() => {});
+              }
+            } else {
+              singleBoletoItems.push({
+                'CLIENTE_ID': clientId,
+                'CLIENTE_CPF': resolvedPagadorCpf || clientCpf,
+                'CPF': resolvedPagadorCpf || clientCpf,
+                'CLIENTE': resolvedPagadorNome || clientName,
+                'NOME CLIENTE': resolvedPagadorNome || clientName,
+                'NOME': resolvedPagadorNome || clientName,
+                'PAGADOR': resolvedPagadorNome || clientName,
+                'PAGADOR_NOME': resolvedPagadorNome || clientName,
+                'PAGADOR_CPF': resolvedPagadorCpf || clientCpf,
+                'PAGADOR_TIPO': isRespTitular ? 'Responsável' : 'Cliente',
+                'TITULAR_PARCELA': resolvedPagadorNome || clientName,
+                'TITULAR_TIPO': isRespTitular ? 'responsavel' : 'cliente',
+                'RESPONSAVEL_NOME': effectiveRespName || '',
+                'RESPONSAVEL_CPF': effectiveRespCpf || '',
+                'Responsável CPF': effectiveRespCpf || '',
+                'responsavelCpf': effectiveRespCpf || '',
+                'Responsável Legal': effectiveRespName || '',
+                'Responsável Nome': effectiveRespName || '',
+                'PACIENTE': singleData.nomePessoa || singleData.PACIENTE || clientName,
+                'NOME_BENEFICIARIO': singleData.nomePessoa || singleData.NOME_BENEFICIARIO || clientName,
+                'DOCUMENTO': `BOLETO ${numP}/${totP} - OS ${normOS || 'PDV'}`,
+                'VALOR': valStr,
+                'DATA_VENCIMENTO': dueIso,
+                'DATA VENCIMENTO': dueIso,
+                'VENCIMENTO': dueIso,
+                'STATUS': 'Pendente',
+                'CIDADE': resolvedSingleUnit,
+                'LOJA': resolvedSingleUnit,
+                'UNIDADE': resolvedSingleUnit,
+                'MEIO_PAGAMENTO': 'Boleto',
                 'VENDA_OS': normOS,
                 'OS': normOS,
-                'DOCUMENTO': `BOLETO ${numP}/${totP} - OS ${normOS || 'PDV'}`,
-                'DESCRICAO': `OS #${normOS || 'PDV'} - Parcela ${numP}/${totP} (${mergedSaleData.PRODUTO || fallbackCartDetails || 'Óculos'})`
-              };
-              await withTimeout(onUpdateRow('CONTAS_RECEBER', matchingExisting, updatedExisting), 2000).catch(() => {});
+                'DESCRICAO': `OS #${normOS || 'PDV'} - Parcela ${numP}/${totP} (${mergedSaleData.PRODUTO || fallbackCartDetails || 'Óculos'})`,
+                'DATA_CADASTRO': singleSaleDate || todayStr
+              });
             }
-          } else {
-            singleBoletoItems.push({
-              'CLIENTE_ID': clientId,
-              'CLIENTE_CPF': clientCpf,
-              'CPF': clientCpf,
-              'CLIENTE': clientName,
-              'NOME CLIENTE': clientName,
-              'NOME': clientName,
-              'PAGADOR': fallbackTitularPagadorName || clientName,
-              'PAGADOR_NOME': fallbackTitularPagadorName || clientName,
-              'PAGADOR_CPF': fallbackTitularPagadorCpf || clientCpf,
-              'PAGADOR_TIPO': boletoTitularType === 'responsavel' ? 'Responsável' : 'Cliente',
-              'TITULAR_PARCELA': fallbackTitularPagadorName || clientName,
-              'TITULAR_TIPO': boletoTitularType === 'responsavel' ? 'responsavel' : 'cliente',
-              'RESPONSAVEL_NOME': effectiveRespName || '',
-              'RESPONSAVEL_CPF': effectiveRespCpf || '',
-              'Responsável CPF': effectiveRespCpf || '',
-              'responsavelCpf': effectiveRespCpf || '',
-              'Responsável Legal': effectiveRespName || '',
-              'Responsável Nome': effectiveRespName || '',
-              'PACIENTE': singleData.nomePessoa || singleData.PACIENTE || clientName,
-              'NOME_BENEFICIARIO': singleData.nomePessoa || singleData.NOME_BENEFICIARIO || clientName,
-              'DOCUMENTO': `BOLETO ${numP}/${totP} - OS ${normOS || 'PDV'}`,
-              'VALOR': typeof p.valor === 'number' ? p.valor.toFixed(2).replace('.', ',') : String(p.valor || '0,00'),
-              'DATA_VENCIMENTO': dueIso,
-              'DATA VENCIMENTO': dueIso,
-              'VENCIMENTO': dueIso,
-              'STATUS': 'Pendente',
-              'CIDADE': resolvedSingleUnit,
-              'LOJA': resolvedSingleUnit,
-              'UNIDADE': resolvedSingleUnit,
-              'MEIO_PAGAMENTO': 'Boleto',
-              'VENDA_OS': normOS,
-              'OS': normOS,
-              'DESCRICAO': `OS #${normOS || 'PDV'} - Parcela ${numP}/${totP} (${mergedSaleData.PRODUTO || fallbackCartDetails || 'Óculos'})`,
-              'DATA_CADASTRO': todayStr
-            });
           }
-        }
-        if (singleBoletoItems.length > 0) {
-          try {
-            if (onAddBatch) await withTimeout(onAddBatch('CONTAS_RECEBER', singleBoletoItems), 3000);
-            else if (onAddRow) {
-              for (const it of singleBoletoItems) await withTimeout(onAddRow('CONTAS_RECEBER', it), 2000);
+          // Remove parcelas pendentes excedentes caso o número de parcelas tenha diminuído no modal
+          if (onDeleteRow) {
+            for (const staleInv of linkedPendingReceber) {
+              if (!matchedIds.has(staleInv.id || staleInv)) {
+                await withTimeout(onDeleteRow('CONTAS_RECEBER', staleInv), 2000).catch(() => {});
+              }
             }
-          } catch (e) {
-            console.warn('Aviso ao registrar parcelas de OS em CONTAS_RECEBER:', e);
+          }
+          if (singleBoletoItems.length > 0) {
+            try {
+              if (onAddBatch) await withTimeout(onAddBatch('CONTAS_RECEBER', singleBoletoItems), 3000);
+              else if (onAddRow) {
+                for (const it of singleBoletoItems) await withTimeout(onAddRow('CONTAS_RECEBER', it), 2000);
+              }
+            } catch (e) {
+              console.warn('Aviso ao registrar parcelas de OS em CONTAS_RECEBER:', e);
+            }
           }
         }
       }
@@ -2891,12 +3001,16 @@ const POSRegister = ({
     const primaryOS = enforcedMultiList[0];
 
     const primarySaleDate = primaryOS.dataVenda || completedSale?.['DATA  DA VENDA'] || completedSale?.['DATA'] || todayStr;
-    const multiSaleIso = completedSale?.dataHora || primaryOS.dataHora || new Date().toISOString();
-    const multiSaleTimestamp = completedSale?.timestamp || new Date(multiSaleIso).getTime();
-    const multiSaleDataHoraFmt = completedSale?.DATA_HORA || new Date(multiSaleIso).toLocaleString('pt-BR');
-    const multiSaleHoraFmt = completedSale?.HORA || completedSale?.hora || new Date(multiSaleIso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const multiSaleIso = primaryOS.dataHora || osGeneratedData?.dataHora || completedSale?.dataHora || new Date().toISOString();
+    const multiSaleTimestamp = primaryOS.timestamp || osGeneratedData?.timestamp || completedSale?.timestamp || new Date(multiSaleIso).getTime();
+    const multiSaleDataHoraFmt = primaryOS.DATA_HORA || osGeneratedData?.DATA_HORA || completedSale?.DATA_HORA || new Date(multiSaleIso).toLocaleString('pt-BR');
+    const multiSaleHoraFmt = primaryOS.HORA || primaryOS.hora || osGeneratedData?.HORA || completedSale?.HORA || completedSale?.hora || new Date(multiSaleIso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const multiFormaEntrada = osGeneratedData.formaPagamentoEntrada || osGeneratedData.FORMA_ENTRADA || primaryOS.formaPagamentoEntrada || primaryOS.FORMA_ENTRADA || completedSale?.['FORMA_ENTRADA'] || '';
     const multiFormaRestante = osGeneratedData.formaPagamentoRestante || osGeneratedData.FORMA_RESTANTE || primaryOS.formaPagamentoRestante || primaryOS.FORMA_RESTANTE || completedSale?.['FORMA_RESTANTE'] || '';
+    const resolvedMultiVoucher = osGeneratedData?.voucher || osGeneratedData?.VOUCHER || primaryOS.voucher || primaryOS.VOUCHER || completedSale?.VOUCHER || completedSale?.voucher || '';
+    const resolvedMultiPayments = Array.isArray(osGeneratedData?.pagamentosLista) && osGeneratedData.pagamentosLista.length > 0
+      ? osGeneratedData.pagamentosLista
+      : (Array.isArray(osGeneratedData?.payments) && osGeneratedData.payments.length > 0 ? osGeneratedData.payments : (completedSale?.pagamentosLista || []));
 
     // 1. Atualizar a Venda Principal / OS #1
     const resolvedMultiFin = resolveOSFinancials(osGeneratedData || primaryOS, completedSale);
@@ -2907,6 +3021,22 @@ const POSRegister = ({
       'CLIENTE_ID': clientId,
       'CLIENTE_CPF': clientCpf,
       'CPF': clientCpf,
+      'VOUCHER': resolvedMultiVoucher,
+      'voucher': resolvedMultiVoucher,
+      'SUBTOTAL': resolvedMultiFin.subtotal ?? osGeneratedData?.SUBTOTAL ?? osGeneratedData?.subtotal ?? completedSale?.SUBTOTAL ?? 0,
+      'subtotal': resolvedMultiFin.subtotal ?? osGeneratedData?.subtotal ?? osGeneratedData?.SUBTOTAL ?? completedSale?.subtotal ?? 0,
+      'DESCONTO': resolvedMultiFin.desconto ?? osGeneratedData?.DESCONTO ?? osGeneratedData?.desconto ?? completedSale?.DESCONTO ?? 0,
+      'desconto': resolvedMultiFin.desconto ?? osGeneratedData?.desconto ?? osGeneratedData?.DESCONTO ?? completedSale?.desconto ?? 0,
+      'DESCONTO_VOUCHER': resolvedMultiFin.descontoVoucher ?? osGeneratedData?.DESCONTO_VOUCHER ?? osGeneratedData?.descontoVoucher ?? completedSale?.DESCONTO_VOUCHER ?? 0,
+      'descontoVoucher': resolvedMultiFin.descontoVoucher ?? osGeneratedData?.descontoVoucher ?? osGeneratedData?.DESCONTO_VOUCHER ?? completedSale?.descontoVoucher ?? 0,
+      'DESCONTO_PERCENTUAL': resolvedMultiFin.descontoPercentual ?? osGeneratedData?.DESCONTO_PERCENTUAL ?? osGeneratedData?.descontoPercentual ?? completedSale?.DESCONTO_PERCENTUAL ?? 0,
+      'descontoPercentual': resolvedMultiFin.descontoPercentual ?? osGeneratedData?.descontoPercentual ?? osGeneratedData?.DESCONTO_PERCENTUAL ?? completedSale?.descontoPercentual ?? 0,
+      'TIPO_DESCONTO': resolvedMultiFin.isCortesia ? 'CORTESIA' : (osGeneratedData?.TIPO_DESCONTO || completedSale?.TIPO_DESCONTO || completedSale?.descontoTipo || ''),
+      'isCortesia': Boolean(resolvedMultiFin.isCortesia || osGeneratedData?.isCortesia || osGeneratedData?.CORTESIA || completedSale?.isCortesia || completedSale?.CORTESIA),
+      'CORTESIA': Boolean(resolvedMultiFin.isCortesia || osGeneratedData?.isCortesia || osGeneratedData?.CORTESIA || completedSale?.isCortesia || completedSale?.CORTESIA),
+      'payments': resolvedMultiPayments,
+      'pagamentosLista': resolvedMultiPayments,
+      'pagamentos_json': JSON.stringify(resolvedMultiPayments),
       'DATA': primarySaleDate,
       'DATA  DA VENDA': primarySaleDate,
       'DATA DA VENDA': primarySaleDate,
@@ -3258,6 +3388,21 @@ const POSRegister = ({
               await withTimeout(onDeleteRow('FLUXO_CAIXA', extraMov), 1500).catch(() => {});
             }
           }
+        } else if (matchingMovements.length === 0 && onAddRow && !resolvedMultiFin.isCortesia && resolvedMultiFin.entrada > 0) {
+          const newMultiCashMov = buildSyncedCashMovementFromSale({
+            ...mergedPrimarySaleData,
+            id: mergedPrimarySaleData.id || completedSale.id,
+            DATA: primarySaleDate,
+            'DATA  DA VENDA': primarySaleDate,
+            dataHora: multiSaleIso,
+            timestamp: multiSaleTimestamp,
+            DATA_HORA: multiSaleDataHoraFmt,
+            hora: multiSaleHoraFmt,
+            HORA: multiSaleHoraFmt
+          }, null);
+          if (newMultiCashMov && newMultiCashMov.valor > 0) {
+            await withTimeout(onAddRow('FLUXO_CAIXA', newMultiCashMov), 2000);
+          }
         }
       } catch (syncFcErr) {
         console.warn('Aviso ao sincronizar FLUXO_CAIXA no Multi-OS:', syncFcErr);
@@ -3342,7 +3487,7 @@ const POSRegister = ({
                 cliente: clientName,
                 cpf: clientCpf,
                 loja: city,
-                dataHora: new Date().toLocaleString('pt-BR'),
+                dataHora: multiSaleDataHoraFmt,
                 os: osStr,
                 codigoGerado: modalVoucherCode,
                 codigoUtilizado: modalVoucherCode,
@@ -3457,10 +3602,10 @@ const POSRegister = ({
       isMultiOS: true,
       selectedCity: city,
       unidade: city,
-      multiOrders: osList.map((o, idx) => ({
+      multiOrders: enforcedMultiList.map((o, idx) => ({
         ...o,
         osIndex: idx + 1,
-        totalOS: osList.length,
+        totalOS: enforcedMultiList.length,
         numeroOS: o.numeroOS,
         selectedCity: o.selectedCity || o.unidade || city,
         unidade: o.unidade || o.selectedCity || city,
@@ -3479,8 +3624,8 @@ const POSRegister = ({
         FORMA_RESTANTE: multiFormaRestante,
         formaPagamentoRestante: multiFormaRestante,
         itens: [
-          o.armacao ? { tipo: 'armacoes', type: 'armacoes', nome: o.armacao, qtd: 1 } : null,
-          o.lente ? { tipo: 'lentes', type: 'lentes', nome: o.lente, qtd: 1 } : null
+          o.armacao ? { tipo: 'armacoes', type: 'armacoes', nome: o.armacao, cor: o.cor || '', material: o.material || '', referenciaSku: o.referenciaSku || '', detalhes: o.detalhes || '', qtd: 1 } : null,
+          o.lente ? { tipo: 'lentes', type: 'lentes', nome: o.lente, tratamento: o.tratamento || '', material: o.material || '', detalhes: o.detalhes || '', qtd: 1 } : null
         ].filter(Boolean)
       })),
       ...primaryOS,
@@ -5358,7 +5503,7 @@ const POSRegister = ({
                     type="button"
                     onClick={() => {
                       const now = new Date();
-                      setPosSaleDate(now.toISOString().slice(0, 10));
+                      setPosSaleDate(getLocalTodayIso(now));
                       setPosSaleTime(`${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`);
                     }}
                     className="flex items-center gap-1 px-2.5 py-1 text-[10px] font-bold text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 rounded-lg transition-all active:scale-95 cursor-pointer shadow-sm"
@@ -5394,7 +5539,7 @@ const POSRegister = ({
                   </div>
                 </div>
 
-                {posSaleDate !== new Date().toISOString().slice(0, 10) && (
+                {posSaleDate !== getLocalTodayIso() && (
                   <div className="text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/20 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 font-medium">
                     <Info size={12} className="shrink-0 text-amber-400" />
                     <span>Data modificada: esta venda e suas movimentações financeiras serão registradas em <strong>{posSaleDate.split('-').reverse().join('/')} às {posSaleTime}</strong>.</span>
@@ -5871,8 +6016,8 @@ const POSRegister = ({
         <PrintableCashVoucher
           type={cashVoucherPrintData.type}
           data={cashVoucherPrintData.data}
-          unit={selectedPOSCity}
-          operator={currentUser?.username || 'Caixa'}
+          unit={cashVoucherPrintData.unit || cashVoucherPrintData.data?.unidade || selectedPOSCity}
+          operator={cashVoucherPrintData.operator || cashVoucherPrintData.data?.operador || currentUser?.username || 'Caixa'}
         />
       )}
 

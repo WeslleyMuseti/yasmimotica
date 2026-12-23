@@ -135,9 +135,9 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
     safeClient['Parentesco Ref. 2'] || safeClient['Parentesco 2'] || safeClient['PARENTESCO_2']
   );
 
-  const clientInstagram = safeClient['Instagram'] || safeClient['INSTAGRAM'] || safeClient['instagram'] || '';
-  const clientFacebook = safeClient['Facebook'] || safeClient['FACEBOOK'] || safeClient['facebook'] || '';
-  const clientTikTok = safeClient['TikTok'] || safeClient['TIKTOK'] || safeClient['tiktok'] || '';
+  const clientInstagram = osSource['Instagram'] || osSource['INSTAGRAM'] || osSource['instagram'] || safeClient['Instagram'] || safeClient['INSTAGRAM'] || safeClient['instagram'] || '';
+  const clientFacebook = osSource['Facebook'] || osSource['FACEBOOK'] || osSource['facebook'] || safeClient['Facebook'] || safeClient['FACEBOOK'] || safeClient['facebook'] || '';
+  const clientTikTok = osSource['TikTok'] || osSource['TIKTOK'] || osSource['tiktok'] || safeClient['TikTok'] || safeClient['TIKTOK'] || safeClient['tiktok'] || '';
 
   // Beneficiário / Paciente (declarado ANTES de hasDistinctResp para eliminar qualquer Temporal Dead Zone)
   const rawBeneficiaryName = String(

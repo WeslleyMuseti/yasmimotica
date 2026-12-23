@@ -639,6 +639,11 @@ export const CashHistoryContent = ({
     });
   }, [cashMovements, salesData]);
 
+  const getLocalDateIso = (d = new Date()) => {
+    const dt = d instanceof Date && !isNaN(d.getTime()) ? d : new Date();
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  };
+
   // ─── SALVAR EDIÇÃO DE MOVIMENTO / DATA / VALOR ────────────────────
   const handleSaveMovementEdit = async (updatedFields) => {
     if (!editingMovement || !onUpdateRow) return;
@@ -647,19 +652,51 @@ export const CashHistoryContent = ({
 
     const dt = updatedFields.dataHora ? new Date(updatedFields.dataHora) : new Date();
     const dateFormattedPtBR = dt.toLocaleDateString('pt-BR');
+    const timeFormatted = dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const dataHoraBr = dt.toLocaleString('pt-BR');
     const isoFormatted = dt.toISOString();
+    const isoDateLocal = getLocalDateIso(dt);
+    const tsVal = dt.getTime();
+    const parsedVal = parseCurrency(updatedFields.valor);
+    const valFmt = parsedVal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const normFpLabel = String(updatedFields.formaPagamento || targetRaw.formaPagamento || 'DINHEIRO').trim();
+    const normSplitMethod = normFpLabel.toUpperCase().includes('PIX') ? 'PIX'
+      : normFpLabel.toUpperCase().includes('DÉB') || normFpLabel.toUpperCase().includes('DEB') ? 'DEBITO'
+      : normFpLabel.toUpperCase().includes('CRÉ') || normFpLabel.toUpperCase().includes('CRE') ? 'CREDITO'
+      : normFpLabel.toUpperCase().includes('BOLETO') || normFpLabel.toUpperCase().includes('CARN') ? 'BOLETO'
+      : 'DINHEIRO';
+    const nextSplits = parsedVal > 0 && !normFpLabel.includes('+') && normSplitMethod !== 'BOLETO'
+      ? [{ forma: normSplitMethod, formaRaw: normFpLabel, valor: Number(parsedVal.toFixed(2)) }]
+      : (Array.isArray(targetRaw.paymentSplits) ? targetRaw.paymentSplits : []);
 
     if (targetSource === 'FLUXO_CAIXA') {
+      const prevRest = parseCurrency(targetRaw.valorRestanteBoleto || targetRaw.RESTANTE || 0);
+      const nextTotalOS = prevRest > 0 ? Number((parsedVal + prevRest).toFixed(2)) : parsedVal;
       const updatedMov = {
         ...targetRaw,
         dataHora: isoFormatted,
+        DATA_HORA: dataHoraBr,
+        timestamp: tsVal,
         data: dateFormattedPtBR,
         DATA: dateFormattedPtBR,
+        hora: timeFormatted,
+        HORA: timeFormatted,
         tipo: updatedFields.tipo,
-        valor: parseCurrency(updatedFields.valor),
+        valor: parsedVal,
+        VALOR: parsedVal,
+        valorEntradaOS: parsedVal,
+        valorTotalOS: nextTotalOS,
+        'VALOR TOTAL': nextTotalOS,
         unidade: updatedFields.unidade,
+        CIDADE: updatedFields.unidade,
+        LOJA: updatedFields.unidade,
+        UNIDADE: updatedFields.unidade,
         operador: updatedFields.operador,
-        formaPagamento: updatedFields.formaPagamento,
+        vendedor: updatedFields.operador,
+        formaPagamento: normFpLabel,
+        forma: normFpLabel,
+        FORMA_PAGAMENTO: normFpLabel,
+        paymentSplits: nextSplits,
         motivo: updatedFields.motivo,
         despesaCategoria: updatedFields.despesaCategoria || '',
         detalhes: updatedFields.detalhes || ''
@@ -673,6 +710,9 @@ export const CashHistoryContent = ({
           (targetRaw.osNumero && (s['OS DA VENDA'] === targetRaw.osNumero || s['OS'] === targetRaw.osNumero))
         );
         if (matchingSale) {
+          const saleRest = parseCurrency(matchingSale.RESTANTE || matchingSale.restante || 0);
+          const saleNewTotal = saleRest > 0 ? Number((parsedVal + saleRest).toFixed(2)) : parsedVal;
+          const saleNewTotalFmt = saleNewTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
           const updatedSale = {
             ...matchingSale,
             'DATA  DA VENDA': dateFormattedPtBR,
@@ -680,7 +720,28 @@ export const CashHistoryContent = ({
             'DATA': dateFormattedPtBR,
             'DATA_VENDA': dateFormattedPtBR,
             'Data da Venda': dateFormattedPtBR,
-            dataHora: isoFormatted
+            dataHora: isoFormatted,
+            DATA_HORA: dataHoraBr,
+            timestamp: tsVal,
+            hora: timeFormatted,
+            HORA: timeFormatted,
+            CIDADE: updatedFields.unidade,
+            UNIDADE: updatedFields.unidade,
+            LOJA: updatedFields.unidade,
+            VENDEDOR: updatedFields.operador,
+            OPERADOR: updatedFields.operador,
+            'VALOR TOTAL': saleNewTotalFmt,
+            'VALOR DA VENDA': saleNewTotalFmt,
+            'VALOR ENTRADA': valFmt,
+            'SINAL': valFmt,
+            valorTotal: saleNewTotalFmt,
+            valorEntrada: valFmt,
+            'FORMA_ENTRADA': normFpLabel,
+            ...(saleRest <= 0 ? {
+              'FORMAS_PAGAMENTO': normFpLabel,
+              'FORMA_PAGTO': normFpLabel,
+              'MEIO_PAGAMENTO': normFpLabel
+            } : {})
           };
           await onUpdateRow('Registro_Vendas', matchingSale, updatedSale);
         }
@@ -703,11 +764,16 @@ export const CashHistoryContent = ({
         if (matchingInstallment) {
           const updatedInv = {
             ...matchingInstallment,
+            VALOR: valFmt,
+            MEIO_PAGAMENTO: normFpLabel,
+            CIDADE: updatedFields.unidade,
+            LOJA: updatedFields.unidade,
+            UNIDADE: updatedFields.unidade,
             DATA_PAGAMENTO: dateFormattedPtBR,
             DATA_RECEBIMENTO: dateFormattedPtBR,
-            data_pagamento: isoFormatted.split('T')[0],
-            data_recebimento: isoFormatted.split('T')[0],
-            dataPagamento: isoFormatted.split('T')[0]
+            data_pagamento: isoDateLocal,
+            data_recebimento: isoDateLocal,
+            dataPagamento: isoDateLocal
           };
           await onUpdateRow('CONTAS_RECEBER', matchingInstallment, updatedInv);
         }
@@ -722,14 +788,23 @@ export const CashHistoryContent = ({
         'DATA_VENDA': dateFormattedPtBR,
         'Data da Venda': dateFormattedPtBR,
         dataHora: isoFormatted,
+        DATA_HORA: dataHoraBr,
+        timestamp: tsVal,
+        hora: timeFormatted,
+        HORA: timeFormatted,
         'CIDADE': updatedFields.unidade,
         'UNIDADE': updatedFields.unidade,
+        'LOJA': updatedFields.unidade,
         'Loja': updatedFields.unidade,
         'VENDEDOR': updatedFields.operador,
         'OPERADOR': updatedFields.operador,
-        'VALOR TOTAL': parseCurrency(updatedFields.valor),
-        'VALOR DA VENDA': parseCurrency(updatedFields.valor),
-        'FORMA DE PAGAMENTO': updatedFields.formaPagamento
+        'VALOR TOTAL': valFmt,
+        'VALOR DA VENDA': valFmt,
+        valorTotal: valFmt,
+        'FORMAS_PAGAMENTO': normFpLabel,
+        'FORMA_PAGTO': normFpLabel,
+        'MEIO_PAGAMENTO': normFpLabel,
+        'FORMA DE PAGAMENTO': normFpLabel
       };
       await onUpdateRow('Registro_Vendas', targetRaw, updatedSale);
 
@@ -743,8 +818,22 @@ export const CashHistoryContent = ({
           const updatedM = {
             ...m,
             dataHora: isoFormatted,
+            DATA_HORA: dataHoraBr,
+            timestamp: tsVal,
             data: dateFormattedPtBR,
-            DATA: dateFormattedPtBR
+            DATA: dateFormattedPtBR,
+            hora: timeFormatted,
+            HORA: timeFormatted,
+            unidade: updatedFields.unidade,
+            CIDADE: updatedFields.unidade,
+            LOJA: updatedFields.unidade,
+            UNIDADE: updatedFields.unidade,
+            operador: updatedFields.operador,
+            valor: parsedVal,
+            VALOR: parsedVal,
+            valorTotalOS: parsedVal,
+            formaPagamento: normFpLabel,
+            paymentSplits: nextSplits
           };
           await onUpdateRow('FLUXO_CAIXA', m, updatedM);
         }
@@ -758,6 +847,7 @@ export const CashHistoryContent = ({
     if (!movToDelete || !onDeleteRow) return;
     const targetSource = movToDelete._source || 'FLUXO_CAIXA';
     const targetRaw = movToDelete.rawItem || movToDelete;
+    const movTipo = String(targetRaw.tipo || movToDelete.tipo || '').toUpperCase();
 
     if (targetSource === 'FLUXO_CAIXA') {
       const rawItemsToDelete = Array.isArray(movToDelete._mergedRawItems) && movToDelete._mergedRawItems.length > 0
@@ -766,11 +856,48 @@ export const CashHistoryContent = ({
       for (const rawItem of rawItemsToDelete) {
         await onDeleteRow('FLUXO_CAIXA', rawItem);
       }
-      // Se houver venda diretamente atrelada, verificar e sincronizar
+      // Se era um RECEBIMENTO de parcela, estorna a parcela vinculada para Pendente em CONTAS_RECEBER
+      if ((movTipo === 'RECEBIMENTO' || targetRaw.installmentId) && onUpdateRow && Array.isArray(receberData)) {
+        const cleanOsTarget = targetRaw.osNumero ? String(targetRaw.osNumero).replace(/^#/, '').toLowerCase() : '';
+        const matchingInstallment = receberData.find(inv => {
+          if (!inv) return false;
+          if (targetRaw.installmentId && inv.id === targetRaw.installmentId) return true;
+          if (cleanOsTarget && String(inv.VENDA_OS || inv.OS || '').toLowerCase().includes(cleanOsTarget)) {
+            const mDet = String(targetRaw.detalhes || targetRaw.motivo || '').toLowerCase();
+            const doc = String(inv.DOCUMENTO || '').toLowerCase();
+            if (doc && mDet.includes(doc)) return true;
+          }
+          return false;
+        });
+        if (matchingInstallment) {
+          await onUpdateRow('CONTAS_RECEBER', matchingInstallment, {
+            ...matchingInstallment,
+            STATUS: 'Pendente',
+            DATA_PAGAMENTO: '',
+            DATA_RECEBIMENTO: '',
+            data_pagamento: '',
+            data_recebimento: '',
+            dataPagamento: ''
+          }).catch(() => {});
+        }
+      }
+      // Se houver venda diretamente atrelada, limpar venda (e OSs irmãs + duplicatas pendentes)
       if (movToDelete.saleId && Array.isArray(salesData)) {
-        const matchingSale = salesData.find(s => s.id === movToDelete.saleId || s.saleId === movToDelete.saleId);
-        if (matchingSale) {
-          await onDeleteRow('Registro_Vendas', matchingSale);
+        const matchingSales = salesData.filter(s => s.id === movToDelete.saleId || s.saleId === movToDelete.saleId || s.parentSaleId === movToDelete.saleId);
+        for (const ms of matchingSales) {
+          await onDeleteRow('Registro_Vendas', ms).catch(() => {});
+        }
+        const osKeyDel = String(movToDelete.osNumero || matchingSales[0]?.['OS DA VENDA'] || '').replace(/^#/, '').trim().toLowerCase();
+        if (osKeyDel && Array.isArray(receberData)) {
+          const pendingLinked = receberData.filter(inv => {
+            const st = String(inv?.STATUS || '').trim().toLowerCase();
+            if (st === 'recebido' || st === 'pago') return false;
+            const iOS = String(inv.VENDA_OS || inv.OS || inv['OS DA VENDA'] || '').replace(/^#/, '').trim().toLowerCase();
+            return iOS === osKeyDel;
+          });
+          for (const inv of pendingLinked) {
+            await onDeleteRow('CONTAS_RECEBER', inv).catch(() => {});
+          }
         }
       }
     } else {
@@ -1082,10 +1209,12 @@ export const CashHistoryContent = ({
           }
         }
 
+        const formaRestStr = String(item.formaRestanteOS || item.formaRestante || (item.matchedSale && (item.matchedSale.FORMA_RESTANTE || item.matchedSale.formaPagamentoRestante)) || '').trim();
+        const isNonBoletoRest = Boolean(formaRestStr) && !/boleto|carn[eê]|carne|crediario|crediário/i.test(formaRestStr);
         const totalImmediateForSale = Array.isArray(item.paymentSplits) && item.paymentSplits.length > 0
           ? item.paymentSplits.reduce((acc, sp) => acc + parseCurrency(sp.valor), 0)
           : (v > 0 ? v : entradaSinal);
-        const effectiveBoleto = restBoleto > 0 ? restBoleto : (totalImmediateForSale === 0 && isPureBoleto ? (fullOSVal > 0 ? fullOSVal : v) : 0);
+        const effectiveBoleto = isNonBoletoRest ? 0 : (restBoleto > 0 ? restBoleto : (totalImmediateForSale === 0 && isPureBoleto ? (fullOSVal > 0 ? fullOSVal : v) : 0));
         if (effectiveBoleto > 0) {
           const osKey = String(item.osNumero || item.saleId || item.id || `b_${idx}`).replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
           if (!countedOsForBoleto.has(osKey)) {
@@ -1155,7 +1284,7 @@ export const CashHistoryContent = ({
       return;
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalDateIso();
     const rows = filteredMovements.map((mov, index) => {
       const parsedD = parseItemDate(mov);
       const dataHoraFormatted = parsedD ? parsedD.toLocaleString('pt-BR') : (mov.dataHora || mov.DATA || '---');
@@ -1521,7 +1650,7 @@ export const CashHistoryContent = ({
       return;
     }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getLocalDateIso();
     let periodoLabel = 'Histórico Completo';
     if (selectedPeriod === 'HOJE') {
       periodoLabel = 'Hoje';
@@ -1735,7 +1864,7 @@ export const CashHistoryContent = ({
                     const val = e.target.value;
                     setSelectedPeriod(val);
                     if (val === 'PERSONALIZADO' && !customStartDate) {
-                      const todayIso = new Date().toISOString().slice(0, 10);
+                      const todayIso = getLocalDateIso();
                       setCustomStartDate(todayIso);
                       setCustomEndDate(todayIso);
                     }
@@ -1821,7 +1950,7 @@ export const CashHistoryContent = ({
               <button
                 type="button"
                 onClick={() => {
-                  const todayIso = new Date().toISOString().slice(0, 10);
+                  const todayIso = getLocalDateIso();
                   setCustomStartDate(todayIso);
                   setCustomEndDate(todayIso);
                 }}
@@ -1834,7 +1963,7 @@ export const CashHistoryContent = ({
                 onClick={() => {
                   const y = new Date();
                   y.setDate(y.getDate() - 1);
-                  const yIso = y.toISOString().slice(0, 10);
+                  const yIso = getLocalDateIso(y);
                   setCustomStartDate(yIso);
                   setCustomEndDate(yIso);
                 }}
@@ -1846,8 +1975,8 @@ export const CashHistoryContent = ({
                 type="button"
                 onClick={() => {
                   const now = new Date();
-                  const firstDay = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
-                  const todayIso = now.toISOString().slice(0, 10);
+                  const firstDay = getLocalDateIso(new Date(now.getFullYear(), now.getMonth(), 1));
+                  const todayIso = getLocalDateIso(now);
                   setCustomStartDate(firstDay);
                   setCustomEndDate(todayIso);
                 }}

@@ -27,6 +27,11 @@ import {
 } from '../voucherUtils';
 import DocumentAttachmentInput from './DocumentAttachmentInput';
 
+const getLocalDateIso = (d = new Date()) => {
+  const dt = d instanceof Date && !isNaN(d.getTime()) ? d : new Date();
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+};
+
 const parseCurrency = (val) => {
   if (val === null || val === undefined || val === '') return 0;
   if (typeof val === 'number') return isNaN(val) ? 0 : val;
@@ -128,9 +133,11 @@ const parseInitialPayments = (clientData, saleData = {}) => {
     if (matchTotal) {
       val = parseCurrency(matchTotal[1]);
     } else {
-      const matchVal = [...line.matchAll(/R\$\s*([\d.,]+)/gi)];
+      // Ignora sufixos entre parênteses como "(Recebido: R$ 200,00 | Troco: R$ 100,00)" para nunca pegar o Troco!
+      const lineBeforeParen = line.split(/\(Recebido|\(Troco/i)[0] || line;
+      const matchVal = [...lineBeforeParen.matchAll(/R\$\s*([\d.,]+)/gi)];
       if (matchVal.length > 0) {
-        val = parseCurrency(matchVal[matchVal.length - 1][1]);
+        val = parseCurrency(matchVal[0][1]);
       }
     }
 
@@ -295,7 +302,7 @@ const OSGeneratorModal = ({
     let totalAberto = 0;
     let totalVencido = 0;
     let hasOverdue = false;
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getLocalDateIso();
 
     respInvoices.forEach(inv => {
       const val = parseCurrency(inv.VALOR || inv.valor || 0);
@@ -411,7 +418,7 @@ const OSGeneratorModal = ({
   const [payFirstDueDate, setPayFirstDueDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() + 30);
-    return d.toISOString().split('T')[0];
+    return getLocalDateIso(d);
   });
   const [osCustomDueDates, setOsCustomDueDates] = useState({});
   const [payments, setPayments] = useState([]);
@@ -511,7 +518,7 @@ const OSGeneratorModal = ({
         } else {
           const d = new Date(baseDate);
           d.setDate(d.getDate() + 30 * (i - 1));
-          calculatedDate = d.toISOString().split('T')[0];
+          calculatedDate = getLocalDateIso(d);
         }
 
         parcelasDetalhe.push({
@@ -593,7 +600,7 @@ const OSGeneratorModal = ({
 
   const [formData, setFormData] = useState({
     medico: '',
-    dataVenda: new Date().toISOString().split('T')[0],
+    dataVenda: getLocalDateIso(),
     dataEntrega: '',
     lente: '',
     armacao: '',
@@ -818,7 +825,7 @@ const OSGeneratorModal = ({
       const initialCount = pairCount >= 2 ? pairCount : 1;
 
       const rawSaleDate = saleData?.['DATA  DA VENDA'] || saleData?.['DATA DA VENDA'] || saleData?.['DATA_VENDA'] || saleData?.['Data da Venda'] || saleData?.['DATA'] || clientData?.['dataVenda'] || clientData?.['DATA  DA VENDA'] || clientData?.['DATA DA VENDA'] || clientData?.['DATA'];
-      const initialSaleDateIso = ensureIsoDate(rawSaleDate) || new Date().toISOString().split('T')[0];
+      const initialSaleDateIso = ensureIsoDate(rawSaleDate) || getLocalDateIso();
 
       const hasCartItemsInit = Array.isArray(rawItens) && rawItens.length > 0;
       const generatedList = [];
@@ -1128,7 +1135,7 @@ const OSGeneratorModal = ({
       selectedCity: selectedCity || osList[0]?.selectedCity || 'Cajati',
       unidade: selectedCity || osList[0]?.unidade || 'Cajati',
       medico: osList[0]?.medico || formData.medico || '',
-      dataVenda: osList[0]?.dataVenda || formData.dataVenda || new Date().toISOString().split('T')[0],
+      dataVenda: osList[0]?.dataVenda || formData.dataVenda || getLocalDateIso(),
       dataEntrega: osList[0]?.dataEntrega || formData.dataEntrega || '',
       laboratorio: osList[0]?.laboratorio || formData.laboratorio || '',
       lente: '',
@@ -1273,8 +1280,8 @@ const OSGeneratorModal = ({
 
     // Se for alteração de armação ou lente
     if (field === 'armacao' || field === 'lente') {
-      // Se o valor total estiver zerado ou sem valor prévio manual, busca no catálogo
-      if (!isManualTotal || parseCurrency(formData.valorTotal) === 0) {
+      // Se o valor total estiver zerado ou sem valor prévio manual (e NÃO for cortesia ou voucher 100%), busca no catálogo
+      if ((!isManualTotal || parseCurrency(formData.valorTotal) === 0) && !osIsCortesia && !appliedVoucherInfo) {
         const simulatedList = osList.map((item, idx) => {
           if (idx !== activeTabIndex) return item;
           return { ...item, [field]: value, ...extraFields };
@@ -1543,7 +1550,8 @@ const OSGeneratorModal = ({
 
     const newTotal = Math.max(0, +(curTotal - descAmount).toFixed(2));
     const isFullVoucherCover = curTotal > 0 && newTotal <= 0;
-    const entrada = isFullVoucherCover ? 0 : (parseCurrency(formData.valorEntrada) || 0);
+    const rawCurEntrada = parseCurrency(formData.valorEntrada) || 0;
+    const entrada = isFullVoucherCover ? 0 : Math.min(rawCurEntrada, newTotal);
     const newRest = isFullVoucherCover ? 0 : Math.max(0, +(newTotal - entrada).toFixed(2));
 
     setAppliedVoucherInfo({
@@ -1568,7 +1576,7 @@ const OSGeneratorModal = ({
       descontoVoucher: formatCurrency(descAmount),
       DESCONTO_VOUCHER: descAmount,
       valorTotal: formatCurrency(newTotal),
-      valorEntrada: isFullVoucherCover ? '0,00' : prev.valorEntrada,
+      valorEntrada: isFullVoucherCover ? '0,00' : formatCurrency(entrada),
       restante: formatCurrency(newRest),
       ...(isFullVoucherCover ? {
         formasPagamento: `🎟️ Voucher 100% (${seqCode}): R$ 0,00`,
@@ -1676,11 +1684,34 @@ const OSGeneratorModal = ({
       finalFormas = `Entrada (${finalFormaEntrada}): R$ ${formatCurrency(entradaValNum)}`;
     }
 
-    const finalDataVendaIso = osList[0]?.dataVenda || formData.dataVenda || new Date().toISOString().split('T')[0];
+    const nowLocal = new Date();
+    const todayLocalIso = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
+    const finalDataVendaIso = osList[0]?.dataVenda || formData.dataVenda || todayLocalIso;
     const finalDataVendaBr = ensureBrDate(finalDataVendaIso);
-    const saleHora = saleData?.hora || saleData?.HORA || clientData?.hora || clientData?.HORA || '';
-    const saleDataHora = saleData?.dataHora || saleData?.DATA_HORA || '';
-    const saleTimestamp = saleData?.timestamp || '';
+    const saleHora = saleData?.hora || saleData?.HORA || clientData?.hora || clientData?.HORA || nowLocal.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const origSaleDateIso = ensureIsoDate(saleData?.['DATA DA VENDA'] || saleData?.['DATA  DA VENDA'] || saleData?.DATA || saleData?.dataVenda || '');
+    const dateWasChanged = Boolean(finalDataVendaIso && (!origSaleDateIso || origSaleDateIso !== finalDataVendaIso));
+    let saleDataHora = saleData?.dataHora || saleData?.DATA_HORA || '';
+    let saleTimestamp = saleData?.timestamp || '';
+    let saleDataHoraBr = saleData?.DATA_HORA || '';
+    if (dateWasChanged && /^\d{4}-\d{2}-\d{2}$/.test(finalDataVendaIso)) {
+      const [yy, mm, dd] = finalDataVendaIso.split('-').map(Number);
+      const [hh, mn] = String(saleHora || '12:00').split(':').map(Number);
+      const rebuilt = new Date(yy, mm - 1, dd, Number.isFinite(hh) ? hh : 12, Number.isFinite(mn) ? mn : 0, 0);
+      saleDataHora = rebuilt.toISOString();
+      saleTimestamp = rebuilt.getTime();
+      saleDataHoraBr = `${finalDataVendaBr} às ${saleHora}`;
+    }
+
+    const structuredPayments = (payments || []).map(p => ({
+      metodo: p.method === 'Débito' ? 'debito' : p.method === 'Crédito' ? 'credito' : p.method === 'PIX' ? 'pix' : p.method === 'Boleto' ? 'carne' : p.method === 'A Combinar na Retirada' ? 'combinar' : 'dinheiro',
+      method: p.method,
+      forma: formatMethodDisplayName(p.method, p.installments),
+      stage: p.stage || (p.method === 'Boleto' ? 'restante' : 'entrada'),
+      valor: Number((parseCurrency(p.valor) || 0).toFixed(2)),
+      installments: p.installments || 1,
+      texto: p.texto || ''
+    }));
 
     // Alerta de crédito ao vendedor caso o Responsável Legal possua duplicatas/parcelas em aberto ou vencidas
     if (responsavelDebtCheck && responsavelDebtCheck.isInadimplente) {
@@ -1795,7 +1826,7 @@ const OSGeneratorModal = ({
         dataVendaIso: finalDataVendaIso,
         dataHora: saleDataHora || undefined,
         timestamp: saleTimestamp || undefined,
-        DATA_HORA: saleData?.DATA_HORA || undefined,
+        DATA_HORA: saleDataHoraBr || saleData?.DATA_HORA || undefined,
         hora: saleHora || undefined,
         HORA: saleHora || undefined,
         'DATA  DA VENDA': finalDataVendaBr,
@@ -1805,6 +1836,9 @@ const OSGeneratorModal = ({
         'DATA': finalDataVendaBr,
         numeroOS: safeSingleNumeroOS,
         formasPagamento: finalFormas,
+        payments: structuredPayments,
+        pagamentosLista: structuredPayments,
+        pagamentos_json: JSON.stringify(structuredPayments),
         formaPagamentoEntrada: finalFormaEntrada,
         FORMA_ENTRADA: finalFormaEntrada,
         formaPagamentoRestante: finalFormaRestante,
@@ -1856,7 +1890,7 @@ const OSGeneratorModal = ({
         dataVendaIso: finalDataVendaIso,
         dataHora: saleDataHora || undefined,
         timestamp: saleTimestamp || undefined,
-        DATA_HORA: saleData?.DATA_HORA || undefined,
+        DATA_HORA: saleDataHoraBr || saleData?.DATA_HORA || undefined,
         hora: saleHora || undefined,
         HORA: saleHora || undefined,
         'DATA  DA VENDA': finalDataVendaBr,
@@ -1870,6 +1904,9 @@ const OSGeneratorModal = ({
         LOJA: effectiveSaveCity,
         UNIDADE: effectiveSaveCity,
         formasPagamento: finalFormas,
+        payments: structuredPayments,
+        pagamentosLista: structuredPayments,
+        pagamentos_json: JSON.stringify(structuredPayments),
         formaPagamentoEntrada: finalFormaEntrada,
         FORMA_ENTRADA: finalFormaEntrada,
         formaPagamentoRestante: finalFormaRestante,
@@ -1990,7 +2027,7 @@ const OSGeneratorModal = ({
             dataVendaIso: itemDataVendaIso,
             dataHora: saleDataHora || undefined,
             timestamp: saleTimestamp || undefined,
-            DATA_HORA: saleData?.DATA_HORA || undefined,
+            DATA_HORA: saleDataHoraBr || saleData?.DATA_HORA || undefined,
             hora: saleHora || undefined,
             HORA: saleHora || undefined,
             'DATA  DA VENDA': itemDataVendaBr,
@@ -2019,6 +2056,9 @@ const OSGeneratorModal = ({
             'VALOR ENTRADA': idx === 0 ? resolvedMultiFin.entradaFmt : '0,00',
             'RESTANTE': idx === 0 ? resolvedMultiFin.restanteFmt : '0,00',
             formasPagamento: idx === 0 ? finalFormas : `Faturamento Unificado (Ver OS #${safeMultiBaseOS}${osList.length > 1 ? '-1' : ''})`,
+            payments: idx === 0 ? structuredPayments : [],
+            pagamentosLista: idx === 0 ? structuredPayments : [],
+            pagamentos_json: idx === 0 ? JSON.stringify(structuredPayments) : '[]',
             formaPagamentoEntrada: idx === 0 ? finalFormaEntrada : '',
             FORMA_ENTRADA: idx === 0 ? finalFormaEntrada : '',
             formaPagamentoRestante: idx === 0 ? finalFormaRestante : '',

@@ -85,7 +85,9 @@ const fmtMoney = (val) => {
  */
 export const SingleLabelGlassesJewelry = ({ item = {}, storeName = 'YASMIN ÓTICA' }) => {
   const brand = item.MARCA || item.marca || item.brand || 'ÓTICA';
-  const model = item.NOME || item.nome || item.MODELO || item.modelo || item.PRODUTO || item.produto || item.DESCRICAO || 'Produto';
+  const rawItemNome = item.NOME || item.nome || '';
+  const isClientNameLeak = Boolean(rawItemNome && (rawItemNome === item.clientName || rawItemNome === item['Nome Completo'] || rawItemNome === item.CLIENTE));
+  const model = item.armacao || item['ARMAÇÃO'] || item.MODELO || item.modelo || (!isClientNameLeak ? rawItemNome : '') || item.PRODUTO || item.produto || item.DESCRICAO || 'Produto';
   const sku = item.REFERENCIA_SKU || item.referencia_sku || item.CODIGO || item.codigo || item.SKU || item.sku || `SKU-${Date.now().toString().slice(-6)}`;
   const color = item.COR || item.cor || '';
   const size = item.TAMANHO || item.tamanho || '';
@@ -255,7 +257,9 @@ export const SingleLabel50x30 = ({ item = {}, type = 'armacao', storeName = 'YAS
 
   // Modo: Armação / Produto / Geral
   const brand = item.MARCA || item.marca || item.brand || 'ÓTICA';
-  const model = item.NOME || item.nome || item.MODELO || item.modelo || item.PRODUTO || item.produto || item.DESCRICAO || 'Produto';
+  const rawItemNome50 = item.NOME || item.nome || '';
+  const isClientNameLeak50 = Boolean(rawItemNome50 && (rawItemNome50 === item.clientName || rawItemNome50 === item['Nome Completo'] || rawItemNome50 === item.CLIENTE));
+  const model = item.armacao || item['ARMAÇÃO'] || item.MODELO || item.modelo || (!isClientNameLeak50 ? rawItemNome50 : '') || item.PRODUTO || item.produto || item.DESCRICAO || 'Produto';
   const sku = item.REFERENCIA_SKU || item.referencia_sku || item.CODIGO || item.codigo || item.SKU || item.sku || `SKU-${Date.now().toString().slice(-6)}`;
   const color = item.COR || item.cor || '';
   const size = item.TAMANHO || item.tamanho || '';

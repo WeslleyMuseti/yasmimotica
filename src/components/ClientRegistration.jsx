@@ -356,34 +356,30 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
     ) || client;
     setEditingClientData(stripEphemeralClientFields(rawOriginal));
 
-    const lastSale = salesData && salesData.length > 0
-      ? salesData.slice().reverse().find(s => isSameClient(rawOriginal, s))
-      : null;
-
-    const baseValues = extractClientEditFormValues(rawOriginal, lastSale);
+    const baseValues = extractClientEditFormValues(rawOriginal, null);
     setFormData({
       ...baseValues,
-      // Campos Completos da OS
-      numeroOS: rawOriginal['numeroOS'] || rawOriginal['OS DA VENDA'] || rawOriginal['OS'] || rawOriginal['VENDA_OS'] || lastSale?.['OS DA VENDA'] || lastSale?.['OS'] || '',
-      medico: rawOriginal['medico'] || rawOriginal['MEDICO'] || rawOriginal['Médico'] || lastSale?.['MEDICO'] || '',
-      dataEntrega: rawOriginal['dataEntrega'] || rawOriginal['DATA ENTREGA ÓCULOS'] || rawOriginal['DATA_ENTREGA'] || rawOriginal['PREVISAO_ENTREGA'] || lastSale?.['DATA ENTREGA ÓCULOS'] || '',
-      unidadeOS: rawOriginal['unidadeOS'] || rawOriginal['UNIDADE'] || rawOriginal['Cidade'] || rawOriginal['CIDADE'] || lastSale?.['CIDADE'] || lastSale?.['LOJA'] || '',
-      odEsf: rawOriginal['odEsf'] || rawOriginal['OD_ESF'] || lastSale?.['OD_ESF'] || '',
-      odCil: rawOriginal['odCil'] || rawOriginal['OD_CIL'] || lastSale?.['OD_CIL'] || '',
-      odEixo: rawOriginal['odEixo'] || rawOriginal['OD_EIXO'] || lastSale?.['OD_EIXO'] || '',
-      odDnp: rawOriginal['odDnp'] || rawOriginal['OD_DNP'] || lastSale?.['OD_DNP'] || '',
-      odAlt: rawOriginal['odAlt'] || rawOriginal['OD_ALT'] || lastSale?.['OD_ALT'] || '',
-      oeEsf: rawOriginal['oeEsf'] || rawOriginal['OE_ESF'] || lastSale?.['OE_ESF'] || '',
-      oeCil: rawOriginal['oeCil'] || rawOriginal['OE_CIL'] || lastSale?.['OE_CIL'] || '',
-      oeEixo: rawOriginal['oeEixo'] || rawOriginal['OE_EIXO'] || lastSale?.['OE_EIXO'] || '',
-      oeDnp: rawOriginal['oeDnp'] || rawOriginal['OE_DNP'] || lastSale?.['OE_DNP'] || '',
-      oeAlt: rawOriginal['oeAlt'] || rawOriginal['OE_ALT'] || lastSale?.['OE_ALT'] || '',
-      adicao: rawOriginal['adicao'] || rawOriginal['ADICAO'] || lastSale?.['ADICAO'] || '',
-      valorTotal: rawOriginal['valorTotal'] || rawOriginal['VALOR TOTAL'] || rawOriginal['VALOR DA VENDA'] || rawOriginal['VALOR DO ORÇAMENTO'] || lastSale?.['VALOR TOTAL'] || rawOriginal['Valor Devido'] || '',
-      valorEntrada: rawOriginal['valorEntrada'] || rawOriginal['VALOR ENTRADA'] || rawOriginal['SINAL'] || lastSale?.['VALOR ENTRADA'] || '',
-      restante: rawOriginal['restante'] || rawOriginal['RESTANTE'] || lastSale?.['RESTANTE'] || '',
-      formasPagamento: rawOriginal['formasPagamento'] || rawOriginal['FORMAS_PAGAMENTO'] || rawOriginal['MEIO_PAGAMENTO'] || rawOriginal['FORMA DE PAGAMENTO'] || lastSale?.['FORMAS_PAGAMENTO'] || '',
-      observacoes: rawOriginal['observacoes'] || rawOriginal['OBSERVACOES'] || rawOriginal['Obs'] || lastSale?.['OBSERVACOES'] || ''
+      // Campos Completos da OS pertencentes ao próprio cadastro (nunca carimbar campos de vendas antigas sobre CLIENTES_CADASTRADOS)
+      numeroOS: rawOriginal['numeroOS'] || rawOriginal['OS DA VENDA'] || rawOriginal['OS'] || rawOriginal['VENDA_OS'] || '',
+      medico: rawOriginal['medico'] || rawOriginal['MEDICO'] || rawOriginal['Médico'] || '',
+      dataEntrega: rawOriginal['dataEntrega'] || rawOriginal['DATA ENTREGA ÓCULOS'] || rawOriginal['DATA_ENTREGA'] || rawOriginal['PREVISAO_ENTREGA'] || '',
+      unidadeOS: rawOriginal['unidadeOS'] || rawOriginal['UNIDADE'] || rawOriginal['Cidade'] || rawOriginal['CIDADE'] || '',
+      odEsf: rawOriginal['odEsf'] || rawOriginal['OD_ESF'] || '',
+      odCil: rawOriginal['odCil'] || rawOriginal['OD_CIL'] || '',
+      odEixo: rawOriginal['odEixo'] || rawOriginal['OD_EIXO'] || '',
+      odDnp: rawOriginal['odDnp'] || rawOriginal['OD_DNP'] || '',
+      odAlt: rawOriginal['odAlt'] || rawOriginal['OD_ALT'] || '',
+      oeEsf: rawOriginal['oeEsf'] || rawOriginal['OE_ESF'] || '',
+      oeCil: rawOriginal['oeCil'] || rawOriginal['OE_CIL'] || '',
+      oeEixo: rawOriginal['oeEixo'] || rawOriginal['OE_EIXO'] || '',
+      oeDnp: rawOriginal['oeDnp'] || rawOriginal['OE_DNP'] || '',
+      oeAlt: rawOriginal['oeAlt'] || rawOriginal['OE_ALT'] || '',
+      adicao: rawOriginal['adicao'] || rawOriginal['ADICAO'] || '',
+      valorTotal: rawOriginal['valorTotal'] || rawOriginal['VALOR TOTAL'] || rawOriginal['VALOR DA VENDA'] || rawOriginal['VALOR DO ORÇAMENTO'] || rawOriginal['Valor Devido'] || '',
+      valorEntrada: rawOriginal['valorEntrada'] || rawOriginal['VALOR ENTRADA'] || rawOriginal['SINAL'] || '',
+      restante: rawOriginal['restante'] || rawOriginal['RESTANTE'] || '',
+      formasPagamento: rawOriginal['formasPagamento'] || rawOriginal['FORMAS_PAGAMENTO'] || rawOriginal['MEIO_PAGAMENTO'] || rawOriginal['FORMA DE PAGAMENTO'] || '',
+      observacoes: rawOriginal['observacoes'] || rawOriginal['OBSERVACOES'] || rawOriginal['Obs'] || ''
     });
     setDuplicateNameError('');
     setDuplicateCpfError('');
@@ -538,6 +534,65 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
 
         if (saveResult.queued) {
           alert('Cadastro salvo localmente neste aparelho e enfileirado para sincronizar automaticamente assim que a conexão com a nuvem estabilizar.');
+        }
+
+        // 🛡️ Propagação de identidade do cliente editado (Nome, CPF, WhatsApp, Cidade, Responsável) para OS/Vendas, Contas a Receber e Fluxo de Caixa
+        const oldName = String(editingClientData['Nome Completo'] || editingClientData['NOME'] || '').trim();
+        const oldCpf = String(editingClientData['CPF / CNPJ'] || editingClientData['CPF'] || '').trim();
+        const oldPhone = String(editingClientData['WhatsApp'] || editingClientData['TELEFONE'] || '').trim();
+        const oldRespName = String(editingClientData['Responsável Nome'] || editingClientData['Responsável'] || '').trim();
+        const oldRespCpf = String(editingClientData['Responsável CPF'] || '').trim();
+        const newCpf = String(updatedRowData['CPF / CNPJ'] || updatedRowData['CPF'] || '').trim();
+        const newPhone = String(updatedRowData['WhatsApp'] || updatedRowData['TELEFONE'] || '').trim();
+        const newRespName = String(updatedRowData['Responsável Nome'] || updatedRowData['Responsável'] || '').trim();
+        const newRespCpf = String(updatedRowData['Responsável CPF'] || '').trim();
+        const identityChanged = (oldName !== trimmedName) || (oldCpf !== newCpf) || (oldPhone !== newPhone) || (oldRespName !== newRespName) || (oldRespCpf !== newRespCpf);
+
+        if (identityChanged && onUpdateRow) {
+          const salesSheet = data?.['Registro_Vendas'] ? 'Registro_Vendas' : 'BD MARKETING';
+          const linkedSales = (salesData || []).filter(s => s && isSameClient(editingClientData, s));
+          for (const sale of linkedSales) {
+            const isTitularSame = !sale.TITULAR_NOME || String(sale.TITULAR_NOME).trim().toLowerCase() === oldName.toLowerCase();
+            await onUpdateRow(salesSheet, sale, {
+              ...sale,
+              ...(isTitularSame ? {
+                CLIENTE: trimmedName, 'NOME CLIENTE': trimmedName, NOME: trimmedName, TITULAR_NOME: trimmedName
+              } : {}),
+              CPF: newCpf, CLIENTE_CPF: newCpf, 'CPF / CNPJ': newCpf,
+              TELEFONE: newPhone, WhatsApp: newPhone,
+              ...(oldRespName !== newRespName || oldRespCpf !== newRespCpf ? {
+                RESPONSAVEL_NOME: newRespName, RESPONSAVEL: newRespName, 'Responsável Nome': newRespName, 'Responsável Legal': newRespName,
+                RESPONSAVEL_CPF: newRespCpf, 'Responsável CPF': newRespCpf
+              } : {})
+            }).catch(() => {});
+          }
+          const linkedReceber = (receberData || []).filter(r => r && isSameClient(editingClientData, r));
+          for (const inv of linkedReceber) {
+            const isRespPayer = inv.TITULAR_TIPO === 'responsavel' || inv.PAGADOR_TIPO === 'Responsável';
+            await onUpdateRow('CONTAS_RECEBER', inv, {
+              ...inv,
+              ...(!isRespPayer ? {
+                CLIENTE: trimmedName, 'NOME CLIENTE': trimmedName, NOME: trimmedName, PAGADOR: trimmedName, PAGADOR_NOME: trimmedName,
+                CPF: newCpf, CLIENTE_CPF: newCpf, PAGADOR_CPF: newCpf
+              } : {
+                PACIENTE: trimmedName,
+                ...(oldRespName !== newRespName ? { CLIENTE: newRespName, PAGADOR: newRespName, PAGADOR_NOME: newRespName } : {}),
+                ...(oldRespCpf !== newRespCpf ? { CPF: newRespCpf, CLIENTE_CPF: newRespCpf, PAGADOR_CPF: newRespCpf } : {})
+              }),
+              RESPONSAVEL_NOME: newRespName, 'Responsável Legal': newRespName, RESPONSAVEL_CPF: newRespCpf, 'Responsável CPF': newRespCpf
+            }).catch(() => {});
+          }
+          const linkedFluxo = (data?.['FLUXO_CAIXA'] || []).filter(m => m && (
+            (editingClientData.id && m.CLIENTE_ID === editingClientData.id) ||
+            (oldCpf && (m.CPF === oldCpf || m.CLIENTE_CPF === oldCpf)) ||
+            (oldName && String(m.cliente || m.CLIENTE || '').trim().toLowerCase() === oldName.toLowerCase())
+          ));
+          for (const mov of linkedFluxo) {
+            await onUpdateRow('FLUXO_CAIXA', mov, {
+              ...mov,
+              cliente: trimmedName, CLIENTE: trimmedName, CPF: newCpf, CLIENTE_CPF: newCpf
+            }).catch(() => {});
+          }
         }
         // 🛡️ Importante: editar dados cadastrais do cliente NUNCA quita parcelas em CONTAS_RECEBER automaticamente.
         // Baixas financeiras devem ocorrer apenas por ação explícita no ERP ou no modal de recebimento.
@@ -1359,17 +1414,26 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
     const clientId = profileClientData.id || profileClientData['_id'] || '';
     const clientCpf = String(profileClientData['CPF / CNPJ'] || profileClientData['CPF'] || '').trim();
     const clientName = profileClientData['Nome Completo'] || profileClientData['NOME'] || 'Cliente';
-    const todayStr = new Date().toLocaleDateString('pt-BR');
-    const todayIso = new Date().toISOString().split('T')[0];
+    const isInvOpenForPayment = (conta) => {
+      const st = String(conta?.STATUS || conta?.status || 'Pendente').trim().toLowerCase();
+      return !['recebido', 'pago', 'liquidado', 'cancelado', 'reparcelado', 'substituido'].includes(st);
+    };
+    const nowL = new Date();
+    const todayLocalIso = `${nowL.getFullYear()}-${String(nowL.getMonth() + 1).padStart(2, '0')}-${String(nowL.getDate()).padStart(2, '0')}`;
+    const todayStr = nowL.toLocaleDateString('pt-BR');
+    const todayIso = todayLocalIso;
 
     // Resolução robusta da Data do Pagamento
     const rawPaymentDate = opts.paymentDate;
     const targetDateIso = rawPaymentDate
-      ? (rawPaymentDate.includes('/') ? rawPaymentDate.split('/').reverse().join('-') : rawPaymentDate)
+      ? (rawPaymentDate.includes('/') ? rawPaymentDate.split('/').reverse().join('-') : rawPaymentDate.slice(0, 10))
       : todayIso;
     const targetDateStr = targetDateIso.includes('-')
       ? targetDateIso.split('-').reverse().join('/')
       : (rawPaymentDate || todayStr);
+    const nowTimeStr = `${String(nowL.getHours()).padStart(2, '0')}:${String(nowL.getMinutes()).padStart(2, '0')}`;
+    const [py, pm, pd] = targetDateIso.split('-').map(Number);
+    const payDateObj = new Date(py || nowL.getFullYear(), (pm || (nowL.getMonth() + 1)) - 1, pd || nowL.getDate(), nowL.getHours(), nowL.getMinutes(), 0);
 
     const paymentMethod = opts.paymentMethod || 'Dinheiro';
     const countInCash = opts.countInCash !== undefined ? opts.countInCash : true;
@@ -1381,24 +1445,35 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
       || (currentUser?.role === 'vendedor' ? (currentUser.city || currentUser.assignedStore) : null) 
       || 'Cajati';
 
+    let settledInstallmentId = specificInvoice?.id || '';
+    let localNextReceber = Array.isArray(receberData) ? [...receberData] : [];
+
     // 1. Quitação no ERP (CONTAS_RECEBER)
-    if (specificInvoice && onUpdateRow) {
-      // Quitação direta de parcela específica
-      onUpdateRow('CONTAS_RECEBER', specificInvoice, {
+    if (specificInvoice && (onUpdateRow || onAddRow)) {
+      const isSyntheticInvoice = String(specificInvoice.id || '').startsWith('boleto_profile_');
+      const paidPayload = {
         ...specificInvoice,
+        id: isSyntheticInvoice ? `rec_${Date.now()}_${Math.random().toString(36).substr(2, 5)}` : specificInvoice.id,
         STATUS: 'Recebido',
         status: 'Recebido',
         DATA_RECEBIMENTO: targetDateIso,
         DATA_PAGAMENTO: targetDateIso,
         FORMA_PAGAMENTO: paymentMethod,
         MEIO_PAGAMENTO: paymentMethod
-      });
+      };
+      settledInstallmentId = paidPayload.id || '';
+      if (isSyntheticInvoice && onAddRow) {
+        onAddRow('CONTAS_RECEBER', paidPayload);
+        localNextReceber.push(paidPayload);
+      } else if (onUpdateRow) {
+        onUpdateRow('CONTAS_RECEBER', specificInvoice, paidPayload);
+        localNextReceber = localNextReceber.map(r => (r === specificInvoice || (specificInvoice.id && r?.id === specificInvoice.id)) ? paidPayload : r);
+      }
     } else if (receberData && receberData.length > 0 && onUpdateRow) {
-      // Quitação sequencial inteligente: busca duplicatas em aberto do cliente
-      const clientInvoices = receberData.filter(conta => {
-        const st = (conta.STATUS || conta.status || '').trim();
-        return isSameClient(profileClientData, conta) && st !== 'Recebido' && st !== 'Pago';
-      });
+      // Quitação sequencial inteligente: busca duplicatas realmente em aberto do cliente (exclui canceladas/reparceladas/pagas)
+      const clientInvoices = receberData.filter(conta =>
+        isSameClient(profileClientData, conta) && isInvOpenForPayment(conta)
+      );
 
       // Se o usuário selecionou uma OS, prioriza parcelas vinculadas a essa OS
       if (osClean && osClean !== '—') {
@@ -1413,7 +1488,6 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
           return dA - dB;
         });
       } else {
-        // Ordena pelas parcelas com vencimento mais antigo primeiro
         clientInvoices.sort((a, b) => {
           const dA = new Date(a.DATA_VENCIMENTO || 0);
           const dB = new Date(b.DATA_VENCIMENTO || 0);
@@ -1426,7 +1500,7 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
         if (remainingToSettle <= 0) break;
         const contaVal = parseCurrency(conta.VALOR || conta.valor);
         if (remainingToSettle >= contaVal) {
-          onUpdateRow('CONTAS_RECEBER', conta, {
+          const paidRow = {
             ...conta,
             STATUS: 'Recebido',
             status: 'Recebido',
@@ -1434,22 +1508,27 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
             DATA_PAGAMENTO: targetDateIso,
             FORMA_PAGAMENTO: paymentMethod,
             MEIO_PAGAMENTO: paymentMethod
-          });
+          };
+          if (!settledInstallmentId) settledInstallmentId = conta.id || '';
+          onUpdateRow('CONTAS_RECEBER', conta, paidRow);
+          localNextReceber = localNextReceber.map(r => (r === conta || (conta.id && r?.id === conta.id)) ? paidRow : r);
           remainingToSettle -= contaVal;
         } else {
           // Pagamento parcial: abate o saldo da parcela
           const novoSaldo = Math.max(0, contaVal - remainingToSettle);
-          onUpdateRow('CONTAS_RECEBER', conta, {
+          const partialRow = {
             ...conta,
             VALOR: novoSaldo.toFixed(2).replace('.', ','),
             OBSERVACOES: `${conta.OBSERVACOES || ''} (Abatido R$ ${remainingToSettle.toFixed(2).replace('.', ',')} via ${paymentMethod} em ${targetDateStr})`.trim()
-          });
+          };
+          onUpdateRow('CONTAS_RECEBER', conta, partialRow);
+          localNextReceber = localNextReceber.map(r => (r === conta || (conta.id && r?.id === conta.id)) ? partialRow : r);
           remainingToSettle = 0;
         }
       }
     }
 
-    // 2. Registrar Entrada de Dinheiro no FLUXO_CAIXA
+    // 2. Registrar Entrada de Dinheiro no FLUXO_CAIXA com todos os aliases temporais + installmentId
     const respNome = (profileClientData['Responsável Nome'] || profileClientData['responsavelNome'] || '').trim();
     const effectiveClientDisplay = respNome && respNome.toLowerCase() !== clientName.toLowerCase()
       ? `${clientName} (Resp: ${respNome})`
@@ -1458,10 +1537,20 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
     if (countInCash && onAddRow) {
       onAddRow('FLUXO_CAIXA', {
         id: `mov_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+        installmentId: settledInstallmentId,
+        parcelaId: settledInstallmentId,
         tipo: 'RECEBIMENTO',
-        dataHora: `${targetDateIso}T${new Date().toTimeString().split(' ')[0]}`,
+        dataHora: payDateObj.toISOString(),
+        DATA_HORA: `${targetDateStr} às ${nowTimeStr}`,
+        timestamp: payDateObj.getTime(),
         data: targetDateStr,
+        DATA: targetDateStr,
+        hora: nowTimeStr,
+        HORA: nowTimeStr,
         unidade: clientCity,
+        CIDADE: clientCity,
+        LOJA: clientCity,
+        UNIDADE: clientCity,
         operador: currentUser?.username || 'Caixa',
         valor: amountPaid,
         formaPagamento: paymentMethod,
@@ -1477,15 +1566,32 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
       });
     }
 
-    // 3. Atualizar Ficha do Cliente (CLIENTES_CADASTRADOS)
+    // 3. Atualizar Ficha do Cliente (CLIENTES_CADASTRADOS) recalculando dívida, status e próximo vencimento reais
+    const remainingOpenClientInvoices = localNextReceber.filter(r => isSameClient(profileClientData, r) && isInvOpenForPayment(r));
+    const hasErpInvoices = localNextReceber.some(r => isSameClient(profileClientData, r));
     const currentDebt = parseCurrency(profileClientData['Valor Devido']);
-    const newDebt = Math.max(0, currentDebt - amountPaid);
-    const newStatus = newDebt === 0 ? 'Em dia' : profileClientData['Status de Pagamento'];
+    const newDebt = hasErpInvoices
+      ? remainingOpenClientInvoices.reduce((acc, r) => acc + parseCurrency(r.VALOR || r.valor || 0), 0)
+      : Math.max(0, currentDebt - amountPaid);
+    const stillHasOverdue = remainingOpenClientInvoices.some(r => {
+      const dRaw = String(r.DATA_VENCIMENTO || r['DATA VENCIMENTO'] || r.VENCIMENTO || '').trim();
+      const dIso = /^\d{2}\/\d{2}\/\d{4}$/.test(dRaw) ? dRaw.split('/').reverse().join('-') : dRaw.slice(0, 10);
+      return dIso && dIso < todayIso;
+    });
+    const nextDueSorted = remainingOpenClientInvoices
+      .map(r => {
+        const dRaw = String(r.DATA_VENCIMENTO || r['DATA VENCIMENTO'] || r.VENCIMENTO || '').trim();
+        return /^\d{2}\/\d{2}\/\d{4}$/.test(dRaw) ? dRaw.split('/').reverse().join('-') : dRaw.slice(0, 10);
+      })
+      .filter(Boolean)
+      .sort();
+    const newStatus = newDebt <= 0 ? 'Em dia' : (stillHasOverdue ? 'Inadimplente' : 'Pendente');
 
     const updatedClient = {
       ...profileClientData,
       'Valor Devido': newDebt.toFixed(2).replace('.', ','),
-      'Status de Pagamento': newStatus
+      'Status de Pagamento': newStatus,
+      'Data de Vencimento': nextDueSorted[0] || (newDebt <= 0 ? '' : (profileClientData['Data de Vencimento'] || ''))
     };
 
     if (onUpdateClient) {
@@ -2689,23 +2795,43 @@ const ClientRegistration = ({ currentUser, clientsData, salesData = [], lentesDa
         }}
         onUpdateStatus={(newStatus) => {
           if (onUpdateClient && profileClientData) {
+            const pendingToSettle = (newStatus === 'Em dia' && receberData && receberData.length > 0)
+              ? receberData.filter(conta => {
+                  const st = (conta.STATUS || conta.status || '').trim().toLowerCase();
+                  return isSameClient(profileClientData, conta) && ['pendente', 'atrasado', 'inadimplente'].includes(st);
+                })
+              : [];
+
+            if (pendingToSettle.length > 0) {
+              const confirmMass = window.confirm(
+                `Este cliente possui ${pendingToSettle.length} parcela(s) em aberto no financeiro.\n\nDeseja realmente marcar o cliente como "Em dia" e quitar TODAS essas parcelas automaticamente?`
+              );
+              if (!confirmMass) return;
+            }
+
+            const nowL = new Date();
+            const todayIsoLocal = `${nowL.getFullYear()}-${String(nowL.getMonth() + 1).padStart(2, '0')}-${String(nowL.getDate()).padStart(2, '0')}`;
+            const updatedCliStatus = {
+              ...profileClientData,
+              'Status de Pagamento': newStatus,
+              ...(newStatus === 'Em dia' ? { 'Valor Devido': '0,00', 'Data de Vencimento': '' } : {})
+            };
             onUpdateClient({
               oldRow: profileClientData,
-              newRow: { ...profileClientData, 'Status de Pagamento': newStatus }
+              newRow: updatedCliStatus
             });
-            setProfileClientData({ ...profileClientData, 'Status de Pagamento': newStatus });
+            setProfileClientData(updatedCliStatus);
 
             // Sincronização com Contas a Receber do ERP com casamento estrito
-            if (newStatus === 'Em dia' && receberData && receberData.length > 0 && onUpdateRow) {
-              receberData.forEach(conta => {
-                const st = (conta.STATUS || conta.status || '').trim();
-                if (isSameClient(profileClientData, conta) && (st === 'Pendente' || st === 'Atrasado' || st === 'Inadimplente')) {
-                  onUpdateRow('CONTAS_RECEBER', conta, {
-                    ...conta,
-                    STATUS: 'Recebido',
-                    DATA_RECEBIMENTO: new Date().toISOString().split('T')[0]
-                  });
-                }
+            if (newStatus === 'Em dia' && pendingToSettle.length > 0 && onUpdateRow) {
+              pendingToSettle.forEach(conta => {
+                onUpdateRow('CONTAS_RECEBER', conta, {
+                  ...conta,
+                  STATUS: 'Recebido',
+                  status: 'Recebido',
+                  DATA_RECEBIMENTO: todayIsoLocal,
+                  DATA_PAGAMENTO: todayIsoLocal
+                });
               });
             }
           }

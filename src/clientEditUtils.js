@@ -88,7 +88,7 @@ export const CLIENT_FIELD_ALIAS_GROUPS = [
   {
     canonical: 'Cidade',
     syncAll: ['Cidade', 'CIDADE'],
-    legacyAliases: []
+    legacyAliases: ['UNIDADE', 'Loja', 'LOJA']
   },
   {
     canonical: 'Estado',

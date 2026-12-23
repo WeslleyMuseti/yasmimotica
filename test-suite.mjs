@@ -14049,7 +14049,236 @@ async function runTests() {
     console.log('  ✅ Test 147 Passed: Geração sequencial de OS 100% contínua, sem pulos em acessórios e Multi-OS blindado!\n');
   }
 
-  console.log('🎉 ALL 147 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 148: Fase 1 — Integridade de Aliases, Limpeza Explícita e Blindagem de RowEditModal ───
+  {
+    console.log('▶ Test 148: Fase 1 — Aliases (DETALHES vs OBSERVACOES, FLUXO_CAIXA, Limpeza Explícita) e RowEditModal');
+    const dataTableSrc = fs.readFileSync(path.join(__dirname, 'src/components/DataTable.jsx'), 'utf-8');
+    const appSrc = fs.readFileSync(path.join(__dirname, 'src/App.jsx'), 'utf-8');
+    const rowEditSrc = fs.readFileSync(path.join(__dirname, 'src/components/RowEditModal.jsx'), 'utf-8');
+
+    // DETALHES e OBSERVACOES não podem compartilhar o mesmo grupo de aliases
+    if (!dataTableSrc.includes("id: 'detalhes'") || !dataTableSrc.includes("id: 'observacoes'")) {
+      throw new Error('DataTable.jsx deve separar os grupos de aliases detalhes e observacoes');
+    }
+    // FLUXO_CAIXA deve pular sincronização do grupo valor (VALOR caixa != VALOR TOTAL OS)
+    if (!appSrc.includes("sheetName === 'FLUXO_CAIXA' && group.id === 'valor'")) {
+      throw new Error('App.jsx syncRowAliases deve pular group.id === valor para FLUXO_CAIXA');
+    }
+    // Limpeza explícita de campos deve propagar "" entre aliases
+    if (!appSrc.includes('hasExplicitChange') || !appSrc.includes('allLinkedOS')) {
+      throw new Error('App.jsx syncRowAliases deve suportar limpeza explícita e renomeação em allLinkedOS');
+    }
+    // RowEditModal deve preservar arrays/objetos/booleanos e restringir serial Excel a campos de data
+    if (!rowEditSrc.includes('preservedStructuredFieldsRef') || !rowEditSrc.includes('isDateFieldKey')) {
+      throw new Error('RowEditModal.jsx deve preservar campos estruturados/booleanos e validar isDateFieldKey para serial Excel');
+    }
+    console.log('  ✅ Test 148 Passed: Fase 1 (Aliases, FLUXO_CAIXA, limpeza explícita e RowEditModal) validada!\n');
+  }
+
+  // ─── TEST 149: Fase 2 — Edição de OS, Responsável/Titular, Semáforo e Fidelidade de Impressões ───
+  {
+    console.log('▶ Test 149: Fase 2 — Edição de OS, Responsável Limpo, Semáforo, Titular e Impressões');
+    const { resolveDistinctResponsible: resolveResp149 } = await import('./src/reparcelamentoUtils.js');
+    const { buildDeliveryDatesPayload: buildDeliv149 } = await import('./src/osDeliveryUtils.js');
+    // 1. resolveDistinctResponsible respeita RESPONSAVEL_CLEARED e prioriza edição da OS sobre safeClient
+    const clearedResp = resolveResp149(
+      { RESPONSAVEL_CLEARED: true, CLIENTE: 'João' },
+      { 'Nome Completo': 'João', 'Responsável Nome': 'Maria Antiga', 'Responsável CPF': '111.111.111-11' }
+    );
+    if (clearedResp.respName !== '' || clearedResp.respCpf !== '') {
+      throw new Error(`RESPONSAVEL_CLEARED deveria zerar responsável, mas retornou: ${JSON.stringify(clearedResp)}`);
+    }
+    const editedResp = resolveResp149(
+      { RESPONSAVEL_NOME: 'Carlos Novo', RESPONSAVEL_CPF: '222.222.222-22', CLIENTE: 'João' },
+      { 'Nome Completo': 'João', 'Responsável Nome': 'Maria Antiga', 'Responsável CPF': '111.111.111-11' }
+    );
+    if (editedResp.respName !== 'Carlos Novo' || editedResp.respCpf !== '222.222.222-22') {
+      throw new Error(`Responsável editado na OS deveria prevalecer sobre ficha do cliente, retornou: ${JSON.stringify(editedResp)}`);
+    }
+
+    // 2. buildDeliveryDatesPayload limpa DATA_RECEBIMENTO ao apagar dataRetirada
+    const clearedDeliv = buildDeliv149({ dataChegada: '2026-10-10', dataRetirada: '' });
+    if (clearedDeliv.DATA_RECEBIMENTO !== '' || clearedDeliv.DATA_RETIRADA !== '') {
+      throw new Error('buildDeliveryDatesPayload deve limpar DATA_RECEBIMENTO quando dataRetirada for apagada');
+    }
+
+    // 3. Verificações estruturais em EditOSModal, OSManagement, PrintableReceipt, PrintableLabel e ClientProfileModal
+    const editOsSrc = fs.readFileSync(path.join(__dirname, 'src/components/EditOSModal.jsx'), 'utf-8');
+    const osMgmtSrc = fs.readFileSync(path.join(__dirname, 'src/components/OSManagement.jsx'), 'utf-8');
+    const receiptSrc = fs.readFileSync(path.join(__dirname, 'src/components/PrintableReceipt.jsx'), 'utf-8');
+    const labelSrc = fs.readFileSync(path.join(__dirname, 'src/components/PrintableLabel.jsx'), 'utf-8');
+    const cliProfSrc = fs.readFileSync(path.join(__dirname, 'src/components/ClientProfileModal.jsx'), 'utf-8');
+
+    if (!editOsSrc.includes('RESPONSAVEL_CLEARED') || !editOsSrc.includes('pagamentosLista')) {
+      throw new Error('EditOSModal.jsx deve gravar RESPONSAVEL_CLEARED e pagamentosLista');
+    }
+    if (!osMgmtSrc.includes('effectiveReceber') || !osMgmtSrc.includes('order.titularClientName')) {
+      throw new Error('OSManagement.jsx deve usar effectiveReceber pós-mutações e order.titularClientName');
+    }
+    if (!receiptSrc.includes('SALDO A PAGAR (')) {
+      throw new Error('PrintableReceipt.jsx deve exibir rótulo dinâmico de saldo a pagar');
+    }
+    if (!labelSrc.includes('isClientNameLeak')) {
+      throw new Error('PrintableLabel.jsx deve impedir vazamento de nome do cliente como modelo de produto');
+    }
+    if (!cliProfSrc.includes('resolveOSUnit(compra, currentClient)')) {
+      throw new Error('ClientProfileModal.jsx deve usar resolveOSUnit ao imprimir OS');
+    }
+    console.log('  ✅ Test 149 Passed: Fase 2 (Edição de OS, Responsável, Semáforo, Titular e Impressões) validada!\n');
+  }
+
+  // ─── TEST 150: Fase 3 — PDV, UTC+3h em Turnos, Splits de Pagamento, Troco e Fechamento de Caixa ───
+  {
+    console.log('▶ Test 150: Fase 3 — Correção UTC+3h, Splits de Pagamento, Troco, Fechamento e Histórico de Caixa');
+    const {
+      parseItemDate: parseItemDate150,
+      extractImmediatePaymentSplitsFromSale: extractSplits150,
+      buildSyncedCashMovementFromSale: buildSyncedMov150,
+      buildCombinedShiftMovements: buildCombined150
+    } = await import('./src/cashShiftUtils.js');
+    const { buildNormalizedDateTime: buildNormDt150 } = await import('./src/dateSyncUtils.js');
+    const { prepareCashMovementRows: buildSheet150 } = await import('./src/cashMovementUtils.js');
+
+    // 1. parseItemDate deve converter ISO UTC (...Z) para horário LOCAL (não copiar hora UTC literalmente)
+    const utcStr = '2026-12-23T12:00:00.000Z';
+    const expectedMs = new Date(utcStr).getTime();
+    const parsedFromStr = parseItemDate150(utcStr);
+    const parsedFromObj = parseItemDate150({ dataHora: utcStr });
+    if (!parsedFromStr || parsedFromStr.getTime() !== expectedMs) {
+      throw new Error(`parseItemDate(string UTC) sofreu desvio de fuso: esperado ${expectedMs}, recebido ${parsedFromStr?.getTime()}`);
+    }
+    if (!parsedFromObj || parsedFromObj.getTime() !== expectedMs) {
+      throw new Error(`parseItemDate({dataHora: UTC}) sofreu desvio de fuso: esperado ${expectedMs}, recebido ${parsedFromObj?.getTime()}`);
+    }
+
+    // 2. buildNormalizedDateTime não pode transformar 00:15 em 12:15
+    const midnightNorm = buildNormDt150('2026-12-23', '00:15');
+    if (midnightNorm.dateObj.getHours() !== 0 || midnightNorm.dateObj.getMinutes() !== 15) {
+      throw new Error(`buildNormalizedDateTime corrompeu 00:15 para ${midnightNorm.dateObj.getHours()}:${midnightNorm.dateObj.getMinutes()}`);
+    }
+
+    // 3. extractImmediatePaymentSplitsFromSale lê pagamentosLista do PDV e buildSyncedCashMovementFromSale não marca A Combinar como Boleto
+    const splitsFromPdv = extractSplits150({
+      'VALOR TOTAL': '300,00',
+      'VALOR ENTRADA': '200,00',
+      'RESTANTE': '100,00',
+      'FORMA_RESTANTE': 'A Combinar na Retirada',
+      pagamentosLista: [
+        { metodo: 'dinheiro', valor: 120, stage: 'entrada' },
+        { metodo: 'pix', valor: 80, stage: 'entrada' }
+      ]
+    });
+    if (splitsFromPdv.length !== 2 || splitsFromPdv[0].valor !== 120 || splitsFromPdv[1].valor !== 80) {
+      throw new Error(`extractImmediatePaymentSplitsFromSale deveria extrair 2 splits de pagamentosLista: ${JSON.stringify(splitsFromPdv)}`);
+    }
+    const syncedNonBoletoMov = buildSyncedMov150({
+      'OS DA VENDA': 'CAJ-090',
+      'VALOR TOTAL': '300,00',
+      'VALOR ENTRADA': '200,00',
+      'RESTANTE': '100,00',
+      'FORMA_RESTANTE': 'A Combinar na Retirada',
+      pagamentosLista: [
+        { metodo: 'dinheiro', valor: 120, stage: 'entrada' },
+        { metodo: 'pix', valor: 80, stage: 'entrada' }
+      ]
+    }, null);
+    if (syncedNonBoletoMov.valorRestanteBoleto !== 0 || syncedNonBoletoMov.RESTANTE !== 100) {
+      throw new Error(`Restante não-Boleto não pode inflar valorRestanteBoleto: ${JSON.stringify(syncedNonBoletoMov)}`);
+    }
+
+    // 4. buildCombinedShiftMovements não pode colidir CAJ-015 com REG-015 por dígitos nus
+    const combinedNoCollide = buildCombined150(
+      [{ id: 'm1', tipo: 'VENDA', osNumero: 'CAJ-015', unidade: 'Cajati', valor: 200, formaPagamento: 'DINHEIRO' }],
+      [
+        { id: 's1', 'OS DA VENDA': 'CAJ-015', UNIDADE: 'Cajati', 'VALOR TOTAL': '200,00' },
+        { id: 's2', 'OS DA VENDA': 'REG-015', UNIDADE: 'Registro', 'VALOR TOTAL': '500,00' }
+      ],
+      'Todas'
+    );
+    const hasReg015 = combinedNoCollide.some(m => String(m.osNumero || '').includes('REG-015'));
+    if (!hasReg015) {
+      throw new Error('buildCombinedShiftMovements engoliu REG-015 por colisão de dígitos com CAJ-015');
+    }
+
+    // 5. buildCashMovementSheetData respeita dinheiroContado === 0
+    const sheetZeroCash = buildSheet150(
+      { fundoInicial: 100, dinheiroContado: 0 },
+      []
+    );
+    if (sheetZeroCash.saldoAtual !== 0) {
+      throw new Error(`dinheiroContado=0 deveria resultar em saldoAtual=0, mas retornou ${sheetZeroCash.saldoAtual}`);
+    }
+
+    console.log('  ✅ Test 150 Passed: Fase 3 (UTC+3h, 00:15, splits pagamentosLista, anti-colisão de lojas e dinheiroContado=0) validada!\n');
+  }
+
+  // ─── TEST 151: Fase 4 — Reparcelamento, ERP Financeiro, Clientes e Validação AST Geral ───
+  {
+    console.log('▶ Test 151: Fase 4 — Reparcelamento, ERP Financeiro, Clientes e Validação AST de Todos os Arquivos Editados');
+    const reparcSrc = fs.readFileSync(path.join(__dirname, 'src/components/ReparcelamentoOSModal.jsx'), 'utf-8');
+    const erpSrc = fs.readFileSync(path.join(__dirname, 'src/components/ErpOptica.jsx'), 'utf-8');
+    const cliRegSrc = fs.readFileSync(path.join(__dirname, 'src/components/ClientRegistration.jsx'), 'utf-8');
+    const cliProfSrc = fs.readFileSync(path.join(__dirname, 'src/components/ClientProfileModal.jsx'), 'utf-8');
+    const appSrc151 = fs.readFileSync(path.join(__dirname, 'src/App.jsx'), 'utf-8');
+    const cliEditSrc = fs.readFileSync(path.join(__dirname, 'src/clientEditUtils.js'), 'utf-8');
+
+    if (!reparcSrc.includes('valorNum: parsedNum') || !reparcSrc.includes("'30_DIAS'")) {
+      throw new Error('ReparcelamentoOSModal.jsx deve atualizar valorNum e mapear 30_DIAS/15_DIAS/7_DIAS');
+    }
+    if (!erpSrc.includes('handleRowDeleteWithSync') || !erpSrc.includes('parcelas: parsedUpdatedParcelas') || !erpSrc.includes('contaPagarId')) {
+      throw new Error('ErpOptica.jsx deve atualizar sale.parcelas no reparcelamento, vincular contaPagarId e sincronizar exclusões');
+    }
+    if (!cliRegSrc.includes('boleto_profile_') || !cliRegSrc.includes('identityChanged')) {
+      throw new Error('ClientRegistration.jsx deve propagar identidade editada e suportar parcelas sintéticas boleto_profile_');
+    }
+    if (!cliProfSrc.includes('settlePaymentMethod') || !cliProfSrc.includes('Responsável Data de Nascimento') || !cliProfSrc.includes('<option value="Pendente">')) {
+      throw new Error('ClientProfileModal.jsx deve oferecer seletor de meio de pagamento na quitação, campos de Responsável e opção Pendente');
+    }
+    if (!appSrc151.includes('handleGlobalFinancialRowUpdate')) {
+      throw new Error('App.jsx deve conectar handleGlobalFinancialRowUpdate ao Dashboard e Busca Global');
+    }
+    if (!cliEditSrc.includes("'UNIDADE', 'Loja', 'LOJA'")) {
+      throw new Error('clientEditUtils.js deve incluir UNIDADE/Loja/LOJA nos aliases de Cidade');
+    }
+
+    // Validação AST de TODOS os arquivos modificados nas Fases 1 a 4
+    const parserMod151 = await import('@babel/parser');
+    const parser151 = parserMod151.default || parserMod151;
+    const allModifiedFiles = [
+      'src/App.jsx',
+      'src/cashShiftUtils.js',
+      'src/cashMovementUtils.js',
+      'src/dateSyncUtils.js',
+      'src/clientEditUtils.js',
+      'src/reparcelamentoUtils.js',
+      'src/osDeliveryUtils.js',
+      'src/components/DataTable.jsx',
+      'src/components/RowEditModal.jsx',
+      'src/components/EditOSModal.jsx',
+      'src/components/OSManagement.jsx',
+      'src/components/OSGeneratorModal.jsx',
+      'src/components/POSRegister.jsx',
+      'src/components/CashManagementModal.jsx',
+      'src/components/CashHistoryModal.jsx',
+      'src/components/PrintableOS.jsx',
+      'src/components/PrintableReceipt.jsx',
+      'src/components/PrintableLabel.jsx',
+      'src/components/ReparcelamentoOSModal.jsx',
+      'src/components/ErpOptica.jsx',
+      'src/components/ClientRegistration.jsx',
+      'src/components/ClientProfileModal.jsx'
+    ];
+    for (const f of allModifiedFiles) {
+      const ast = parser151.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha de sintaxe AST em ${f}`);
+      }
+    }
+
+    console.log(`  ✅ Test 151 Passed: Fase 4 e validação AST dos ${allModifiedFiles.length} arquivos modificados concluídas!\n`);
+  }
+
+  console.log('🎉 ALL 151 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

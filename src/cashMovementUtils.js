@@ -614,7 +614,9 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
       );
       if (isCortesiaDetail) return;
 
-      const hasBoleto = restBoleto > 0 || /boleto|carn[eê]|carne|crediario|crediário|a prazo/i.test(fp);
+      const formaRestStr = String(m.formaRestanteOS || m.formaRestante || (m.matchedSale && (m.matchedSale.FORMA_RESTANTE || m.matchedSale.formaPagamentoRestante)) || '').trim();
+      const isNonBoletoRestante = Boolean(formaRestStr) && !/boleto|carn[eê]|carne|crediario|crediário/i.test(formaRestStr);
+      const hasBoleto = !isNonBoletoRestante && (restBoleto > 0 || /boleto|carn[eê]|carne|crediario|crediário|a prazo/i.test(fp));
       let vRec = 0;
 
       if (Array.isArray(m.paymentSplits) && m.paymentSplits.length > 0) {
@@ -670,11 +672,13 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
         }
       }
 
-      // Adicionar o restante no Boleto / Carnê (a prazo)
-      if (restBoleto > 0) {
-        boletoCalculados += restBoleto;
-      } else if (hasBoleto && totalOSVal > vRec) {
-        boletoCalculados += Number((totalOSVal - vRec).toFixed(2));
+      // Adicionar o restante no Boleto / Carnê (a prazo) somente quando o saldo restante for realmente Boleto/Carnê
+      if (hasBoleto) {
+        if (restBoleto > 0) {
+          boletoCalculados += restBoleto;
+        } else if (totalOSVal > vRec) {
+          boletoCalculados += Number((totalOSVal - vRec).toFixed(2));
+        }
       }
     }
   });
@@ -718,7 +722,8 @@ export const prepareCashMovementRows = (closingData = {}, movements = [], totalR
     : (vendasDinheiro + totalRecebimentosDinheiro + suprimentosEfetivos);
 
   const saldoAtualCalculado = saldoAnterior + totalEntradasGaveta - totalSaidasFinal;
-  const saldoAtual = closingData.dinheiroContado !== undefined && parseMovementNum(closingData.dinheiroContado) > 0
+  const hasExplicitDinheiroContado = closingData.dinheiroContado !== undefined && closingData.dinheiroContado !== null && String(closingData.dinheiroContado).trim() !== '';
+  const saldoAtual = hasExplicitDinheiroContado
     ? parseMovementNum(closingData.dinheiroContado)
     : saldoAtualCalculado;
 
