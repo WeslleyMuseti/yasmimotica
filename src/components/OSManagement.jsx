@@ -1,12 +1,14 @@
-import React, { useState, useMemo, useRef } from "react";
+import React, { useState, useMemo, useRef, useEffect } from "react";
 import { 
   ClipboardList, Search, Filter, Calendar, Clock, AlertTriangle, 
   CheckCircle, RefreshCw, Printer, MessageCircle, User, Eye, 
   Trash2, MapPin, ArrowLeft, ArrowUpDown, ChevronRight, ShieldAlert,
   Sparkles, CheckCircle2, AlertCircle, ShoppingBag, Phone, X, Check, PackageCheck, Tag,
   Glasses, ChevronDown, ChevronUp, LayoutGrid, Table as TableIcon, CreditCard, DollarSign,
-  ShieldCheck, XCircle, FileText, Receipt, FlaskConical, Layers, Link, Edit2, Users, Upload
+  ShieldCheck, XCircle, FileText, Receipt, FlaskConical, Layers, Link, Edit2, Users, Upload, Plus
 } from "lucide-react";
+import { doc, getDoc, setDoc } from "firebase/firestore";
+import { db, isConfigured } from "../firebase";
 import PrintableOS from "./PrintableOS";
 import PrintableLabOS from "./PrintableLabOS";
 import PrintableReceipt from "./PrintableReceipt";
@@ -20,6 +22,18 @@ import { isSameClient, normalizeSearchText } from "../firebaseSync";
 import { findOSRelatedEntities, executeOSCascadeDeletion } from "../osDeletionUtils";
 import { SocialMediaButtons, InstagramIcon, FacebookIcon, TikTokIcon, WhatsAppIcon } from './SocialMediaButtons';
 import { buildInstagramUrl, buildFacebookUrl, buildTikTokUrl, buildWhatsAppUrl, formatSocialHandle } from '../socialUtils';
+import {
+  DEFAULT_ADJUSTMENT_ITEMS,
+  ADJUSTMENT_OPTIONS_STORAGE_KEY,
+  ADJUSTMENT_OPTIONS_METADATA_DOC,
+  normalizeAdjustmentOptionsList,
+  addAdjustmentOption,
+  removeAdjustmentOption,
+  extractOSDeliveryDates,
+  buildDeliveryDatesPayload,
+  isOSPendingDelivery,
+  computeOSStats
+} from '../osDeliveryUtils';
 
 // Cores dos status no Semáforo: Azul (Aguardando Confirmação), Amarela (Pendente Correção), Roxa (Ajustada/Editada), Vermelha (No Lab) e Verde (Entregue)
 export const OS_STATUS_CONFIG = {
@@ -27,83 +41,95 @@ export const OS_STATUS_CONFIG = {
     label: "Aguardando Confirmação",
     color: "blue",
     badgeClass: "bg-sky-500/15 text-sky-300 border-sky-500/40 shadow-[0_0_12px_rgba(14,165,233,0.25)]",
-    dotClass: "bg-sky-400 animate-pulse",
+    lightBadgeClass: "bg-sky-50 text-sky-800 border-sky-300 shadow-xs",
+    dotClass: "bg-sky-500 animate-pulse",
     icon: "🔵"
   },
   "Pendente de Correção": {
     label: "Pendente de Correção",
     color: "yellow",
     badgeClass: "bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-[0_0_12px_rgba(245,158,11,0.25)]",
-    dotClass: "bg-amber-400 animate-pulse",
+    lightBadgeClass: "bg-amber-50 text-amber-800 border-amber-300 shadow-xs",
+    dotClass: "bg-amber-500 animate-pulse",
     icon: "🟡"
   },
   "Ajustada / Editada": {
     label: "Ajustada / Editada",
     color: "purple",
     badgeClass: "bg-purple-500/20 text-purple-200 border-purple-500/50 shadow-[0_0_14px_rgba(168,85,247,0.35)]",
-    dotClass: "bg-purple-400 animate-pulse",
+    lightBadgeClass: "bg-purple-50 text-purple-800 border-purple-300 shadow-xs",
+    dotClass: "bg-purple-500 animate-pulse",
     icon: "🟣"
   },
   "OS Ajustada": {
     label: "Ajustada / Editada",
     color: "purple",
     badgeClass: "bg-purple-500/20 text-purple-200 border-purple-500/50 shadow-[0_0_14px_rgba(168,85,247,0.35)]",
-    dotClass: "bg-purple-400 animate-pulse",
+    lightBadgeClass: "bg-purple-50 text-purple-800 border-purple-300 shadow-xs",
+    dotClass: "bg-purple-500 animate-pulse",
     icon: "🟣"
   },
   "Ajustada": {
     label: "Ajustada / Editada",
     color: "purple",
     badgeClass: "bg-purple-500/20 text-purple-200 border-purple-500/50 shadow-[0_0_14px_rgba(168,85,247,0.35)]",
-    dotClass: "bg-purple-400 animate-pulse",
+    lightBadgeClass: "bg-purple-50 text-purple-800 border-purple-300 shadow-xs",
+    dotClass: "bg-purple-500 animate-pulse",
     icon: "🟣"
   },
   "Editada": {
     label: "Ajustada / Editada",
     color: "purple",
     badgeClass: "bg-purple-500/20 text-purple-200 border-purple-500/50 shadow-[0_0_14px_rgba(168,85,247,0.35)]",
-    dotClass: "bg-purple-400 animate-pulse",
+    lightBadgeClass: "bg-purple-50 text-purple-800 border-purple-300 shadow-xs",
+    dotClass: "bg-purple-500 animate-pulse",
     icon: "🟣"
   },
   "No Laboratório": {
     label: "No Laboratório",
     color: "red",
     badgeClass: "bg-rose-500/15 text-rose-300 border-rose-500/40 shadow-[0_0_12px_rgba(244,63,94,0.2)]",
-    dotClass: "bg-rose-400",
+    lightBadgeClass: "bg-rose-50 text-rose-800 border-rose-300 shadow-xs",
+    dotClass: "bg-rose-500",
     icon: "🔴"
   },
   "Aguardando Lente": {
     label: "Aguardando Lente",
     color: "red",
     badgeClass: "bg-rose-500/15 text-rose-300 border-rose-500/40 shadow-[0_0_12px_rgba(244,63,94,0.2)]",
-    dotClass: "bg-rose-400",
+    lightBadgeClass: "bg-rose-50 text-rose-800 border-rose-300 shadow-xs",
+    dotClass: "bg-rose-500",
     icon: "🔴"
   },
   "Em Produção": {
     label: "Em Produção / Montagem",
     color: "yellow",
     badgeClass: "bg-amber-500/15 text-amber-300 border-amber-500/40 shadow-[0_0_12px_rgba(245,158,11,0.2)]",
-    dotClass: "bg-amber-400",
+    lightBadgeClass: "bg-amber-50 text-amber-800 border-amber-300 shadow-xs",
+    dotClass: "bg-amber-500",
     icon: "🟡"
   },
   "Pronto para Retirada": {
     label: "Pronto para Retirada",
     color: "yellow",
     badgeClass: "bg-yellow-500/15 text-yellow-300 border-yellow-500/40 shadow-[0_0_12px_rgba(234,179,8,0.2)]",
-    dotClass: "bg-yellow-400 animate-pulse",
+    lightBadgeClass: "bg-yellow-50 text-yellow-800 border-yellow-400 shadow-xs",
+    dotClass: "bg-yellow-500 animate-pulse",
     icon: "🟡"
   },
   "Entregue": {
     label: "Entregue ao Cliente",
     color: "green",
     badgeClass: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40 shadow-[0_0_12px_rgba(16,185,129,0.2)]",
-    dotClass: "bg-emerald-400",
+    lightBadgeClass: "bg-emerald-50 text-emerald-800 border-emerald-300 shadow-xs",
+    dotClass: "bg-emerald-500",
     icon: "🟢"
   },
   "Cancelada": {
     label: "Cancelada",
     color: "red",
     badgeClass: "bg-slate-700/40 text-slate-400 border-slate-600/40",
+    lightBadgeClass: "bg-slate-100 text-slate-600 border-slate-300",
     dotClass: "bg-slate-500",
     icon: "⚫"
   }
@@ -172,6 +198,19 @@ export const toIsoDate = (val) => {
     if (parts.length === 3) return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
   }
   return s;
+};
+
+const toInputDateValue = (val) => {
+  if (!val) return '';
+  if (val instanceof Date && !isNaN(val.getTime())) return val.toISOString().split('T')[0];
+  const s = String(val).trim();
+  if (!s || s === '—' || s === '-') return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) {
+    const [d, m, y] = s.split('/');
+    return `${y}-${m}-${d}`;
+  }
+  return '';
 };
 
 export const cleanBoletoDisplay = (val) => {
@@ -431,11 +470,15 @@ const OSManagement = ({
   const [labModalOrder, setLabModalOrder] = useState(null);
   const [labFormData, setLabFormData] = useState({});
 
-  // Modal de Baixa de Entrega ao Cliente
+  // Modal de Gestão de Entrega / Baixa de Entrega ao Cliente (Somente Admin)
   const [deliveryModalOrder, setDeliveryModalOrder] = useState(null);
-  const [deliveryDateInput, setDeliveryDateInput] = useState(() => new Date().toISOString().split('T')[0]);
+  const [deliveryModalMode, setDeliveryModalMode] = useState('manage'); // 'manage' | 'complete'
+  const [deliveryForecastInput, setDeliveryForecastInput] = useState('');
+  const [deliveryArrivalInput, setDeliveryArrivalInput] = useState('');
+  const [deliveryDateInput, setDeliveryDateInput] = useState('');
   const [deliveryReceiverInput, setDeliveryReceiverInput] = useState('Próprio Cliente');
   const [deliveryNotesInput, setDeliveryNotesInput] = useState('');
+  const [deliveryAutoReadyOnArrival, setDeliveryAutoReadyOnArrival] = useState(true);
 
   // Modal de Exclusão de OS com Opção de Apagar ou Manter Dívidas
   const [deleteModalData, setDeleteModalData] = useState(null); // { order, entities }
@@ -449,7 +492,7 @@ const OSManagement = ({
   const [dateFilterPreset, setDateFilterPreset] = useState("ALL"); // 'ALL', 'TODAY', 'WEEK', 'MONTH', 'LAST_MONTH', 'CUSTOM'
   const [dateFilterStart, setDateFilterStart] = useState("");
   const [dateFilterEnd, setDateFilterEnd] = useState("");
-  const [dateFilterField, setDateFilterField] = useState("dtVenda"); // 'dtVenda' | 'dtEntrega'
+  const [dateFilterField, setDateFilterField] = useState("dtVenda"); // 'dtVenda' | 'dtEntrega' | 'dtChegada' | 'dtRetirada'
   const [confirmationFilter, setConfirmationFilter] = useState("ALL"); // 'ALL', 'PENDING', 'CONFIRMED', 'ADJUSTMENT'
 
   // Modal de Solicitação de Ajuste (Amarelo 🟡) - Admin Only
@@ -457,6 +500,45 @@ const OSManagement = ({
   const [selectedAdjustmentItems, setSelectedAdjustmentItems] = useState([]);
   const [adjustmentReasonText, setAdjustmentReasonText] = useState("");
   const [isSavingAdjustment, setIsSavingAdjustment] = useState(false);
+  const [adjustmentOptions, setAdjustmentOptions] = useState(() => {
+    try {
+      const saved = localStorage.getItem(ADJUSTMENT_OPTIONS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return normalizeAdjustmentOptionsList(parsed);
+      }
+    } catch {
+      // Fallback para lista padrão
+    }
+    return [...DEFAULT_ADJUSTMENT_ITEMS];
+  });
+  const [newAdjustmentItemText, setNewAdjustmentItemText] = useState("");
+  const [adjustmentOptionFeedback, setAdjustmentOptionFeedback] = useState("");
+
+  // Carrega opções personalizadas de ajuste do Firestore (_METADATA/os_adjustment_options)
+  useEffect(() => {
+    let active = true;
+    if (!isConfigured || !db) return;
+    (async () => {
+      try {
+        const ref = doc(db, "_METADATA", ADJUSTMENT_OPTIONS_METADATA_DOC);
+        const snap = await getDoc(ref);
+        if (active && snap.exists()) {
+          const dataDoc = snap.data();
+          if (Array.isArray(dataDoc?.items)) {
+            const normalized = normalizeAdjustmentOptionsList(dataDoc.items);
+            setAdjustmentOptions(normalized);
+            try {
+              localStorage.setItem(ADJUSTMENT_OPTIONS_STORAGE_KEY, JSON.stringify(normalized));
+            } catch {}
+          }
+        }
+      } catch (err) {
+        console.warn("Aviso ao carregar opções de ajuste do Firestore:", err);
+      }
+    })();
+    return () => { active = false; };
+  }, []);
 
   // Modal de Conferência de Dados do Cliente, Responsável & Documentos
   const [auditModalOrder, setAuditModalOrder] = useState(null);
@@ -1197,8 +1279,11 @@ const OSManagement = ({
       }
 
       const dtVenda = sale["DATA  DA VENDA"] || sale["DATA DA VENDA"] || sale["DATA_VENDA"] || sale["Data da Venda"] || sale["dataVenda"] || sale["data_venda"] || sale["DATA"] || sale["Data"] || "";
-      const dtEntrega = sale["DATA ENTREGA ÓCULOS"] || sale["DATA_ENTREGA"] || sale["DATA VENCIMENTO"] || "";
-      const dtEntregaReal = sale["DATA_ENTREGA_REAL"] || sale["DATA_BAIXA_ENTREGA"] || (status === "Entregue" ? (sale["DATA_RECEBIMENTO"] || sale["DATA ENTREGA ÓCULOS"] || sale["DATA_ENTREGA"] || "") : "");
+      const extractedDelivery = extractOSDeliveryDates(sale, status);
+      const dtEntrega = extractedDelivery.dtEntrega;
+      const dtChegada = extractedDelivery.dtChegada;
+      const dtRetirada = extractedDelivery.dtRetirada;
+      const dtEntregaReal = dtRetirada;
       const quemRetirou = sale["QUEM_RETIROU"] || "";
       const obsEntrega = sale["OBS_ENTREGA"] || "";
 
@@ -1410,6 +1495,8 @@ const OSManagement = ({
         formasPagamentoLimpa: cleanPaymentMethodForOS(formasPagamento),
         dtVenda,
         dtEntrega,
+        dtChegada,
+        dtRetirada,
         dtEntregaReal,
         quemRetirou,
         obsEntrega,
@@ -1575,8 +1662,12 @@ const OSManagement = ({
 
       // Filtro de Intervalo de Datas
       if (minIso || maxIso) {
-        const rawTargetDate = dateFilterField === 'dtEntrega' ? order.dtEntrega : order.dtVenda;
-        const targetIso = toIsoDate(rawTargetDate);
+        const rawTargetDate =
+          dateFilterField === 'dtEntrega' ? order.dtEntrega :
+          dateFilterField === 'dtChegada' ? order.dtChegada :
+          dateFilterField === 'dtRetirada' ? order.dtRetirada :
+          order.dtVenda;
+        const targetIso = rawTargetDate ? toIsoDate(rawTargetDate) : '';
         if (targetIso) {
           if (minIso && targetIso < minIso) return false;
           if (maxIso && targetIso > maxIso) return false;
@@ -1696,22 +1787,10 @@ const OSManagement = ({
     });
   }, [allOrders, selectedUnit, selectedStatusFilter, search, confirmationFilter, dateFilterPreset, dateFilterStart, dateFilterEnd, dateFilterField]);
 
-  // Contadores para cards resumo
+  // Contadores para cards resumo (dinâmicos conforme a loja selecionada)
   const stats = useMemo(() => {
-    const total = allOrders.length;
-    const aguardandoConfirmacao = allOrders.filter(o => o.status === "Aguardando Confirmação").length;
-    const pendenteAjuste = allOrders.filter(o => o.status === "Pendente de Correção" || o.isAdjustmentPending).length;
-    const ajustadas = allOrders.filter(o => o.status === "Ajustada / Editada" || o.corSemaforo === "Roxo" || o.isAdjustmentDone).length;
-    const noLab = allOrders.filter(o => o.status === "No Laboratório" || o.status === "Aguardando Lente").length;
-    const emProducao = allOrders.filter(o => o.status === "Em Produção").length;
-    const pronto = allOrders.filter(o => o.status === "Pronto para Retirada").length;
-    const entregues = allOrders.filter(o => o.status === "Entregue").length;
-    const atrasadas = allOrders.filter(o => o.isDelayed).length;
-    const confirmadas = allOrders.filter(o => o.isConfirmed).length;
-    const pendentes = allOrders.filter(o => o.isPending).length;
-
-    return { total, aguardandoConfirmacao, pendenteAjuste, ajustadas, noLab, emProducao, pronto, entregues, atrasadas, confirmadas, pendentes };
-  }, [allOrders]);
+    return computeOSStats(allOrders, selectedUnit);
+  }, [allOrders, selectedUnit]);
 
   // Confirmar Pagamento da OS, Gerar Duplicatas no Financeiro (CONTAS_RECEBER) e Liberar Montagem
   const handleConfirmApproval = async (order) => {
@@ -1973,6 +2052,54 @@ const OSManagement = ({
   };
 
   // ─── GESTÃO DE AJUSTES (AMARELO 🟡) - ADMIN ONLY ───
+  const persistAdjustmentOptions = async (nextList) => {
+    const normalized = normalizeAdjustmentOptionsList(nextList);
+    setAdjustmentOptions(normalized);
+    try {
+      localStorage.setItem(ADJUSTMENT_OPTIONS_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {}
+    if (isConfigured && db) {
+      try {
+        const ref = doc(db, "_METADATA", ADJUSTMENT_OPTIONS_METADATA_DOC);
+        await setDoc(ref, {
+          items: normalized,
+          updatedAt: new Date().toISOString(),
+          updatedBy: currentUser?.username || currentUser?.name || "Administrador"
+        }, { merge: true });
+      } catch (err) {
+        console.warn("Aviso ao salvar opções de ajuste no Firestore:", err);
+      }
+    }
+  };
+
+  const handleAddAdjustmentOption = async () => {
+    if (!isAdmin) return;
+    const result = addAdjustmentOption(adjustmentOptions, newAdjustmentItemText);
+    if (!result.added) {
+      if (result.reason === "duplicate") {
+        setAdjustmentOptionFeedback("Este item de ajuste já existe na lista.");
+      } else {
+        setAdjustmentOptionFeedback("Digite o texto do novo ajuste antes de adicionar.");
+      }
+      setTimeout(() => setAdjustmentOptionFeedback(""), 3500);
+      return;
+    }
+    await persistAdjustmentOptions(result.list);
+    setSelectedAdjustmentItems(prev => (prev.includes(result.label) ? prev : [...prev, result.label]));
+    setNewAdjustmentItemText("");
+    setAdjustmentOptionFeedback(`Item "${result.label}" adicionado e marcado.`);
+    setTimeout(() => setAdjustmentOptionFeedback(""), 3500);
+  };
+
+  const handleDeleteAdjustmentOption = async (itemLabel) => {
+    if (!isAdmin) return;
+    const nextList = removeAdjustmentOption(adjustmentOptions, itemLabel);
+    await persistAdjustmentOptions(nextList);
+    setSelectedAdjustmentItems(prev => prev.filter(i => i.toLowerCase() !== String(itemLabel).toLowerCase()));
+    setAdjustmentOptionFeedback(`Item "${itemLabel}" removido da lista.`);
+    setTimeout(() => setAdjustmentOptionFeedback(""), 3000);
+  };
+
   const handleOpenAdjustmentModal = (order) => {
     if (!isAdmin) return;
     const rawSale = order.raw || order;
@@ -1981,6 +2108,8 @@ const OSManagement = ({
       : (Array.isArray(rawSale.ITENS_AJUSTE) ? rawSale.ITENS_AJUSTE : []);
     setSelectedAdjustmentItems(initialItems);
     setAdjustmentReasonText(order.motivoAjuste || rawSale.MOTIVO_AJUSTE || "");
+    setNewAdjustmentItemText("");
+    setAdjustmentOptionFeedback("");
     setAdjustmentModalOrder(order);
   };
 
@@ -2165,10 +2294,11 @@ const OSManagement = ({
     }
 
     if (newStatus === "Entregue") {
-      setDeliveryModalOrder(order);
-      setDeliveryDateInput(order.dtEntregaReal ? (order.dtEntregaReal.includes('-') ? order.dtEntregaReal : new Date().toISOString().split('T')[0]) : new Date().toISOString().split('T')[0]);
-      setDeliveryReceiverInput(order.quemRetirou || 'Próprio Cliente');
-      setDeliveryNotesInput(order.obsEntrega || '');
+      if (!isAdmin) {
+        alert("🔒 Gestão de Entrega é restrita somente a administradores.");
+        return;
+      }
+      openDeliveryManagementModal(order, 'complete');
       return;
     }
 
@@ -2203,26 +2333,77 @@ const OSManagement = ({
     onUpdateRow(salesSheetName, order.raw, updatedRow);
   };
 
-  // Confirmar Baixa com Data Efetiva de Entrega
+  // Abrir Modal de Gestão de Entrega (Previsão, Data de Chegada e Data de Retirada) - Somente Admin
+  const openDeliveryManagementModal = (order, mode = 'manage') => {
+    if (!order || !isAdmin) return;
+    setDeliveryModalMode(mode);
+    setDeliveryForecastInput(toInputDateValue(order.dtEntrega));
+    setDeliveryArrivalInput(toInputDateValue(order.dtChegada));
+    const existingRetirada = toInputDateValue(order.dtRetirada || order.dtEntregaReal);
+    setDeliveryDateInput(existingRetirada || (mode === 'complete' ? new Date().toISOString().split('T')[0] : ''));
+    setDeliveryReceiverInput(order.quemRetirou || 'Próprio Cliente');
+    setDeliveryNotesInput(order.obsEntrega || '');
+    setDeliveryAutoReadyOnArrival(true);
+    setDeliveryModalOrder(order);
+  };
+
+  // Salvar Gestão de Entrega / Confirmar Baixa com Datas de Chegada e Retirada (Somente Admin)
   const handleConfirmDelivery = (e) => {
     e.preventDefault();
-    if (!deliveryModalOrder || !onUpdateRow || isVendedor) return;
+    if (!deliveryModalOrder || !onUpdateRow || !isAdmin) return;
 
-    const chosenDate = deliveryDateInput || new Date().toISOString().split('T')[0];
     const salesSheetName = data?.['Registro_Vendas'] ? 'Registro_Vendas' : 'BD MARKETING';
+    const finalRetirada = deliveryDateInput
+      ? deliveryDateInput
+      : (deliveryModalMode === 'complete' ? new Date().toISOString().split('T')[0] : '');
+
+    const currentStatus = deliveryModalOrder.status;
+    let nextStatus = currentStatus;
+    let nextSituacao = deliveryModalOrder.raw?.SITUAÇÃO || (currentStatus === "Entregue" ? "Pago" : "Pendente");
+    let nextSemaforo = deliveryModalOrder.raw?.COR_SEMAFORO || deliveryModalOrder.corSemaforo || 'Vermelho';
+
+    if (finalRetirada) {
+      nextStatus = "Entregue";
+      nextSituacao = "Pago";
+      nextSemaforo = "Verde";
+    } else if (currentStatus === "Entregue" && !finalRetirada) {
+      // Admin limpou a data de retirada de uma OS entregue -> reabre como Pronto para Retirada
+      nextStatus = "Pronto para Retirada";
+      nextSituacao = "Pendente";
+      nextSemaforo = "Amarelo";
+    } else if (
+      deliveryArrivalInput &&
+      deliveryAutoReadyOnArrival &&
+      deliveryModalOrder.isConfirmed &&
+      ["No Laboratório", "Aguardando Lente", "Em Produção"].includes(currentStatus)
+    ) {
+      nextStatus = "Pronto para Retirada";
+      nextSemaforo = "Amarelo";
+    }
+
+    const deliveryPayload = buildDeliveryDatesPayload({
+      dataEntrega: deliveryForecastInput,
+      dataChegada: deliveryArrivalInput,
+      dataRetirada: finalRetirada,
+      quemRetirou: finalRetirada ? (deliveryReceiverInput || "Próprio Cliente") : (deliveryReceiverInput || ""),
+      obsEntrega: deliveryNotesInput || ""
+    });
 
     const updatedRow = {
       ...deliveryModalOrder.raw,
-      STATUS_OS: "Entregue",
-      SITUAÇÃO: "Pago",
-      DATA_ENTREGA_REAL: chosenDate,
-      DATA_BAIXA_ENTREGA: chosenDate,
-      DATA_RECEBIMENTO: chosenDate,
-      QUEM_RETIROU: deliveryReceiverInput || "Próprio Cliente",
-      OBS_ENTREGA: deliveryNotesInput || ""
+      ...deliveryPayload,
+      STATUS_OS: nextStatus,
+      SITUAÇÃO: nextSituacao,
+      COR_SEMAFORO: nextSemaforo
     };
 
     onUpdateRow(salesSheetName, deliveryModalOrder.raw, updatedRow);
+    setSuccessToast(
+      finalRetirada
+        ? `🟢 OS #${deliveryModalOrder.osNumber} entregue e retirada registrada em ${formatDate(finalRetirada)}!`
+        : `📦 Gestão de Entrega da OS #${deliveryModalOrder.osNumber} atualizada com sucesso!`
+    );
+    setTimeout(() => setSuccessToast(''), 4500);
     setDeliveryModalOrder(null);
   };
 
@@ -3137,7 +3318,9 @@ const OSManagement = ({
             <ClipboardList size={16} className="text-sky-400" />
           </div>
           <p className="text-2xl font-black text-white">{stats.total}</p>
-          <p className="text-[10px] text-slate-500 font-bold mt-1">Todas as emitidas</p>
+          <p className="text-[10px] text-slate-500 font-bold mt-1">
+            {selectedUnit === "ALL" ? "Todas as emitidas" : `Loja ${selectedUnit}`}
+          </p>
         </div>
 
         {/* Azul: Aguardando Confirmação */}
@@ -3397,7 +3580,7 @@ const OSManagement = ({
                   : 'bg-white/5 text-slate-400 border-white/5 hover:text-white'
               }`}
             >
-              Todas ({allOrders.length})
+              Todas ({stats.total})
             </button>
 
             <button
@@ -3462,6 +3645,8 @@ const OSManagement = ({
             >
               <option value="dtVenda">Data da Venda</option>
               <option value="dtEntrega">Previsão de Entrega</option>
+              <option value="dtChegada">Data de Chegada</option>
+              <option value="dtRetirada">Data de Retirada</option>
             </select>
           </div>
 
@@ -3555,37 +3740,60 @@ const OSManagement = ({
               const orderDescontoVal = parseCurrency(order.desconto);
               const orderSubtotalVal = parseCurrency(order.subtotal);
               const orderDescontoPct = Number(order.descontoPercentual || 0);
+              const isLightCard = isOSPendingDelivery(order);
+              const activeBadgeClass = isLightCard ? (statusConf.lightBadgeClass || statusConf.badgeClass) : statusConf.badgeClass;
 
               return (
                 <div 
                   key={order.id} 
-                  className="glass-card rounded-2xl border border-white/10 hover:border-pink-500/30 transition-all shadow-2xl overflow-hidden bg-[#0d1322]/80"
+                  className={isLightCard
+                    ? "rounded-2xl border-2 border-slate-200 hover:border-pink-400 transition-all shadow-xl overflow-hidden bg-white text-slate-900"
+                    : "glass-card rounded-2xl border border-white/10 hover:border-pink-500/30 transition-all shadow-2xl overflow-hidden bg-[#0d1322]/80"
+                  }
                 >
                   {/* Cabeçalho Principal da OS */}
-                  <div className="p-4 sm:p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b border-white/5 bg-white/[0.02]">
+                  <div className={`p-4 sm:p-5 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 border-b ${
+                    isLightCard ? "border-slate-200 bg-slate-50/90" : "border-white/5 bg-white/[0.02]"
+                  }`}>
                     
                     {/* Esquerda: Identificação, Unidade, Prazo e Cliente */}
                     <div className="flex flex-wrap items-center gap-3">
                       <button
                         type="button"
                         onClick={() => toggleCollapse(order.id)}
-                        className="p-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-all border border-white/5"
+                        className={`p-1.5 rounded-xl transition-all border ${
+                          isLightCard
+                            ? "bg-white hover:bg-slate-100 text-slate-600 hover:text-slate-900 border-slate-300"
+                            : "bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white border-white/5"
+                        }`}
                         title={isCollapsed ? "Exibir informações abaixo" : "Ocultar informações abaixo"}
                       >
                         {isCollapsed ? <ChevronDown size={18} /> : <ChevronUp size={18} />}
                       </button>
 
                       {/* Nº OS */}
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-black text-base sm:text-lg text-pink-400 bg-pink-500/10 border border-pink-500/20 px-3 py-1 rounded-xl shadow-inner">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`font-mono font-black text-base sm:text-lg px-3 py-1 rounded-xl shadow-inner border ${
+                          isLightCard
+                            ? "text-pink-700 bg-pink-50 border-pink-200"
+                            : "text-pink-400 bg-pink-500/10 border-pink-500/20"
+                        }`}>
                           {String(order.osNumber).startsWith('#') ? order.osNumber : `#${order.osNumber}`}
                         </span>
-                        <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-lg bg-white/5 text-slate-300 border border-white/10">
+                        <span className={`text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-lg border ${
+                          isLightCard
+                            ? "bg-slate-100 text-slate-700 border-slate-300"
+                            : "bg-white/5 text-slate-300 border-white/10"
+                        }`}>
                           {order.unit}
                         </span>
                         {order.isMultiOS && (
                           <span 
-                            className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-purple-500/20 text-purple-300 border border-purple-500/30 flex items-center gap-1"
+                            className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg border flex items-center gap-1 ${
+                              isLightCard
+                                ? "bg-purple-50 text-purple-800 border-purple-300"
+                                : "bg-purple-500/20 text-purple-300 border-purple-500/30"
+                            }`}
                             title={`Venda com Múltiplas OS (${order.osIndex}/${order.totalOS})`}
                           >
                             <span className="text-xs">🔗</span> OS {order.osIndex}/{order.totalOS}
@@ -3593,7 +3801,11 @@ const OSManagement = ({
                         )}
                         {(order.isSecondaryOS || order.financeiroUnificado) && (
                           <span 
-                            className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                            className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg border ${
+                              isLightCard
+                                ? "bg-emerald-50 text-emerald-800 border-emerald-300"
+                                : "bg-emerald-500/20 text-emerald-300 border-emerald-500/30"
+                            }`}
                             title="Cobrança Unificada na Venda Principal"
                           >
                             Cobrança Unificada
@@ -3601,23 +3813,39 @@ const OSManagement = ({
                         )}
                         {order.voucher && (
                           <span 
-                            className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1 shadow-xs"
+                            className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg border flex items-center gap-1 shadow-xs ${
+                              isLightCard
+                                ? "bg-emerald-50 text-emerald-800 border-emerald-300"
+                                : "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                            }`}
                             title={`Voucher utilizado: ${order.voucher}${order.descontoVoucher ? ` | Desconto: R$ ${formatMoney(order.descontoVoucher)}` : ''}`}
                           >
                             <span>🎟️</span> Voucher: {order.voucher} {parseCurrency(order.descontoVoucher) > 0 ? `(-R$ ${formatMoney(order.descontoVoucher)})` : ''}
                           </span>
                         )}
                         {order.isCortesia ? (
-                          <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-pink-500/20 text-pink-200 border border-pink-500/40 flex items-center gap-1 shadow-xs">
+                          <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg border flex items-center gap-1 shadow-xs ${
+                            isLightCard
+                              ? "bg-pink-50 text-pink-800 border-pink-300"
+                              : "bg-pink-500/20 text-pink-200 border-pink-500/40"
+                          }`}>
                             <span>🎁</span> Cortesia (100%)
                           </span>
                         ) : orderDescontoVal > 0 ? (
-                          <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-pink-500/15 text-pink-300 border border-pink-500/35 flex items-center gap-1 shadow-xs">
+                          <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg border flex items-center gap-1 shadow-xs ${
+                            isLightCard
+                              ? "bg-pink-50 text-pink-700 border-pink-300"
+                              : "bg-pink-500/15 text-pink-300 border-pink-500/35"
+                          }`}>
                             <span>🏷️</span> Desc: -R$ {formatMoney(orderDescontoVal)}{orderDescontoPct > 0 ? ` (${orderDescontoPct}%)` : ''}
                           </span>
                         ) : null}
                         {order.fotoReceita && (
-                          <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/35 flex items-center gap-1 shadow-xs">
+                          <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg border flex items-center gap-1 shadow-xs ${
+                            isLightCard
+                              ? "bg-amber-50 text-amber-800 border-amber-300"
+                              : "bg-amber-500/15 text-amber-300 border-amber-500/35"
+                          }`}>
                             <span>📄</span> Receita
                           </span>
                         )}
@@ -3625,12 +3853,12 @@ const OSManagement = ({
                           <span 
                             className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-lg border flex items-center gap-1 shadow-xs ${
                               order.boletoTitularTipo === 'responsavel'
-                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                                : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                ? (isLightCard ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-amber-500/20 text-amber-300 border-amber-500/40')
+                                : (isLightCard ? 'bg-emerald-50 text-emerald-800 border-emerald-300' : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40')
                             }`}
                             title={`Titular do Carnê / Boleto: ${order.boletoTitularTipo === 'responsavel' ? 'Responsável Legal' : 'Cliente Titular'} (${order.boletoPagadorNome || ''})`}
                           >
-                            <Users size={11} className={order.boletoTitularTipo === 'responsavel' ? 'text-amber-400' : 'text-emerald-400'} />
+                            <Users size={11} className={order.boletoTitularTipo === 'responsavel' ? (isLightCard ? 'text-amber-600' : 'text-amber-400') : (isLightCard ? 'text-emerald-600' : 'text-emerald-400')} />
                             Titular Boleto: {order.boletoTitularTipo === 'responsavel' ? 'Responsável' : 'Cliente'}
                           </span>
                         )}
@@ -3642,40 +3870,56 @@ const OSManagement = ({
                           <CheckCircle2 size={13} /> Entregue ao Cliente
                         </span>
                       ) : order.isDelayed ? (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-black text-red-400 bg-red-500/15 border border-red-500/40 px-2.5 py-1 rounded-lg animate-pulse">
+                        <span className={`inline-flex items-center gap-1.5 text-xs font-black px-2.5 py-1 rounded-lg animate-pulse border ${
+                          isLightCard
+                            ? "text-red-700 bg-red-50 border-red-300"
+                            : "text-red-400 bg-red-500/15 border-red-500/40"
+                        }`}>
                           <AlertTriangle size={13} /> Atrasada ({order.deadlineInfo?.text || "Passou do prazo"})
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-400/90 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-lg">
+                        <span className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-lg border ${
+                          isLightCard
+                            ? "text-emerald-700 bg-emerald-50 border-emerald-300"
+                            : "text-emerald-400/90 bg-emerald-500/10 border-emerald-500/20"
+                        }`}>
                           <Clock size={13} /> {order.deadlineInfo?.text || "No Prazo"}
                         </span>
                       )}
 
                       {/* Separador vertical sutil */}
-                      <div className="hidden md:block h-6 w-px bg-white/10 mx-1" />
+                      <div className={`hidden md:block h-6 w-px mx-1 ${isLightCard ? "bg-slate-300" : "bg-white/10"}`} />
 
                       {/* Dados do Cliente */}
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-white text-base tracking-wide">
+                        <span className={`font-bold text-base tracking-wide ${isLightCard ? "text-slate-900" : "text-white"}`}>
                           {order.clientName}
                         </span>
                         {order.titularClientName && order.titularClientName.toLowerCase() !== order.clientName.toLowerCase() && (
                           <span 
-                            className="text-xs text-sky-300 font-bold bg-sky-500/15 border border-sky-500/30 px-2 py-0.5 rounded-lg flex items-center gap-1 shadow-2xs"
+                            className={`text-xs font-bold px-2 py-0.5 rounded-lg flex items-center gap-1 shadow-2xs border ${
+                              isLightCard
+                                ? "text-sky-800 bg-sky-50 border-sky-300"
+                                : "text-sky-300 bg-sky-500/15 border-sky-500/30"
+                            }`}
                             title={`Titular da Compra / Faturamento: ${order.titularClientName}`}
                           >
-                            <User size={12} className="text-sky-400" />
+                            <User size={12} className={isLightCard ? "text-sky-600" : "text-sky-400"} />
                             <span>Titular: {order.titularClientName}</span>
                           </span>
                         )}
                         {order.responsavelNome && order.responsavelNome !== 'S/RESPONSAVEL' && order.responsavelNome.trim() !== '' && order.responsavelNome.trim().toLowerCase() !== order.clientName.trim().toLowerCase() && order.responsavelNome.trim().toLowerCase() !== (order.titularClientName || '').trim().toLowerCase() && (
                           <span 
-                            className="text-xs text-amber-300 font-bold bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-lg flex items-center gap-1 shadow-2xs"
+                            className={`text-xs font-bold px-2 py-0.5 rounded-lg flex items-center gap-1 shadow-2xs border ${
+                              isLightCard
+                                ? "text-amber-800 bg-amber-50 border-amber-300"
+                                : "text-amber-300 bg-amber-500/15 border-amber-500/30"
+                            }`}
                             title={`Responsável Financeiro/Legal: ${order.responsavelNome}${order.responsavelCpf ? ` | CPF: ${order.responsavelCpf}` : ''}`}
                           >
-                            <Users size={12} className="text-amber-400" />
+                            <Users size={12} className={isLightCard ? "text-amber-600" : "text-amber-400"} />
                             <span>Resp: {order.responsavelNome}</span>
-                            {order.responsavelCpf && <span className="font-mono text-amber-200/80 text-[10px]">({order.responsavelCpf})</span>}
+                            {order.responsavelCpf && <span className={`font-mono text-[10px] ${isLightCard ? "text-amber-700" : "text-amber-200/80"}`}>({order.responsavelCpf})</span>}
                           </span>
                         )}
                         {order.clientPhone && (
@@ -3683,14 +3927,18 @@ const OSManagement = ({
                             href={`https://wa.me/55${order.clientPhone.replace(/\D/g, '')}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2 py-0.5 rounded-lg border border-emerald-500/20 transition-all font-mono"
+                            className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-lg border transition-all font-mono ${
+                              isLightCard
+                                ? "text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300"
+                                : "text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/20"
+                            }`}
                             title="Conversar no WhatsApp"
                           >
                             <Phone size={11} /> {order.clientPhone}
                           </a>
                         )}
                         {order.clientCPF && (
-                          <span className="text-xs text-slate-400 font-mono">
+                          <span className={`text-xs font-mono ${isLightCard ? "text-slate-600" : "text-slate-400"}`}>
                             CPF: {formatCPF_CNPJ(order.clientCPF)}
                           </span>
                         )}
@@ -3703,10 +3951,14 @@ const OSManagement = ({
                                 href={buildInstagramUrl(order.instagram)}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] font-black text-pink-300 hover:text-pink-200 bg-gradient-to-r from-pink-500/20 to-purple-500/20 hover:from-pink-500/30 hover:to-purple-500/30 px-2 py-0.5 rounded-lg border border-pink-500/30 transition-all shadow-xs"
+                                className={`inline-flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-lg border transition-all shadow-xs ${
+                                  isLightCard
+                                    ? "text-pink-700 hover:text-pink-900 bg-pink-50 hover:bg-pink-100 border-pink-300"
+                                    : "text-pink-300 hover:text-pink-200 bg-gradient-to-r from-pink-500/20 to-purple-500/20 hover:from-pink-500/30 hover:to-purple-500/30 border-pink-500/30"
+                                }`}
                                 title={`Instagram: ${order.instagram}`}
                               >
-                                <InstagramIcon size={12} className="text-pink-400" />
+                                <InstagramIcon size={12} className={isLightCard ? "text-pink-600" : "text-pink-400"} />
                                 <span>{formatSocialHandle(order.instagram, '@')}</span>
                               </a>
                             )}
@@ -3715,10 +3967,14 @@ const OSManagement = ({
                                 href={buildFacebookUrl(order.facebook)}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] font-black text-blue-300 hover:text-blue-200 bg-blue-500/15 hover:bg-blue-500/25 px-2 py-0.5 rounded-lg border border-blue-500/30 transition-all shadow-xs"
+                                className={`inline-flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-lg border transition-all shadow-xs ${
+                                  isLightCard
+                                    ? "text-blue-700 hover:text-blue-900 bg-blue-50 hover:bg-blue-100 border-blue-300"
+                                    : "text-blue-300 hover:text-blue-200 bg-blue-500/15 hover:bg-blue-500/25 border-blue-500/30"
+                                }`}
                                 title={`Facebook: ${order.facebook}`}
                               >
-                                <FacebookIcon size={12} className="text-blue-400" />
+                                <FacebookIcon size={12} className={isLightCard ? "text-blue-600" : "text-blue-400"} />
                                 <span>{formatSocialHandle(order.facebook, '')}</span>
                               </a>
                             )}
@@ -3727,10 +3983,14 @@ const OSManagement = ({
                                 href={buildTikTokUrl(order.tiktok)}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-[11px] font-black text-rose-300 hover:text-rose-200 bg-black/50 hover:bg-black/70 px-2 py-0.5 rounded-lg border border-rose-500/30 transition-all shadow-xs"
+                                className={`inline-flex items-center gap-1 text-[11px] font-black px-2 py-0.5 rounded-lg border transition-all shadow-xs ${
+                                  isLightCard
+                                    ? "text-rose-700 hover:text-rose-900 bg-rose-50 hover:bg-rose-100 border-rose-300"
+                                    : "text-rose-300 hover:text-rose-200 bg-black/50 hover:bg-black/70 border-rose-500/30"
+                                }`}
                                 title={`TikTok: ${order.tiktok}`}
                               >
-                                <TikTokIcon size={12} className="text-rose-400" />
+                                <TikTokIcon size={12} className={isLightCard ? "text-rose-600" : "text-rose-400"} />
                                 <span>{formatSocialHandle(order.tiktok, '@')}</span>
                               </a>
                             )}
@@ -3745,10 +4005,14 @@ const OSManagement = ({
                                 href={buildInstagramUrl(order.responsavelInstagram)}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-[10.5px] font-bold text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 px-2 py-0.5 rounded-lg border border-amber-500/30 transition-all shadow-xs"
+                                className={`inline-flex items-center gap-1 text-[10.5px] font-bold px-2 py-0.5 rounded-lg border transition-all shadow-xs ${
+                                  isLightCard
+                                    ? "text-amber-800 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 border-amber-300"
+                                    : "text-amber-300 hover:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/30"
+                                }`}
                                 title={`Instagram do Responsável: ${order.responsavelInstagram}`}
                               >
-                                <InstagramIcon size={11} className="text-amber-400" />
+                                <InstagramIcon size={11} className={isLightCard ? "text-amber-600" : "text-amber-400"} />
                                 <span>Resp: {formatSocialHandle(order.responsavelInstagram, '@')}</span>
                               </a>
                             )}
@@ -3764,7 +4028,7 @@ const OSManagement = ({
                       <div className="flex items-center gap-1.5">
                         {isVendedor ? (
                           <span 
-                            className={`inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider rounded-xl px-3 py-2 border cursor-default select-none ${statusConf.badgeClass}`}
+                            className={`inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider rounded-xl px-3 py-2 border cursor-default select-none ${activeBadgeClass}`}
                             title="Vendedor: Somente visualização. Alterações de status são restritas à administração."
                           >
                             <span className={`w-2 h-2 rounded-full ${statusConf.dotClass}`} />
@@ -3774,7 +4038,7 @@ const OSManagement = ({
                           <select
                             value={order.status}
                             onChange={(e) => handleUpdateStatus(order, e.target.value)}
-                            className={`text-xs font-black uppercase tracking-wider rounded-xl px-3 py-2 border cursor-pointer focus:outline-none transition-all ${statusConf.badgeClass}`}
+                            className={`text-xs font-black uppercase tracking-wider rounded-xl px-3 py-2 border cursor-pointer focus:outline-none transition-all ${activeBadgeClass}`}
                           >
                             <option value="Aguardando Confirmação" className="bg-slate-900 text-sky-300 font-bold">
                               🔵 Aguardando Confirmação (Azul)
@@ -3811,8 +4075,8 @@ const OSManagement = ({
                             <div 
                               className={`flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider px-2.5 py-1.5 rounded-xl border transition-all w-full justify-center select-none cursor-default ${
                                 (order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim') 
-                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30' 
-                                  : 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                                  ? (isLightCard ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30') 
+                                  : (isLightCard ? 'bg-rose-50 text-rose-700 border-rose-300' : 'bg-rose-500/10 text-rose-400 border-rose-500/30')
                               }`}
                               title="Conferência Financeira (Apenas visualização para vendedores)"
                             >
@@ -3828,8 +4092,8 @@ const OSManagement = ({
                               onClick={() => handleTogglePgtoConferido(order)}
                               className={`flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider px-2.5 py-1.5 rounded-xl border transition-all w-full justify-center ${
                                 (order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim') 
-                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20' 
-                                  : 'bg-rose-500/10 text-rose-400 border-rose-500/30 hover:bg-rose-500/20'
+                                  ? (isLightCard ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100' : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/20') 
+                                  : (isLightCard ? 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100' : 'bg-rose-500/10 text-rose-400 border-rose-500/30 hover:bg-rose-500/20')
                               }`}
                             >
                               {(order.raw['PAGAMENTO_CONFERIDO'] === true || order.raw['PAGAMENTO_CONFERIDO'] === 'Sim') ? (
@@ -3841,30 +4105,33 @@ const OSManagement = ({
                           )
                         )}
 
-                        {order.status === "Entregue" && !isVendedor && (
+                        {isAdmin && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setDeliveryModalOrder(order);
-                              setDeliveryDateInput(order.dtEntregaReal ? (order.dtEntregaReal.includes('-') ? order.dtEntregaReal : new Date().toISOString().split('T')[0]) : new Date().toISOString().split('T')[0]);
-                              setDeliveryReceiverInput(order.quemRetirou || 'Próprio Cliente');
-                              setDeliveryNotesInput(order.obsEntrega || '');
-                            }}
-                            className="text-[11px] text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2.5 py-1.5 rounded-xl border border-emerald-500/20 transition-all font-bold flex items-center gap-1"
-                            title="Alterar data ou detalhes de entrega"
+                            onClick={() => openDeliveryManagementModal(order, 'manage')}
+                            className={`text-[11px] px-2.5 py-1.5 rounded-xl border transition-all font-bold flex items-center gap-1 shrink-0 ${
+                              isLightCard
+                                ? "text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300"
+                                : "text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/20"
+                            }`}
+                            title="Gestão de Entrega: Previsão, Data de Chegada e Data de Retirada (Somente Admin)"
                           >
                             <PackageCheck size={13} />
-                            <span>Baixa</span>
+                            <span>{order.status === "Entregue" ? "Baixa" : "Entrega"}</span>
                           </button>
                         )}
                       </div>
 
                       {/* Botões de Ações Rápidas */}
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         {order.clientPhone && (
                           <button
                             onClick={() => handleSendWhatsApp(order)}
-                            className="p-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 rounded-xl transition-colors border border-emerald-500/20 flex items-center gap-1 text-xs font-bold"
+                            className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                              isLightCard
+                                ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300"
+                                : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/20"
+                            }`}
                             title="Enviar aviso para o WhatsApp do Cliente"
                           >
                             <MessageCircle size={15} />
@@ -3874,7 +4141,11 @@ const OSManagement = ({
 
                         <button
                           onClick={() => handlePrint(order)}
-                          className="p-2 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 rounded-xl transition-colors border border-sky-500/20 flex items-center gap-1 text-xs font-bold"
+                          className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                            isLightCard
+                              ? "bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300"
+                              : "bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border-sky-500/20"
+                          }`}
                           title="Imprimir Ordem de Serviço Oficial"
                         >
                           <Printer size={15} />
@@ -3883,7 +4154,11 @@ const OSManagement = ({
 
                         <button
                           onClick={() => handlePrintReceipt(order)}
-                          className="p-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 rounded-xl transition-colors border border-emerald-500/20 flex items-center gap-1 text-xs font-bold"
+                          className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                            isLightCard
+                              ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300"
+                              : "bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border-emerald-500/20"
+                          }`}
                           title="Imprimir Comprovante / Recibo da Venda ao Consumidor"
                         >
                           <Receipt size={15} />
@@ -3893,7 +4168,11 @@ const OSManagement = ({
                         <button
                           type="button"
                           onClick={() => setEditingOrder(order)}
-                          className="p-2 bg-pink-500/10 hover:bg-pink-500/20 text-pink-400 rounded-xl transition-colors border border-pink-500/20 flex items-center gap-1 text-xs font-bold"
+                          className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                            isLightCard
+                              ? "bg-pink-50 hover:bg-pink-100 text-pink-700 border-pink-300"
+                              : "bg-pink-500/10 hover:bg-pink-500/20 text-pink-400 border-pink-500/20"
+                          }`}
                           title="Editar Dados da OS (Número, Beneficiário, Graus, Armação, Lente, Prazos, Valores)"
                         >
                           <Edit2 size={15} />
@@ -3903,7 +4182,11 @@ const OSManagement = ({
                         {order.isMultiOS && (
                           <button
                             onClick={() => handlePrintAllOS(order)}
-                            className="p-2 bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 rounded-xl transition-colors border border-indigo-500/40 flex items-center gap-1 text-xs font-black shadow-sm"
+                            className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-black shadow-sm ${
+                              isLightCard
+                                ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-300"
+                                : "bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border-indigo-500/40"
+                            }`}
                             title={`Imprimir Todas as ${order.totalOS || 'Múltiplas'} OSs Desta Venda de Uma Só Vez`}
                           >
                             <Printer size={15} />
@@ -3915,7 +4198,11 @@ const OSManagement = ({
                           <>
                             <button
                               onClick={() => handlePrintLab(order)}
-                              className="p-2 bg-fuchsia-500/10 hover:bg-fuchsia-500/20 text-fuchsia-400 rounded-xl transition-colors border border-fuchsia-500/20 flex items-center gap-1 text-xs font-bold"
+                              className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                                isLightCard
+                                  ? "bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-700 border-fuchsia-300"
+                                  : "bg-fuchsia-500/10 hover:bg-fuchsia-500/20 text-fuchsia-400 border-fuchsia-500/20"
+                              }`}
                               title="Imprimir OS de Laboratório"
                             >
                               <FlaskConical size={15} />
@@ -3924,7 +4211,11 @@ const OSManagement = ({
                             {order.isMultiOS && (
                               <button
                                 onClick={() => handlePrintAllLab(order)}
-                                className="p-2 bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 rounded-xl transition-colors border border-purple-500/40 flex items-center gap-1 text-xs font-black shadow-sm"
+                                className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-black shadow-sm ${
+                                  isLightCard
+                                    ? "bg-purple-50 hover:bg-purple-100 text-purple-700 border-purple-300"
+                                    : "bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border-purple-500/40"
+                                }`}
                                 title={`Imprimir Todos os Labs das ${order.totalOS} OSs vinculadas`}
                               >
                                 <FlaskConical size={15} />
@@ -3938,10 +4229,14 @@ const OSManagement = ({
                         <button
                           type="button"
                           onClick={() => handleOpenAuditModal(order)}
-                          className="p-2 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 rounded-xl transition-colors border border-indigo-500/30 flex items-center gap-1 text-xs font-bold"
+                          className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                            isLightCard
+                              ? "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-300"
+                              : "bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border-indigo-500/30"
+                          }`}
                           title="Conferir Dados Cadastrais do Cliente, Responsável e Documentos Anexados"
                         >
-                          <FileText size={15} className="text-indigo-400" />
+                          <FileText size={15} className={isLightCard ? "text-indigo-600" : "text-indigo-400"} />
                           <span className="hidden sm:inline">Conferir Dados & Docs</span>
                         </button>
 
@@ -3950,17 +4245,25 @@ const OSManagement = ({
                           <button
                             type="button"
                             onClick={() => handleOpenAdjustmentModal(order)}
-                            className="p-2 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 rounded-xl transition-colors border border-amber-500/30 flex items-center gap-1 text-xs font-bold"
+                            className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                              isLightCard
+                                ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
+                                : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30"
+                            }`}
                             title="Solicitar Ajuste na OS (Semáforo Amarelo 🟡)"
                           >
-                            <AlertTriangle size={15} className="text-amber-400" />
+                            <AlertTriangle size={15} className={isLightCard ? "text-amber-600" : "text-amber-400"} />
                             <span className="hidden sm:inline">Ajuste 🟡</span>
                           </button>
                         )}
 
                         <button
                           onClick={() => openLabelModal(order)}
-                          className="p-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 rounded-xl transition-colors border border-amber-500/20 flex items-center gap-1 text-xs font-bold"
+                          className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-bold ${
+                            isLightCard
+                              ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
+                              : "bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border-amber-500/20"
+                          }`}
                           title="Imprimir Etiqueta Térmica do Envelope Lab (50x30mm)"
                         >
                           <Tag size={15} />
@@ -3970,7 +4273,11 @@ const OSManagement = ({
                         {order.isMultiOS && (
                           <button
                             onClick={() => handlePrintAllLabels(order)}
-                            className="p-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 rounded-xl transition-colors border border-amber-500/40 flex items-center gap-1 text-xs font-black shadow-sm"
+                            className={`p-2 rounded-xl transition-colors border flex items-center gap-1 text-xs font-black shadow-sm ${
+                              isLightCard
+                                ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
+                                : "bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-500/40"
+                            }`}
                             title={`Imprimir Todas as Etiquetas das ${order.totalOS} OSs vinculadas`}
                           >
                             <Tag size={15} />
@@ -3981,7 +4288,11 @@ const OSManagement = ({
                         {isAdmin && onDeleteRow && (
                           <button
                             onClick={() => handleDeleteOS(order)}
-                            className="p-2 bg-rose-500/10 hover:bg-rose-500 hover:text-white text-rose-400 rounded-xl transition-colors border border-rose-500/20"
+                            className={`p-2 rounded-xl transition-colors border ${
+                              isLightCard
+                                ? "bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-600 border-rose-300"
+                                : "bg-rose-500/10 hover:bg-rose-500 hover:text-white text-rose-400 border-rose-500/20"
+                            }`}
                             title="Excluir OS e Financeiro Vinculado (Somente Admin)"
                           >
                             <Trash2 size={15} />
@@ -3994,21 +4305,33 @@ const OSManagement = ({
 
                   {/* ALERTA & AÇÕES DE CONFERÊNCIA FINANCEIRA PARA STATUS AZUL */}
                   {order.status === "Aguardando Confirmação" && (
-                    <div className="mx-4 sm:mx-5 my-3 p-4 rounded-2xl bg-gradient-to-r from-sky-950/70 via-slate-900 to-indigo-950/70 border border-sky-500/40 shadow-lg shadow-sky-500/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
+                    <div className={`mx-4 sm:mx-5 my-3 p-4 rounded-2xl border shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-3 ${
+                      isLightCard
+                        ? "bg-sky-50 border-sky-300"
+                        : "bg-gradient-to-r from-sky-950/70 via-slate-900 to-indigo-950/70 border-sky-500/40 shadow-lg shadow-sky-500/10"
+                    }`}>
                       <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-2xl bg-sky-500/20 border border-sky-500/30 flex items-center justify-center text-sky-400 shrink-0">
+                        <div className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 ${
+                          isLightCard
+                            ? "bg-sky-100 border-sky-300 text-sky-700"
+                            : "bg-sky-500/20 border-sky-500/30 text-sky-400"
+                        }`}>
                           <DollarSign size={22} className="animate-pulse" />
                         </div>
                         <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-black uppercase tracking-wider text-sky-300">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`text-xs font-black uppercase tracking-wider ${isLightCard ? "text-sky-900" : "text-sky-300"}`}>
                               Aguardando Confirmação Financeira
                             </span>
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                              isLightCard
+                                ? "bg-sky-100 text-sky-800 border-sky-300"
+                                : "bg-sky-500/20 text-sky-300 border-sky-500/30"
+                            }`}>
                               Semáforo Azul 🔵
                             </span>
                           </div>
-                          <p className="text-xs text-slate-300 mt-0.5">
+                          <p className={`text-xs mt-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>
                             {isVendedor
                               ? "Esta OS está sob análise do setor financeiro. A montagem será liberada após a conferência."
                               : "O financeiro deve conferir o pagamento para gerar as duplicatas no sistema e liberar a montagem dos óculos."}
@@ -4021,7 +4344,11 @@ const OSManagement = ({
                           <button
                             type="button"
                             onClick={() => handleOpenAuditModal(order)}
-                            className="px-3 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 font-bold text-xs transition-all flex items-center gap-1.5"
+                            className={`px-3 py-2 rounded-xl border font-bold text-xs transition-all flex items-center gap-1.5 ${
+                              isLightCard
+                                ? "bg-indigo-50 hover:bg-indigo-100 border-indigo-300 text-indigo-800"
+                                : "bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/30 text-indigo-300"
+                            }`}
                             title="Conferir Dados Cadastrais e Documentos Anexados"
                           >
                             <FileText size={15} />
@@ -4032,10 +4359,14 @@ const OSManagement = ({
                             <button
                               type="button"
                               onClick={() => handleOpenAdjustmentModal(order)}
-                              className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-bold text-xs transition-all flex items-center gap-1.5"
+                              className={`px-3 py-2 rounded-xl border font-bold text-xs transition-all flex items-center gap-1.5 ${
+                                isLightCard
+                                  ? "bg-amber-100 hover:bg-amber-200 border-amber-400 text-amber-900"
+                                  : "bg-amber-500/20 hover:bg-amber-500/30 border-amber-500/40 text-amber-200"
+                              }`}
                               title="Solicitar Ajuste na OS e Marcar como Pendente (Amarelo 🟡)"
                             >
-                              <AlertTriangle size={15} className="text-amber-400" />
+                              <AlertTriangle size={15} className={isLightCard ? "text-amber-700" : "text-amber-400"} />
                               <span>Solicitar Ajuste (Amarelo 🟡)</span>
                             </button>
                           )}
@@ -4043,7 +4374,11 @@ const OSManagement = ({
                           <button
                             type="button"
                             onClick={() => handleRejectOS(order)}
-                            className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 font-bold text-xs transition-all flex items-center gap-1.5"
+                            className={`px-3 py-2 rounded-xl border font-bold text-xs transition-all flex items-center gap-1.5 ${
+                              isLightCard
+                                ? "bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-700"
+                                : "bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/30 text-rose-300"
+                            }`}
                             title="Recusar e cancelar OS (não gera duplicatas)"
                           >
                             <XCircle size={15} />
@@ -4065,14 +4400,22 @@ const OSManagement = ({
                           <button
                             type="button"
                             onClick={() => handleOpenAuditModal(order)}
-                            className="px-3 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 font-bold text-xs transition-all flex items-center gap-1.5"
+                            className={`px-3 py-1.5 rounded-xl border font-bold text-xs transition-all flex items-center gap-1.5 ${
+                              isLightCard
+                                ? "bg-indigo-50 hover:bg-indigo-100 border-indigo-300 text-indigo-800"
+                                : "bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/30 text-indigo-300"
+                            }`}
                             title="Conferir Dados Cadastrais e Documentos Anexados"
                           >
                             <FileText size={14} />
                             <span>Conferir Dados & Docs</span>
                           </button>
-                          <span className="px-3 py-1.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-300 text-xs font-bold flex items-center gap-1.5">
-                            <Clock size={14} className="text-sky-400" />
+                          <span className={`px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 ${
+                            isLightCard
+                              ? "bg-sky-100 border-sky-300 text-sky-800"
+                              : "bg-sky-500/10 border-sky-500/30 text-sky-300"
+                          }`}>
+                            <Clock size={14} className={isLightCard ? "text-sky-700" : "text-sky-400"} />
                             Aguardando liberação do Financeiro
                           </span>
                         </div>
@@ -4082,21 +4425,33 @@ const OSManagement = ({
 
                   {/* ─── BANNER DE PENDÊNCIA DE AJUSTE (AMARELO 🟡) ─── */}
                   {(order.status === "Pendente de Correção" || order.motivoAjuste) && (
-                    <div className="mx-4 sm:mx-5 my-3 p-4 rounded-2xl bg-gradient-to-r from-amber-950/70 via-slate-900 to-yellow-950/70 border border-amber-500/40 shadow-lg shadow-amber-500/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
+                    <div className={`mx-4 sm:mx-5 my-3 p-4 rounded-2xl border shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-3 ${
+                      isLightCard
+                        ? "bg-amber-50 border-amber-300"
+                        : "bg-gradient-to-r from-amber-950/70 via-slate-900 to-yellow-950/70 border-amber-500/40 shadow-lg shadow-amber-500/10"
+                    }`}>
                       <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-2xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0 mt-0.5">
+                        <div className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 mt-0.5 ${
+                          isLightCard
+                            ? "bg-amber-100 border-amber-300 text-amber-700"
+                            : "bg-amber-500/20 border-amber-500/30 text-amber-400"
+                        }`}>
                           <AlertTriangle size={22} className="animate-pulse" />
                         </div>
                         <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-black uppercase tracking-wider text-amber-300">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className={`text-xs font-black uppercase tracking-wider ${isLightCard ? "text-amber-900" : "text-amber-300"}`}>
                               Pendente de Correção / Ajuste Necessário
                             </span>
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                              isLightCard
+                                ? "bg-amber-100 text-amber-900 border-amber-400"
+                                : "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                            }`}>
                               Semáforo Amarelo 🟡
                             </span>
                             {order.ajustadoPor && (
-                              <span className="text-[10px] text-amber-400/80 font-bold">
+                              <span className={`text-[10px] font-bold ${isLightCard ? "text-amber-800" : "text-amber-400/80"}`}>
                                 por {order.ajustadoPor}
                               </span>
                             )}
@@ -4104,14 +4459,22 @@ const OSManagement = ({
                           {order.itensAjuste && order.itensAjuste.length > 0 && (
                             <div className="flex flex-wrap gap-1.5 mt-1.5">
                               {order.itensAjuste.map((item, idx) => (
-                                <span key={idx} className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-400/30 text-[10px] font-bold text-amber-200">
+                                <span key={idx} className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${
+                                  isLightCard
+                                    ? "bg-amber-100 border-amber-300 text-amber-900"
+                                    : "bg-amber-500/20 border-amber-400/30 text-amber-200"
+                                }`}>
                                   {item}
                                 </span>
                               ))}
                             </div>
                           )}
                           {order.motivoAjuste && (
-                            <p className="mt-1.5 text-slate-300 font-mono text-xs italic bg-black/30 px-2.5 py-1 rounded-lg border border-white/5">
+                            <p className={`mt-1.5 font-mono text-xs italic px-2.5 py-1 rounded-lg border ${
+                              isLightCard
+                                ? "text-slate-800 bg-white border-amber-200"
+                                : "text-slate-300 bg-black/30 border-white/5"
+                            }`}>
                               "{order.motivoAjuste}"
                             </p>
                           )}
@@ -4122,7 +4485,11 @@ const OSManagement = ({
                         <button
                           type="button"
                           onClick={() => handleOpenAuditModal(order)}
-                          className="px-3 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 font-bold text-xs transition-all flex items-center gap-1.5"
+                          className={`px-3 py-2 rounded-xl border font-bold text-xs transition-all flex items-center gap-1.5 ${
+                            isLightCard
+                              ? "bg-indigo-50 hover:bg-indigo-100 border-indigo-300 text-indigo-800"
+                              : "bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/30 text-indigo-300"
+                          }`}
                           title="Conferir Dados Cadastrais e Documentos Anexados"
                         >
                           <FileText size={15} />
@@ -4134,7 +4501,11 @@ const OSManagement = ({
                             <button
                               type="button"
                               onClick={() => handleOpenAdjustmentModal(order)}
-                              className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-bold text-xs transition-all flex items-center gap-1.5"
+                              className={`px-3 py-2 rounded-xl border font-bold text-xs transition-all flex items-center gap-1.5 ${
+                                isLightCard
+                                  ? "bg-amber-100 hover:bg-amber-200 border-amber-400 text-amber-900"
+                                  : "bg-amber-500/20 hover:bg-amber-500/30 border-amber-500/40 text-amber-200"
+                              }`}
                               title="Editar ou Adicionar Ajustes nesta OS"
                             >
                               <Edit2 size={14} />
@@ -4157,38 +4528,54 @@ const OSManagement = ({
 
                   {/* ─── BANNER DE OS AJUSTADA / EDITADA (ROXO 🟣) ─── */}
                   {(order.status === "Ajustada / Editada" || order.corSemaforo === "Roxo") && (
-                    <div className="mx-4 sm:mx-5 my-3 p-4 rounded-2xl bg-gradient-to-r from-purple-950/70 via-slate-900 to-fuchsia-950/70 border border-purple-500/50 shadow-lg shadow-purple-500/15 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
+                    <div className={`mx-4 sm:mx-5 my-3 p-4 rounded-2xl border shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-3 ${
+                      isLightCard
+                        ? "bg-purple-50 border-purple-300"
+                        : "bg-gradient-to-r from-purple-950/70 via-slate-900 to-fuchsia-950/70 border-purple-500/50 shadow-lg shadow-purple-500/15"
+                    }`}>
                       <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-2xl bg-purple-500/20 border border-purple-500/40 flex items-center justify-center text-purple-300 shrink-0 mt-0.5">
+                        <div className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 mt-0.5 ${
+                          isLightCard
+                            ? "bg-purple-100 border-purple-300 text-purple-700"
+                            : "bg-purple-500/20 border-purple-500/40 text-purple-300"
+                        }`}>
                           <CheckCircle2 size={22} className="animate-pulse" />
                         </div>
                         <div>
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-xs font-black uppercase tracking-wider text-purple-200">
+                            <span className={`text-xs font-black uppercase tracking-wider ${isLightCard ? "text-purple-900" : "text-purple-200"}`}>
                               OS Ajustada / Editada pelo Atendente
                             </span>
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-purple-500/25 text-purple-200 border border-purple-500/40 shadow-[0_0_10px_rgba(168,85,247,0.3)]">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                              isLightCard
+                                ? "bg-purple-100 text-purple-900 border-purple-300"
+                                : "bg-purple-500/25 text-purple-200 border-purple-500/40 shadow-[0_0_10px_rgba(168,85,247,0.3)]"
+                            }`}>
                               Semáforo Roxo 🟣
                             </span>
                             {order.ajustadoPorUsuario && (
-                              <span className="text-[10px] text-purple-300/80 font-bold">
+                              <span className={`text-[10px] font-bold ${isLightCard ? "text-purple-700" : "text-purple-300/80"}`}>
                                 por {order.ajustadoPorUsuario}
                               </span>
                             )}
                             {order.dataAjusteRealizado && (
-                              <span className="text-[10px] text-purple-400/80 font-mono">
+                              <span className={`text-[10px] font-mono ${isLightCard ? "text-purple-600" : "text-purple-400/80"}`}>
                                 em {order.dataAjusteRealizado}
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-purple-100/90 mt-1">
+                          <p className={`text-xs mt-1 ${isLightCard ? "text-slate-700" : "text-purple-100/90"}`}>
                             {isVendedor
                               ? "As correções e dados da OS foram atualizados. Aguardando reanálise e liberação da administração/financeiro."
                               : "Esta OS foi editada e ajustada pela equipe. Os dados estão regularizados para conferência e liberação para o laboratório."}
                           </p>
                           {order.motivoAjusteAnterior && (
-                            <p className="mt-1.5 text-slate-300 font-mono text-[11px] italic bg-black/30 px-2.5 py-1 rounded-lg border border-purple-500/20">
-                              <span className="text-amber-300/90 font-bold not-italic">Ajuste Solicitado Anteriormente:</span> "{order.motivoAjusteAnterior}"
+                            <p className={`mt-1.5 font-mono text-[11px] italic px-2.5 py-1 rounded-lg border ${
+                              isLightCard
+                                ? "text-slate-700 bg-white border-purple-200"
+                                : "text-slate-300 bg-black/30 border-purple-500/20"
+                            }`}>
+                              <span className={`font-bold not-italic ${isLightCard ? "text-amber-700" : "text-amber-300/90"}`}>Ajuste Solicitado Anteriormente:</span> "{order.motivoAjusteAnterior}"
                             </p>
                           )}
                         </div>
@@ -4198,7 +4585,11 @@ const OSManagement = ({
                         <button
                           type="button"
                           onClick={() => handleOpenAuditModal(order)}
-                          className="px-3 py-2 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 font-bold text-xs transition-all flex items-center gap-1.5"
+                          className={`px-3 py-2 rounded-xl border font-bold text-xs transition-all flex items-center gap-1.5 ${
+                            isLightCard
+                              ? "bg-indigo-50 hover:bg-indigo-100 border-indigo-300 text-indigo-800"
+                              : "bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/30 text-indigo-300"
+                          }`}
                           title="Conferir Dados Cadastrais e Documentos Anexados"
                         >
                           <FileText size={15} />
@@ -4208,7 +4599,11 @@ const OSManagement = ({
                         <button
                           type="button"
                           onClick={() => setEditingOrder(order)}
-                          className="px-3 py-2 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-200 font-bold text-xs transition-all flex items-center gap-1.5"
+                          className={`px-3 py-2 rounded-xl border font-bold text-xs transition-all flex items-center gap-1.5 ${
+                            isLightCard
+                              ? "bg-purple-100 hover:bg-purple-200 border-purple-300 text-purple-900"
+                              : "bg-purple-500/20 hover:bg-purple-500/30 border-purple-500/40 text-purple-200"
+                          }`}
                           title="Abrir novamente para editar"
                         >
                           <Edit2 size={14} />
@@ -4232,61 +4627,69 @@ const OSManagement = ({
 
                   {/* ─── INFORMAÇÕES APARECENDO ABAIXO (GRID ESTRUTURADO) ─── */}
                   {!isCollapsed && (
-                    <div className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 bg-black/20 animate-in fade-in duration-150">
+                    <div className={`p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 animate-in fade-in duration-150 ${
+                      isLightCard ? "bg-white" : "bg-black/20"
+                    }`}>
                       
                       {/* Bloco 1: Armação & Lente (Produto) */}
-                      <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-2.5">
-                        <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-pink-400 border-b border-white/5 pb-2">
+                      <div className={`rounded-2xl p-4 space-y-2.5 border ${
+                        isLightCard ? "bg-slate-50/80 border-slate-200" : "bg-white/[0.02] border-white/5"
+                      }`}>
+                        <div className={`flex items-center gap-2 text-xs font-black uppercase tracking-wider border-b pb-2 ${
+                          isLightCard ? "text-pink-700 border-slate-200" : "text-pink-400 border-white/5"
+                        }`}>
                           <Glasses size={16} />
                           <span>Armação & Lente</span>
                         </div>
                         <div className="space-y-2 text-xs">
                           <div>
-                            <span className="text-[10px] font-black uppercase tracking-wider text-amber-400 block mb-0.5">
+                            <span className={`text-[10px] font-black uppercase tracking-wider block mb-0.5 ${isLightCard ? "text-amber-700" : "text-amber-400"}`}>
                               Armação
                             </span>
-                            <p className="text-white font-bold leading-snug">
+                            <p className={`font-bold leading-snug ${isLightCard ? "text-slate-900" : "text-white"}`}>
                               {order.armacao || "Armação própria do cliente"}
                             </p>
                             {(order.referenciaSku || order.cor) && (
-                              <p className="text-[10px] text-amber-300/80 font-mono mt-0.5">
+                              <p className={`text-[10px] font-mono mt-0.5 ${isLightCard ? "text-amber-800" : "text-amber-300/80"}`}>
                                 {[order.referenciaSku ? `Ref/SKU: ${order.referenciaSku}` : '', order.cor ? `Cor: ${order.cor}` : ''].filter(Boolean).join(' | ')}
                               </p>
                             )}
                           </div>
                           <div>
-                            <span className="text-[10px] font-black uppercase tracking-wider text-indigo-400 block mb-0.5">
+                            <span className={`text-[10px] font-black uppercase tracking-wider block mb-0.5 ${isLightCard ? "text-indigo-700" : "text-indigo-400"}`}>
                               Lente
                             </span>
-                            <p className="text-indigo-200 font-bold leading-snug">
+                            <p className={`font-bold leading-snug ${isLightCard ? "text-indigo-950" : "text-indigo-200"}`}>
                               {order.lente || (!order.armacao ? order.product : "") || "Não informada"}
                             </p>
                             {(order.material || order.tratamento) && (
-                              <p className="text-[10px] text-indigo-300/80 mt-0.5">
+                              <p className={`text-[10px] mt-0.5 ${isLightCard ? "text-indigo-700" : "text-indigo-300/80"}`}>
                                 {[order.material ? `Material: ${order.material}` : '', order.tratamento ? `Tratamento: ${order.tratamento}` : ''].filter(Boolean).join(' | ')}
                               </p>
                             )}
                           </div>
                           {order.detalhes && (
-                            <div className="pt-1.5 border-t border-white/5">
-                              <span className="text-[9.5px] font-black uppercase tracking-wider text-slate-400 block mb-0.5">
+                            <div className={`pt-1.5 border-t ${isLightCard ? "border-slate-200" : "border-white/5"}`}>
+                              <span className={`text-[9.5px] font-black uppercase tracking-wider block mb-0.5 ${isLightCard ? "text-slate-500" : "text-slate-400"}`}>
                                 Descrição / Detalhes:
                               </span>
-                              <p className="text-[11px] text-slate-300 bg-white/[0.02] p-1.5 rounded-lg border border-white/5 leading-snug">
+                              <p className={`text-[11px] p-1.5 rounded-lg border leading-snug ${
+                                isLightCard ? "text-slate-700 bg-white border-slate-200" : "text-slate-300 bg-white/[0.02] border-white/5"
+                              }`}>
                                 {order.detalhes}
                               </p>
                             </div>
                           )}
                           {Array.isArray(order.itens) && order.itens.length > 0 && (
-                            <div className="pt-1.5 border-t border-white/5 space-y-1">
-                              <span className="text-[9.5px] font-black uppercase tracking-wider text-emerald-400 block mb-0.5">
+                            <div className={`pt-1.5 border-t space-y-1 ${isLightCard ? "border-slate-200" : "border-white/5"}`}>
+                              <span className={`text-[9.5px] font-black uppercase tracking-wider block mb-0.5 ${isLightCard ? "text-emerald-700" : "text-emerald-400"}`}>
                                 Itens Vinculados ({order.itens.length}):
                               </span>
                               {order.itens.map((it, idx) => (
-                                <div key={idx} className="text-[10.5px] text-slate-300">
-                                  • <strong className="text-white">{it.qtd || it.quantidade || 1}x {it.nome || it.produto || it.PRODUTO}</strong>
+                                <div key={idx} className={`text-[10.5px] ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>
+                                  • <strong className={isLightCard ? "text-slate-900" : "text-white"}>{it.qtd || it.quantidade || 1}x {it.nome || it.produto || it.PRODUTO}</strong>
                                   {(it.detalhes || it.descricao) && (
-                                    <span className="text-slate-400 italic block text-[9.5px] pl-2">
+                                    <span className={`italic block text-[9.5px] pl-2 ${isLightCard ? "text-slate-500" : "text-slate-400"}`}>
                                       {it.detalhes || it.descricao}
                                     </span>
                                   )}
@@ -4296,20 +4699,20 @@ const OSManagement = ({
                           )}
                           {order.laboratorio && (
                             <div>
-                              <span className="text-[10px] font-black uppercase tracking-wider text-cyan-400 block mb-0.5">
+                              <span className={`text-[10px] font-black uppercase tracking-wider block mb-0.5 ${isLightCard ? "text-cyan-700" : "text-cyan-400"}`}>
                                 Laboratório Óptico
                               </span>
-                              <p className="text-cyan-300 font-medium">
+                              <p className={`font-medium ${isLightCard ? "text-cyan-900" : "text-cyan-300"}`}>
                                 {order.laboratorio}
                               </p>
                             </div>
                           )}
                           {order.medico && (
                             <div>
-                              <span className="text-[10px] font-bold text-slate-500 block mb-0.5">
+                              <span className={`text-[10px] font-bold block mb-0.5 ${isLightCard ? "text-slate-500" : "text-slate-500"}`}>
                                 Médico / Optometrista
                               </span>
-                              <p className="text-slate-300">
+                              <p className={isLightCard ? "text-slate-800" : "text-slate-300"}>
                                 {order.medico}
                               </p>
                             </div>
@@ -4318,14 +4721,20 @@ const OSManagement = ({
                       </div>
 
                       {/* Bloco 2: Prescrição Óptica & Dioptrias */}
-                      <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-2.5">
-                        <div className="flex items-center justify-between text-xs font-black uppercase tracking-wider text-cyan-400 border-b border-white/5 pb-2">
+                      <div className={`rounded-2xl p-4 space-y-2.5 border ${
+                        isLightCard ? "bg-slate-50/80 border-slate-200" : "bg-white/[0.02] border-white/5"
+                      }`}>
+                        <div className={`flex items-center justify-between text-xs font-black uppercase tracking-wider border-b pb-2 ${
+                          isLightCard ? "text-cyan-700 border-slate-200" : "text-cyan-400 border-white/5"
+                        }`}>
                           <div className="flex items-center gap-2">
                             <Eye size={16} />
                             <span>Prescrição Óptica</span>
                           </div>
                           {order.adicao && (
-                            <span className="text-[10px] bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 px-2 py-0.5 rounded font-mono font-bold">
+                            <span className={`text-[10px] border px-2 py-0.5 rounded font-mono font-bold ${
+                              isLightCard ? "bg-cyan-50 text-cyan-800 border-cyan-300" : "bg-cyan-500/10 text-cyan-300 border-cyan-500/30"
+                            }`}>
                               Adição: +{order.adicao}
                             </span>
                           )}
@@ -4336,7 +4745,9 @@ const OSManagement = ({
                             <div className="overflow-x-auto">
                               <table className="w-full text-center text-[10.5px] font-mono border-collapse">
                                 <thead>
-                                  <tr className="text-[8.5px] uppercase tracking-wider text-slate-400 bg-white/5">
+                                  <tr className={`text-[8.5px] uppercase tracking-wider ${
+                                    isLightCard ? "text-slate-600 bg-slate-200/70" : "text-slate-400 bg-white/5"
+                                  }`}>
                                     <th className="py-1 px-1 text-left">Longe</th>
                                     <th className="py-1 px-0.5">Esf</th>
                                     <th className="py-1 px-0.5">Cil</th>
@@ -4347,36 +4758,38 @@ const OSManagement = ({
                                     {(order.odOpa || order.oeOpa) && <th className="py-1 px-0.5">OPA</th>}
                                   </tr>
                                 </thead>
-                                <tbody className="divide-y divide-white/5">
-                                  <tr className="hover:bg-white/[0.02]">
-                                    <td className="py-1 px-1 text-left font-bold text-cyan-300">OD</td>
-                                    <td className="py-1 px-0.5 text-white font-bold">{order.odEsf || '—'}</td>
-                                    <td className="py-1 px-0.5 text-slate-300">{order.odCil || '—'}</td>
-                                    <td className="py-1 px-0.5 text-slate-300">{order.odEixo ? `${order.odEixo}°` : '—'}</td>
-                                    <td className="py-1 px-0.5 text-slate-300">{order.odDnp || '—'}</td>
-                                    <td className="py-1 px-0.5 text-slate-300">{order.odAlt || '—'}</td>
-                                    {(order.odDp || order.oeDp) && <td className="py-1 px-0.5 text-slate-300">{order.odDp || '—'}</td>}
-                                    {(order.odOpa || order.oeOpa) && <td className="py-1 px-0.5 text-slate-300">{order.odOpa || '—'}</td>}
+                                <tbody className={`divide-y ${isLightCard ? "divide-slate-200" : "divide-white/5"}`}>
+                                  <tr className={isLightCard ? "hover:bg-slate-100/80" : "hover:bg-white/[0.02]"}>
+                                    <td className={`py-1 px-1 text-left font-bold ${isLightCard ? "text-cyan-700" : "text-cyan-300"}`}>OD</td>
+                                    <td className={`py-1 px-0.5 font-bold ${isLightCard ? "text-slate-900" : "text-white"}`}>{order.odEsf || '—'}</td>
+                                    <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.odCil || '—'}</td>
+                                    <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.odEixo ? `${order.odEixo}°` : '—'}</td>
+                                    <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.odDnp || '—'}</td>
+                                    <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.odAlt || '—'}</td>
+                                    {(order.odDp || order.oeDp) && <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.odDp || '—'}</td>}
+                                    {(order.odOpa || order.oeOpa) && <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.odOpa || '—'}</td>}
                                   </tr>
-                                  <tr className="hover:bg-white/[0.02]">
-                                    <td className="py-1 px-1 text-left font-bold text-cyan-300">OE</td>
-                                    <td className="py-1 px-0.5 text-white font-bold">{order.oeEsf || '—'}</td>
-                                    <td className="py-1 px-0.5 text-slate-300">{order.oeCil || '—'}</td>
-                                    <td className="py-1 px-0.5 text-slate-300">{order.oeEixo ? `${order.oeEixo}°` : '—'}</td>
-                                    <td className="py-1 px-0.5 text-slate-300">{order.oeDnp || '—'}</td>
-                                    <td className="py-1 px-0.5 text-slate-300">{order.oeAlt || '—'}</td>
-                                    {(order.odDp || order.oeDp) && <td className="py-1 px-0.5 text-slate-300">{order.oeDp || '—'}</td>}
-                                    {(order.odOpa || order.oeOpa) && <td className="py-1 px-0.5 text-slate-300">{order.oeOpa || '—'}</td>}
+                                  <tr className={isLightCard ? "hover:bg-slate-100/80" : "hover:bg-white/[0.02]"}>
+                                    <td className={`py-1 px-1 text-left font-bold ${isLightCard ? "text-cyan-700" : "text-cyan-300"}`}>OE</td>
+                                    <td className={`py-1 px-0.5 font-bold ${isLightCard ? "text-slate-900" : "text-white"}`}>{order.oeEsf || '—'}</td>
+                                    <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.oeCil || '—'}</td>
+                                    <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.oeEixo ? `${order.oeEixo}°` : '—'}</td>
+                                    <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.oeDnp || '—'}</td>
+                                    <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.oeAlt || '—'}</td>
+                                    {(order.odDp || order.oeDp) && <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.oeDp || '—'}</td>}
+                                    {(order.odOpa || order.oeOpa) && <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.oeOpa || '—'}</td>}
                                   </tr>
                                 </tbody>
                               </table>
                             </div>
 
                             {hasPertoDioptria && (
-                              <div className="overflow-x-auto pt-1 border-t border-white/5">
+                              <div className={`overflow-x-auto pt-1 border-t ${isLightCard ? "border-slate-200" : "border-white/5"}`}>
                                 <table className="w-full text-center text-[10.5px] font-mono border-collapse">
                                   <thead>
-                                    <tr className="text-[8.5px] uppercase tracking-wider text-amber-300/80 bg-amber-500/10">
+                                    <tr className={`text-[8.5px] uppercase tracking-wider ${
+                                      isLightCard ? "text-amber-800 bg-amber-100" : "text-amber-300/80 bg-amber-500/10"
+                                    }`}>
                                       <th className="py-1 px-1 text-left">Perto</th>
                                       <th className="py-1 px-0.5">Esf</th>
                                       <th className="py-1 px-0.5">Cil</th>
@@ -4385,22 +4798,22 @@ const OSManagement = ({
                                       <th className="py-1 px-0.5">Alt</th>
                                     </tr>
                                   </thead>
-                                  <tbody className="divide-y divide-white/5">
+                                  <tbody className={`divide-y ${isLightCard ? "divide-slate-200" : "divide-white/5"}`}>
                                     <tr>
-                                      <td className="py-1 px-1 text-left font-bold text-amber-300">OD</td>
-                                      <td className="py-1 px-0.5 text-white font-bold">{order.odPertoEsf || '—'}</td>
-                                      <td className="py-1 px-0.5 text-slate-300">{order.odPertoCil || '—'}</td>
-                                      <td className="py-1 px-0.5 text-slate-300">{order.odPertoEixo ? `${order.odPertoEixo}°` : '—'}</td>
-                                      <td className="py-1 px-0.5 text-slate-300">{order.odPertoDnp || '—'}</td>
-                                      <td className="py-1 px-0.5 text-slate-300">{order.odPertoAlt || '—'}</td>
+                                      <td className={`py-1 px-1 text-left font-bold ${isLightCard ? "text-amber-700" : "text-amber-300"}`}>OD</td>
+                                      <td className={`py-1 px-0.5 font-bold ${isLightCard ? "text-slate-900" : "text-white"}`}>{order.odPertoEsf || '—'}</td>
+                                      <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.odPertoCil || '—'}</td>
+                                      <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.odPertoEixo ? `${order.odPertoEixo}°` : '—'}</td>
+                                      <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.odPertoDnp || '—'}</td>
+                                      <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.odPertoAlt || '—'}</td>
                                     </tr>
                                     <tr>
-                                      <td className="py-1 px-1 text-left font-bold text-amber-300">OE</td>
-                                      <td className="py-1 px-0.5 text-white font-bold">{order.oePertoEsf || '—'}</td>
-                                      <td className="py-1 px-0.5 text-slate-300">{order.oePertoCil || '—'}</td>
-                                      <td className="py-1 px-0.5 text-slate-300">{order.oePertoEixo ? `${order.oePertoEixo}°` : '—'}</td>
-                                      <td className="py-1 px-0.5 text-slate-300">{order.oePertoDnp || '—'}</td>
-                                      <td className="py-1 px-0.5 text-slate-300">{order.oePertoAlt || '—'}</td>
+                                      <td className={`py-1 px-1 text-left font-bold ${isLightCard ? "text-amber-700" : "text-amber-300"}`}>OE</td>
+                                      <td className={`py-1 px-0.5 font-bold ${isLightCard ? "text-slate-900" : "text-white"}`}>{order.oePertoEsf || '—'}</td>
+                                      <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.oePertoCil || '—'}</td>
+                                      <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.oePertoEixo ? `${order.oePertoEixo}°` : '—'}</td>
+                                      <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.oePertoDnp || '—'}</td>
+                                      <td className={`py-1 px-0.5 ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>{order.oePertoAlt || '—'}</td>
                                     </tr>
                                   </tbody>
                                 </table>
@@ -4408,22 +4821,28 @@ const OSManagement = ({
                             )}
                           </div>
                         ) : order.dioptria ? (
-                          <div className="p-3 bg-black/40 border border-white/5 rounded-xl text-xs font-mono text-cyan-200 space-y-1">
+                          <div className={`p-3 border rounded-xl text-xs font-mono space-y-1 ${
+                            isLightCard ? "bg-white border-slate-200 text-cyan-800" : "bg-black/40 border-white/5 text-cyan-200"
+                          }`}>
                             <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 block">Dioptria Consolidada:</span>
                             <p className="font-bold">{order.dioptria}</p>
                           </div>
                         ) : (
-                          <div className="p-3 bg-white/[0.02] border border-white/5 rounded-xl text-xs text-slate-400 italic">
+                          <div className={`p-3 border rounded-xl text-xs italic ${
+                            isLightCard ? "bg-white border-slate-200 text-slate-500" : "bg-white/[0.02] border-white/5 text-slate-400"
+                          }`}>
                             Sem prescrição detalhada anexada nesta OS
                           </div>
                         )}
                         {hasFrameMeasures && (
-                          <div className="pt-1.5 border-t border-white/5 text-[10px] font-mono text-sky-300/90 flex flex-wrap gap-1.5">
-                            {order.ponteAro && <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20">Ponte+Aro: {order.ponteAro}</span>}
-                            {order.diagonalMaior && <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20">Diag: {order.diagonalMaior}</span>}
-                            {order.alturaVertical && <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20">Alt.V: {order.alturaVertical}</span>}
-                            {order.ponte && <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20">Ponte: {order.ponte}</span>}
-                            {order.aro && <span className="px-1.5 py-0.5 rounded bg-sky-500/10 border border-sky-500/20">Aro: {order.aro}</span>}
+                          <div className={`pt-1.5 border-t text-[10px] font-mono flex flex-wrap gap-1.5 ${
+                            isLightCard ? "border-slate-200 text-sky-800" : "border-white/5 text-sky-300/90"
+                          }`}>
+                            {order.ponteAro && <span className={`px-1.5 py-0.5 rounded border ${isLightCard ? "bg-sky-50 border-sky-200" : "bg-sky-500/10 border-sky-500/20"}`}>Ponte+Aro: {order.ponteAro}</span>}
+                            {order.diagonalMaior && <span className={`px-1.5 py-0.5 rounded border ${isLightCard ? "bg-sky-50 border-sky-200" : "bg-sky-500/10 border-sky-500/20"}`}>Diag: {order.diagonalMaior}</span>}
+                            {order.alturaVertical && <span className={`px-1.5 py-0.5 rounded border ${isLightCard ? "bg-sky-50 border-sky-200" : "bg-sky-500/10 border-sky-500/20"}`}>Alt.V: {order.alturaVertical}</span>}
+                            {order.ponte && <span className={`px-1.5 py-0.5 rounded border ${isLightCard ? "bg-sky-50 border-sky-200" : "bg-sky-500/10 border-sky-500/20"}`}>Ponte: {order.ponte}</span>}
+                            {order.aro && <span className={`px-1.5 py-0.5 rounded border ${isLightCard ? "bg-sky-50 border-sky-200" : "bg-sky-500/10 border-sky-500/20"}`}>Aro: {order.aro}</span>}
                           </div>
                         )}
                         {order.fotoReceita && (
@@ -4431,7 +4850,11 @@ const OSManagement = ({
                             <button
                               type="button"
                               onClick={() => setAuditImagePreview({ title: `Receita Médica - OS #${order.osNumber}`, url: order.fotoReceita })}
-                              className="w-full px-2.5 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all"
+                              className={`w-full px-2.5 py-1.5 rounded-xl border text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                                isLightCard
+                                  ? "bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-800"
+                                  : "bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30 text-amber-300"
+                              }`}
                             >
                               <Eye size={12} /> Ver Receita Médica Anexada
                             </button>
@@ -4439,44 +4862,73 @@ const OSManagement = ({
                         )}
                       </div>
 
-                      {/* Bloco 3: Datas & Prazos */}
-                      <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-2.5">
-                        <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-amber-400 border-b border-white/5 pb-2">
-                          <Calendar size={16} />
-                          <span>Datas & Prazos</span>
+                      {/* Bloco 3: Datas & Prazos (Gestão de Entrega) */}
+                      <div className={`rounded-2xl p-4 space-y-2.5 border ${
+                        isLightCard ? "bg-slate-50/80 border-slate-200" : "bg-white/[0.02] border-white/5"
+                      }`}>
+                        <div className={`flex items-center justify-between gap-2 text-xs font-black uppercase tracking-wider border-b pb-2 ${
+                          isLightCard ? "text-amber-700 border-slate-200" : "text-amber-400 border-white/5"
+                        }`}>
+                          <div className="flex items-center gap-2">
+                            <Calendar size={16} />
+                            <span>Datas & Prazos</span>
+                          </div>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => openDeliveryManagementModal(order, 'manage')}
+                              className={`text-[10px] font-black px-2 py-1 rounded-lg border flex items-center gap-1 transition-all normal-case tracking-normal ${
+                                isLightCard
+                                  ? "bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-300"
+                                  : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30"
+                              }`}
+                              title="Gerenciar Previsão, Data de Chegada e Data de Retirada (Somente Admin)"
+                            >
+                              <PackageCheck size={12} />
+                              <span>Gestão de Entrega</span>
+                            </button>
+                          )}
                         </div>
                         <div className="space-y-2 text-xs">
-                          <div className="flex justify-between items-center py-0.5 border-b border-white/5">
-                            <span className="text-slate-400">Data da Venda:</span>
-                            <span className="text-white font-bold">{formatDate(order.dtVenda)}</span>
+                          <div className={`flex justify-between items-center py-0.5 border-b ${isLightCard ? "border-slate-200" : "border-white/5"}`}>
+                            <span className={isLightCard ? "text-slate-600" : "text-slate-400"}>Data da Venda:</span>
+                            <span className={`font-bold ${isLightCard ? "text-slate-900" : "text-white"}`}>{formatDate(order.dtVenda)}</span>
                           </div>
-                          <div className="flex justify-between items-center py-0.5 border-b border-white/5">
-                            <span className="text-slate-400">Previsão de Entrega:</span>
-                            <span className={order.isDelayed ? "text-rose-400 font-black" : "text-amber-300 font-bold"}>
+                          <div className={`flex justify-between items-center py-0.5 border-b ${isLightCard ? "border-slate-200" : "border-white/5"}`}>
+                            <span className={isLightCard ? "text-slate-600" : "text-slate-400"}>Previsão de Entrega:</span>
+                            <span className={order.isDelayed ? (isLightCard ? "text-rose-600 font-black" : "text-rose-400 font-black") : (isLightCard ? "text-amber-700 font-bold" : "text-amber-300 font-bold")}>
                               {formatDate(order.dtEntrega)}
                             </span>
                           </div>
-                          {order.status === "Entregue" && (
-                            <div className="py-1 text-emerald-400 space-y-0.5 border-b border-white/5">
-                              <div className="flex justify-between items-center">
-                                <span className="text-emerald-400/80">Baixa Realizada:</span>
-                                <span className="font-bold">{formatDate(order.dtEntregaReal || order.dtEntrega)}</span>
-                              </div>
-                              {order.quemRetirou && (
-                                <p className="text-[11px] text-slate-300">
-                                  <span className="text-slate-500">Retirado por:</span> {order.quemRetirou}
-                                </p>
-                              )}
+                          <div className={`flex justify-between items-center py-0.5 border-b ${isLightCard ? "border-slate-200" : "border-white/5"}`}>
+                            <span className={isLightCard ? "text-slate-600" : "text-slate-400"}>Data de Chegada:</span>
+                            <span className={order.dtChegada ? (isLightCard ? "text-cyan-700 font-bold" : "text-cyan-300 font-bold") : (isLightCard ? "text-slate-400 font-medium" : "text-slate-500")}>
+                              {formatDate(order.dtChegada)}
+                            </span>
+                          </div>
+                          <div className={`flex justify-between items-center py-0.5 border-b ${isLightCard ? "border-slate-200" : "border-white/5"}`}>
+                            <span className={isLightCard ? "text-slate-600" : "text-slate-400"}>Data de Retirada:</span>
+                            <span className={(order.dtRetirada || order.status === "Entregue") ? (isLightCard ? "text-emerald-700 font-black" : "text-emerald-400 font-bold") : (isLightCard ? "text-slate-400 font-medium" : "text-slate-500")}>
+                              {formatDate(order.dtRetirada || (order.status === "Entregue" ? (order.dtEntregaReal || order.dtEntrega) : ""))}
+                            </span>
+                          </div>
+                          {order.quemRetirou && (
+                            <div className={`py-0.5 border-b text-[11px] ${isLightCard ? "border-slate-200 text-slate-700" : "border-white/5 text-slate-300"}`}>
+                              <span className={isLightCard ? "text-slate-500 font-bold" : "text-slate-500"}>Retirado por:</span> {order.quemRetirou}
                             </div>
                           )}
                           {order.observacoes && (
-                            <div className="pt-1 text-[11px] text-slate-200 bg-white/[0.03] p-2 rounded-lg border border-white/10">
-                              <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 block mb-0.5">Observações da OS:</span>
+                            <div className={`pt-1 text-[11px] p-2 rounded-lg border ${
+                              isLightCard ? "text-slate-700 bg-white border-slate-200" : "text-slate-200 bg-white/[0.03] border-white/10"
+                            }`}>
+                              <span className={`text-[9px] font-black uppercase tracking-wider block mb-0.5 ${isLightCard ? "text-slate-500" : "text-slate-400"}`}>Observações da OS:</span>
                               <p className="leading-snug">{order.observacoes}</p>
                             </div>
                           )}
                           {order.obsEntrega && (
-                            <div className="pt-1 text-[11px] text-slate-300 italic bg-white/[0.02] p-2 rounded-lg border border-white/5">
+                            <div className={`pt-1 text-[11px] italic p-2 rounded-lg border ${
+                              isLightCard ? "text-slate-600 bg-white border-slate-200" : "text-slate-300 bg-white/[0.02] border-white/5"
+                            }`}>
                               "{order.obsEntrega}"
                             </div>
                           )}
@@ -4484,93 +4936,111 @@ const OSManagement = ({
                       </div>
 
                       {/* Bloco 4: Financeiro & Pagamento */}
-                      <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-2.5">
-                        <div className="flex items-center justify-between text-xs font-black uppercase tracking-wider text-emerald-400 border-b border-white/5 pb-2">
+                      <div className={`rounded-2xl p-4 space-y-2.5 border ${
+                        isLightCard ? "bg-slate-50/80 border-slate-200" : "bg-white/[0.02] border-white/5"
+                      }`}>
+                        <div className={`flex items-center justify-between text-xs font-black uppercase tracking-wider border-b pb-2 ${
+                          isLightCard ? "text-emerald-700 border-slate-200" : "text-emerald-400 border-white/5"
+                        }`}>
                           <div className="flex items-center gap-2">
                             <CreditCard size={16} />
                             <span>Financeiro</span>
                           </div>
-                          <span className="text-base font-black text-white">
+                          <span className={`text-base font-black ${isLightCard ? "text-slate-900" : "text-white"}`}>
                             R$ {formatMoney(order.valorTotal)}
                           </span>
                         </div>
                         <div className="space-y-2 text-xs">
                           {(order.isCortesia || orderDescontoVal > 0) && (
-                            <div className="p-2 rounded-xl bg-pink-500/10 border border-pink-500/30 space-y-1">
+                            <div className={`p-2 rounded-xl border space-y-1 ${
+                              isLightCard ? "bg-pink-50 border-pink-200" : "bg-pink-500/10 border-pink-500/30"
+                            }`}>
                               {orderSubtotalVal > 0 && (
-                                <div className="flex justify-between items-center text-[10.5px] text-slate-300">
+                                <div className={`flex justify-between items-center text-[10.5px] ${isLightCard ? "text-slate-700" : "text-slate-300"}`}>
                                   <span>Subtotal Bruto:</span>
                                   <span className="font-mono font-bold">R$ {formatMoney(orderSubtotalVal)}</span>
                                 </div>
                               )}
                               <div className="flex justify-between items-center text-[11px]">
-                                <span className="text-pink-300 font-black">
+                                <span className={`font-black ${isLightCard ? "text-pink-700" : "text-pink-300"}`}>
                                   {order.isCortesia
                                     ? '🎁 Cortesia (100%):'
                                     : `🏷️ Desconto${orderDescontoPct > 0 ? ` (${orderDescontoPct}%)` : ''}:`}
                                 </span>
-                                <span className="text-pink-200 font-mono font-black">
+                                <span className={`font-mono font-black ${isLightCard ? "text-pink-800" : "text-pink-200"}`}>
                                   -R$ {formatMoney(order.isCortesia ? (orderDescontoVal || orderSubtotalVal) : orderDescontoVal)}
                                 </span>
                               </div>
                             </div>
                           )}
-                          <div className="flex justify-between items-center py-0.5 border-b border-white/5 gap-2">
-                            <span className="text-slate-400">Sinal / Entrada:</span>
+                          <div className={`flex justify-between items-center py-0.5 border-b gap-2 ${isLightCard ? "border-slate-200" : "border-white/5"}`}>
+                            <span className={isLightCard ? "text-slate-600" : "text-slate-400"}>Sinal / Entrada:</span>
                             <div className="text-right flex items-center gap-1.5 flex-wrap justify-end">
-                              <span className="text-emerald-400 font-bold">R$ {formatMoney(order.valorEntrada)}</span>
+                              <span className={`font-bold ${isLightCard ? "text-emerald-700" : "text-emerald-400"}`}>R$ {formatMoney(order.valorEntrada)}</span>
                               {order.formaEntrada && parseCurrency(order.valorEntrada) > 0 && (
-                                <span className="text-[9.5px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                <span className={`text-[9.5px] font-black uppercase px-1.5 py-0.5 rounded border ${
+                                  isLightCard ? "bg-emerald-50 text-emerald-800 border-emerald-300" : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                }`}>
                                   {order.formaEntrada}
                                 </span>
                               )}
                             </div>
                           </div>
-                          <div className="flex justify-between items-center py-0.5 border-b border-white/5 gap-2">
-                            <span className="text-slate-400">Saldo Restante:</span>
+                          <div className={`flex justify-between items-center py-0.5 border-b gap-2 ${isLightCard ? "border-slate-200" : "border-white/5"}`}>
+                            <span className={isLightCard ? "text-slate-600" : "text-slate-400"}>Saldo Restante:</span>
                             {parseCurrency(order.restante) > 0 ? (
                               <div className="text-right flex items-center gap-1.5 flex-wrap justify-end">
-                                <span className="text-rose-400 font-black">R$ {formatMoney(order.restante)}</span>
+                                <span className={`font-black ${isLightCard ? "text-rose-600" : "text-rose-400"}`}>R$ {formatMoney(order.restante)}</span>
                                 {order.formaRestante && (
-                                  <span className="text-[9.5px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                  <span className={`text-[9.5px] font-black uppercase px-1.5 py-0.5 rounded border ${
+                                    isLightCard ? "bg-amber-50 text-amber-800 border-amber-300" : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                  }`}>
                                     {order.formaRestante}
                                   </span>
                                 )}
                               </div>
                             ) : (
-                              <span className="text-emerald-400 font-bold bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20 text-[10px]">
+                              <span className={`font-bold px-2 py-0.5 rounded border text-[10px] ${
+                                isLightCard ? "text-emerald-700 bg-emerald-50 border-emerald-300" : "text-emerald-400 bg-emerald-500/10 border-emerald-500/20"
+                              }`}>
                                 ✓ 100% Quitado
                               </span>
                             )}
                           </div>
                           {order.voucher && (
-                            <div className="flex justify-between items-center py-1 border-b border-white/5 bg-emerald-500/10 px-2 rounded-lg">
-                              <span className="text-emerald-400 font-bold flex items-center gap-1 text-[11px]">🎟️ Voucher: {order.voucher}</span>
-                              <span className="text-emerald-300 font-black text-xs">
+                            <div className={`flex justify-between items-center py-1 border-b px-2 rounded-lg ${
+                              isLightCard ? "border-emerald-200 bg-emerald-50" : "border-white/5 bg-emerald-500/10"
+                            }`}>
+                              <span className={`font-bold flex items-center gap-1 text-[11px] ${isLightCard ? "text-emerald-800" : "text-emerald-400"}`}>🎟️ Voucher: {order.voucher}</span>
+                              <span className={`font-black text-xs ${isLightCard ? "text-emerald-700" : "text-emerald-300"}`}>
                                 {parseCurrency(order.descontoVoucher) > 0 ? `-R$ ${formatMoney(order.descontoVoucher)}` : 'Aplicado'}
                               </span>
                             </div>
                           )}
                           {order.formasPagamentoLimpa && (
                             <div className="pt-1">
-                              <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-1">
+                              <span className={`text-[10px] font-black uppercase tracking-wider block mb-1 ${isLightCard ? "text-slate-500" : "text-slate-400"}`}>
                                 Forma de Pagamento:
                               </span>
-                              <p className="text-[11px] text-slate-200 bg-black/40 p-2 rounded-xl border border-white/5 whitespace-pre-wrap leading-tight font-mono font-bold">
+                              <p className={`text-[11px] p-2 rounded-xl border whitespace-pre-wrap leading-tight font-mono font-bold ${
+                                isLightCard ? "text-slate-800 bg-white border-slate-200" : "text-slate-200 bg-black/40 border-white/5"
+                              }`}>
                                 {order.formasPagamentoLimpa}
                               </p>
                             </div>
                           )}
                           {(order.boletoTitularTipo || order.raw?.BOLETO_TITULAR_TIPO) && (
-                            <div className="mt-2 p-2 rounded-xl bg-indigo-950/40 border border-indigo-500/30 flex items-center justify-between text-xs">
-                              <span className="text-[10px] font-black uppercase text-indigo-300 flex items-center gap-1.5">
-                                <Users size={12} className="text-amber-400" />
+                            <div className={`mt-2 p-2 rounded-xl border flex items-center justify-between text-xs ${
+                              isLightCard ? "bg-indigo-50 border-indigo-200" : "bg-indigo-950/40 border-indigo-500/30"
+                            }`}>
+                              <span className={`text-[10px] font-black uppercase flex items-center gap-1.5 ${isLightCard ? "text-indigo-800" : "text-indigo-300"}`}>
+                                <Users size={12} className={isLightCard ? "text-amber-600" : "text-amber-400"} />
                                 Titular Boleto:
                               </span>
-                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
                                 (order.boletoTitularTipo || order.raw?.BOLETO_TITULAR_TIPO) === 'responsavel'
-                                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                                  : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                  ? (isLightCard ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-amber-500/20 text-amber-300 border-amber-500/30')
+                                  : (isLightCard ? 'bg-emerald-100 text-emerald-900 border-emerald-300' : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30')
                               }`}>
                                 {(order.boletoTitularTipo || order.raw?.BOLETO_TITULAR_TIPO) === 'responsavel'
                                   ? `🛡️ Responsável (${order.boletoPagadorNome || order.raw?.BOLETO_PAGADOR_NOME || 'Responsável'})`
@@ -4582,13 +5052,15 @@ const OSManagement = ({
                       </div>
 
                       {/* Bloco 5: Redes Sociais & Contato Direto do Cliente na Gestão de OS (Igual à Aba de Clientes) */}
-                      <div className="md:col-span-2 xl:col-span-4 bg-white/[0.02] border border-white/5 rounded-2xl p-4 space-y-3">
-                        <div className="flex items-center justify-between border-b border-white/5 pb-2">
-                          <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-pink-400">
-                            <InstagramIcon size={16} className="text-pink-400" />
+                      <div className={`md:col-span-2 xl:col-span-4 rounded-2xl p-4 space-y-3 border ${
+                        isLightCard ? "bg-slate-50/80 border-slate-200" : "bg-white/[0.02] border-white/5"
+                      }`}>
+                        <div className={`flex items-center justify-between border-b pb-2 ${isLightCard ? "border-slate-200" : "border-white/5"}`}>
+                          <div className={`flex items-center gap-2 text-xs font-black uppercase tracking-wider ${isLightCard ? "text-pink-700" : "text-pink-400"}`}>
+                            <InstagramIcon size={16} className={isLightCard ? "text-pink-600" : "text-pink-400"} />
                             <span>Redes Sociais & Contato Direto do Cliente</span>
                           </div>
-                          <span className="text-[10px] text-slate-400 uppercase font-bold">
+                          <span className={`text-[10px] uppercase font-bold ${isLightCard ? "text-slate-500" : "text-slate-400"}`}>
                             Mesmas informações da aba de Clientes
                           </span>
                         </div>
@@ -4601,11 +5073,12 @@ const OSManagement = ({
                             'WhatsApp': order.clientPhone
                           }}
                           variant="cards"
+                          theme={isLightCard ? 'light' : 'dark'}
                           onEditSocial={() => setEditingOrder(order)}
                         />
                         {(order.responsavelInstagram || order.responsavelFacebook || order.responsavelTiktok || (order.responsavelNome && order.responsavelNome !== 'S/RESPONSAVEL')) && (
-                          <div className="pt-2 border-t border-white/5 space-y-1.5">
-                            <span className="text-[10px] font-bold text-amber-400 uppercase block">
+                          <div className={`pt-2 border-t space-y-1.5 ${isLightCard ? "border-slate-200" : "border-white/5"}`}>
+                            <span className={`text-[10px] font-bold uppercase block ${isLightCard ? "text-amber-700" : "text-amber-400"}`}>
                               Redes Sociais do Responsável Legal / Financeiro:
                             </span>
                             <SocialMediaButtons
@@ -4617,6 +5090,7 @@ const OSManagement = ({
                                 'WhatsApp': order.responsavelCpf || ''
                               }}
                               variant="pills"
+                              theme={isLightCard ? 'light' : 'dark'}
                               onEditSocial={() => setEditingOrder(order)}
                             />
                           </div>
@@ -4640,7 +5114,7 @@ const OSManagement = ({
                     <th className="px-5 py-4 whitespace-nowrap">Nº OS & Unidade</th>
                     <th className="px-5 py-4 whitespace-nowrap">Cliente & Contato</th>
                     <th className="px-5 py-4 whitespace-nowrap">Armação, Lente & Óptica</th>
-                    <th className="px-5 py-4 whitespace-nowrap">Datas (Venda / Entrega)</th>
+                    <th className="px-5 py-4 whitespace-nowrap">Datas (Venda / Chegada / Retirada)</th>
                     <th className="px-5 py-4 whitespace-nowrap">Financeiro</th>
                     <th className="px-5 py-4 whitespace-nowrap">Status da Produção</th>
                     <th className="px-5 py-4 text-right whitespace-nowrap">Ações</th>
@@ -4655,10 +5129,15 @@ const OSManagement = ({
                       order.oeEsf || order.oeCil || order.oeEixo || 
                       order.adicao
                     );
+                    const isLightRow = isOSPendingDelivery(order);
 
                     return (
                       <React.Fragment key={order.id}>
-                        <tr className="hover:bg-white/[0.03] transition-colors group">
+                        <tr className={`transition-colors group ${
+                          isLightRow
+                            ? "bg-white text-slate-900 hover:bg-slate-50 border-b border-slate-200"
+                            : "hover:bg-white/[0.03]"
+                        }`}>
                           
                           {/* Nº OS e Loja */}
                           <td className="px-5 py-4 whitespace-nowrap">
@@ -4709,7 +5188,9 @@ const OSManagement = ({
 
                           {/* Cliente */}
                           <td className="px-5 py-4 min-w-[200px]">
-                            <p className="font-bold text-white group-hover:text-pink-300 transition-colors text-sm flex items-center gap-2 flex-wrap">
+                            <p className={`font-bold transition-colors text-sm flex items-center gap-2 flex-wrap ${
+                              isLightRow ? "text-slate-900 group-hover:text-pink-700" : "text-white group-hover:text-pink-300"
+                            }`}>
                               <span>{order.clientName}</span>
                               {order.titularClientName && order.titularClientName.toLowerCase() !== order.clientName.toLowerCase() && (
                                 <span 
@@ -4789,19 +5270,19 @@ const OSManagement = ({
                           <td className="px-5 py-4 min-w-[220px] max-w-xs">
                             <div className="space-y-1">
                               {order.armacao && (
-                                <p className="text-xs font-bold text-slate-200">
-                                  <span className="text-[10px] font-black uppercase tracking-widest text-amber-400 mr-1.5">Armação:</span>
+                                <p className={`text-xs font-bold ${isLightRow ? "text-slate-900" : "text-slate-200"}`}>
+                                  <span className={`text-[10px] font-black uppercase tracking-widest mr-1.5 ${isLightRow ? "text-amber-700" : "text-amber-400"}`}>Armação:</span>
                                   {order.armacao}
                                 </p>
                               )}
                               {order.lente && (
-                                <p className="text-xs font-bold text-indigo-300">
-                                  <span className="text-[10px] font-black uppercase tracking-widest text-indigo-400 mr-1.5">Lente:</span>
+                                <p className={`text-xs font-bold ${isLightRow ? "text-indigo-800" : "text-indigo-300"}`}>
+                                  <span className={`text-[10px] font-black uppercase tracking-widest mr-1.5 ${isLightRow ? "text-indigo-600" : "text-indigo-400"}`}>Lente:</span>
                                   {order.lente}
                                 </p>
                               )}
                               {!order.armacao && !order.lente && (
-                                <p className="text-xs font-bold text-slate-200">{order.product}</p>
+                                <p className={`text-xs font-bold ${isLightRow ? "text-slate-900" : "text-slate-200"}`}>{order.product}</p>
                               )}
                               {(order.cor || order.referenciaSku) && (
                                 <p className="text-[10px] text-amber-300/80">
@@ -4836,24 +5317,24 @@ const OSManagement = ({
                           {/* Datas */}
                           <td className="px-5 py-4 whitespace-nowrap text-xs">
                             <div className="space-y-1">
-                              <p className="text-slate-300">
+                              <p className={isLightRow ? "text-slate-800" : "text-slate-300"}>
                                 <span className="text-slate-500 font-bold">Venda:</span> {formatDate(order.dtVenda)}
                               </p>
-                              <p className={order.isDelayed ? "text-red-400 font-bold" : "text-slate-300 font-medium"}>
+                              <p className={order.isDelayed ? (isLightRow ? "text-red-600 font-bold" : "text-red-400 font-bold") : (isLightRow ? "text-amber-700 font-medium" : "text-slate-300 font-medium")}>
                                 <span className="text-slate-500 font-normal">Previsão:</span> {formatDate(order.dtEntrega)}
                               </p>
-                              {order.status === "Entregue" && (
-                                <p className="text-emerald-400 font-bold flex items-center gap-1">
-                                  <PackageCheck size={12} className="text-emerald-400" />
-                                  Entregue: {formatDate(order.dtEntregaReal || order.dtEntrega)}
-                                </p>
-                              )}
+                              <p className={order.dtChegada ? (isLightRow ? "text-cyan-700 font-bold" : "text-cyan-300 font-bold") : "text-slate-400"}>
+                                <span className="text-slate-500 font-normal">Chegada:</span> {formatDate(order.dtChegada)}
+                              </p>
+                              <p className={(order.dtRetirada || order.status === "Entregue") ? (isLightRow ? "text-emerald-700 font-bold" : "text-emerald-400 font-bold") : "text-slate-400"}>
+                                <span className="text-slate-500 font-normal">Retirada:</span> {formatDate(order.dtRetirada || (order.status === "Entregue" ? (order.dtEntregaReal || order.dtEntrega) : ""))}
+                              </p>
                             </div>
                           </td>
 
                           {/* Financeiro */}
                           <td className="px-5 py-4 min-w-[210px] max-w-xs">
-                            <p className="font-black text-white text-sm">
+                            <p className={`font-black text-sm ${isLightRow ? "text-slate-900" : "text-white"}`}>
                               R$ {formatMoney(order.valorTotal)}
                             </p>
                             <div className="text-[10px] text-slate-400 space-y-0.5 mt-0.5">
@@ -5039,19 +5520,18 @@ const OSManagement = ({
                                 )
                               )}
 
-                              {order.status === "Entregue" && !isVendedor && (
+                              {isAdmin && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setDeliveryModalOrder(order);
-                                    setDeliveryDateInput(order.dtEntregaReal ? (order.dtEntregaReal.includes('-') ? order.dtEntregaReal : new Date().toISOString().split('T')[0]) : new Date().toISOString().split('T')[0]);
-                                    setDeliveryReceiverInput(order.quemRetirou || 'Próprio Cliente');
-                                    setDeliveryNotesInput(order.obsEntrega || '');
-                                  }}
-                                  className="text-[10px] text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-2 py-0.5 rounded-lg border border-emerald-500/20 transition-all font-bold flex items-center justify-between gap-1 w-fit"
-                                  title="Alterar data ou detalhes de entrega"
+                                  onClick={() => openDeliveryManagementModal(order, 'manage')}
+                                  className={`text-[10px] px-2 py-0.5 rounded-lg border transition-all font-bold flex items-center justify-between gap-1 w-fit ${
+                                    isLightRow
+                                      ? "text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border-emerald-300"
+                                      : "text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/20"
+                                  }`}
+                                  title="Gestão de Entrega: Previsão, Data de Chegada e Data de Retirada (Somente Admin)"
                                 >
-                                  <span>📅 Baixa: {formatDate(order.dtEntregaReal || order.dtEntrega)}</span>
+                                  <span>📦 {order.status === "Entregue" ? `Baixa: ${formatDate(order.dtRetirada || order.dtEntregaReal || order.dtEntrega)}` : 'Gestão de Entrega'}</span>
                                   <span className="text-[9px] underline ml-1">Editar</span>
                                 </button>
                               )}
@@ -5191,61 +5671,63 @@ const OSManagement = ({
 
                         {/* Sub-linha com Informações Detalhadas Abaixo (na tabela) */}
                         {!isCollapsed && (
-                          <tr className="bg-black/30 border-b border-white/5">
+                          <tr className={isLightRow ? "bg-slate-50 border-b border-slate-200 text-slate-900" : "bg-black/30 border-b border-white/5"}>
                             <td colSpan={7} className="p-4">
                               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 animate-in fade-in duration-150">
                                 
                                 {/* Bloco 1: Armação & Lente */}
-                                <div className="bg-white/[0.02] border border-white/5 rounded-xl p-3.5 space-y-2">
-                                  <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-pink-400">
+                                <div className={`border rounded-xl p-3.5 space-y-2 ${isLightRow ? "bg-white border-slate-200" : "bg-white/[0.02] border-white/5"}`}>
+                                  <div className={`flex items-center gap-2 text-xs font-black uppercase tracking-wider ${isLightRow ? "text-pink-700" : "text-pink-400"}`}>
                                     <Glasses size={15} />
                                     <span>Armação & Lente</span>
                                   </div>
                                   <div className="space-y-1.5 text-xs">
                                     <div>
-                                      <span className="text-[10px] font-black uppercase tracking-wider text-amber-400/80 block">Armação</span>
-                                      <p className="text-white font-bold">{order.armacao || "Armação própria do cliente"}</p>
+                                      <span className={`text-[10px] font-black uppercase tracking-wider block ${isLightRow ? "text-amber-700" : "text-amber-400/80"}`}>Armação</span>
+                                      <p className={`font-bold ${isLightRow ? "text-slate-900" : "text-white"}`}>{order.armacao || "Armação própria do cliente"}</p>
                                       {(order.cor || order.referenciaSku) && (
-                                        <p className="text-[10px] text-amber-300/80 mt-0.5">
+                                        <p className={`text-[10px] mt-0.5 ${isLightRow ? "text-amber-800" : "text-amber-300/80"}`}>
                                           {order.cor && <span className="mr-1.5 font-medium">Cor: {order.cor}</span>}
-                                          {order.referenciaSku && <span className="text-slate-400">Ref: {order.referenciaSku}</span>}
+                                          {order.referenciaSku && <span className={isLightRow ? "text-slate-600" : "text-slate-400"}>Ref: {order.referenciaSku}</span>}
                                         </p>
                                       )}
                                     </div>
                                     <div>
-                                      <span className="text-[10px] font-black uppercase tracking-wider text-indigo-400/80 block">Lente</span>
-                                      <p className="text-indigo-200 font-bold">{order.lente || (!order.armacao ? order.product : "") || "Não informada"}</p>
+                                      <span className={`text-[10px] font-black uppercase tracking-wider block ${isLightRow ? "text-indigo-700" : "text-indigo-400/80"}`}>Lente</span>
+                                      <p className={`font-bold ${isLightRow ? "text-indigo-950" : "text-indigo-200"}`}>{order.lente || (!order.armacao ? order.product : "") || "Não informada"}</p>
                                       {(order.tratamento || order.material) && (
-                                        <p className="text-[10px] text-indigo-300/80 mt-0.5">
+                                        <p className={`text-[10px] mt-0.5 ${isLightRow ? "text-indigo-700" : "text-indigo-300/80"}`}>
                                           {order.tratamento && <span className="mr-1.5 font-medium">Trat: {order.tratamento}</span>}
-                                          {order.material && <span className="text-slate-400">Mat: {order.material}</span>}
+                                          {order.material && <span className={isLightRow ? "text-slate-600" : "text-slate-400"}>Mat: {order.material}</span>}
                                         </p>
                                       )}
                                     </div>
                                     {order.detalhes && (
                                       <div>
-                                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">Detalhes do Produto</span>
-                                        <p className="text-xs text-slate-300 italic">{order.detalhes}</p>
+                                        <span className={`text-[10px] font-black uppercase tracking-wider block ${isLightRow ? "text-slate-500" : "text-slate-400"}`}>Detalhes do Produto</span>
+                                        <p className={`text-xs italic ${isLightRow ? "text-slate-700" : "text-slate-300"}`}>{order.detalhes}</p>
                                       </div>
                                     )}
                                     {order.laboratorio && (
                                       <div>
-                                        <span className="text-[10px] font-black uppercase tracking-wider text-cyan-400/80 block">Laboratório</span>
-                                        <p className="text-cyan-300 font-medium">{order.laboratorio}</p>
+                                        <span className={`text-[10px] font-black uppercase tracking-wider block ${isLightRow ? "text-cyan-700" : "text-cyan-400/80"}`}>Laboratório</span>
+                                        <p className={`font-medium ${isLightRow ? "text-cyan-900" : "text-cyan-300"}`}>{order.laboratorio}</p>
                                       </div>
                                     )}
                                   </div>
                                 </div>
 
                                 {/* Bloco 2: Prescrição Óptica */}
-                                <div className="bg-white/[0.02] border border-white/5 rounded-xl p-3.5 space-y-2">
-                                  <div className="flex items-center justify-between text-xs font-black uppercase tracking-wider text-cyan-400">
+                                <div className={`border rounded-xl p-3.5 space-y-2 ${isLightRow ? "bg-white border-slate-200" : "bg-white/[0.02] border-white/5"}`}>
+                                  <div className={`flex items-center justify-between text-xs font-black uppercase tracking-wider ${isLightRow ? "text-cyan-700" : "text-cyan-400"}`}>
                                     <div className="flex items-center gap-2">
                                       <Eye size={15} />
                                       <span>Grau Óptico</span>
                                     </div>
                                     {order.adicao && (
-                                      <span className="text-[10px] bg-cyan-500/10 text-cyan-300 border border-cyan-500/20 px-1.5 py-0.5 rounded font-mono font-bold">
+                                      <span className={`text-[10px] border px-1.5 py-0.5 rounded font-mono font-bold ${
+                                        isLightRow ? "bg-cyan-50 text-cyan-800 border-cyan-300" : "bg-cyan-500/10 text-cyan-300 border-cyan-500/20"
+                                      }`}>
                                         Adição: +{order.adicao}
                                       </span>
                                     )}
@@ -5255,7 +5737,7 @@ const OSManagement = ({
                                     <div className="overflow-x-auto">
                                       <table className="w-full text-center text-[11px] font-mono border-collapse">
                                         <thead>
-                                          <tr className="text-[9px] uppercase tracking-wider text-slate-400 bg-white/5">
+                                          <tr className={`text-[9px] uppercase tracking-wider ${isLightRow ? "text-slate-600 bg-slate-100" : "text-slate-400 bg-white/5"}`}>
                                             <th className="py-1 px-1 text-left">Olho</th>
                                             <th className="py-1 px-1">Esf</th>
                                             <th className="py-1 px-1">Cil</th>
@@ -5264,65 +5746,91 @@ const OSManagement = ({
                                             <th className="py-1 px-1">Alt</th>
                                           </tr>
                                         </thead>
-                                        <tbody className="divide-y divide-white/5">
-                                          <tr className="hover:bg-white/[0.02]">
-                                            <td className="py-1 px-1 text-left font-bold text-cyan-300">OD</td>
-                                            <td className="py-1 px-1 text-white font-bold">{order.odEsf || '—'}</td>
-                                            <td className="py-1 px-1 text-slate-300">{order.odCil || '—'}</td>
-                                            <td className="py-1 px-1 text-slate-300">{order.odEixo ? `${order.odEixo}°` : '—'}</td>
-                                            <td className="py-1 px-1 text-slate-300">{order.odDnp || '—'}</td>
-                                            <td className="py-1 px-1 text-slate-300">{order.odAlt || '—'}</td>
+                                        <tbody className={`divide-y ${isLightRow ? "divide-slate-200" : "divide-white/5"}`}>
+                                          <tr className={isLightRow ? "hover:bg-slate-50" : "hover:bg-white/[0.02]"}>
+                                            <td className={`py-1 px-1 text-left font-bold ${isLightRow ? "text-cyan-700" : "text-cyan-300"}`}>OD</td>
+                                            <td className={`py-1 px-1 font-bold ${isLightRow ? "text-slate-900" : "text-white"}`}>{order.odEsf || '—'}</td>
+                                            <td className={`py-1 px-1 ${isLightRow ? "text-slate-700" : "text-slate-300"}`}>{order.odCil || '—'}</td>
+                                            <td className={`py-1 px-1 ${isLightRow ? "text-slate-700" : "text-slate-300"}`}>{order.odEixo ? `${order.odEixo}°` : '—'}</td>
+                                            <td className={`py-1 px-1 ${isLightRow ? "text-slate-700" : "text-slate-300"}`}>{order.odDnp || '—'}</td>
+                                            <td className={`py-1 px-1 ${isLightRow ? "text-slate-700" : "text-slate-300"}`}>{order.odAlt || '—'}</td>
                                           </tr>
-                                          <tr className="hover:bg-white/[0.02]">
-                                            <td className="py-1 px-1 text-left font-bold text-cyan-300">OE</td>
-                                            <td className="py-1 px-1 text-white font-bold">{order.oeEsf || '—'}</td>
-                                            <td className="py-1 px-1 text-slate-300">{order.oeCil || '—'}</td>
-                                            <td className="py-1 px-1 text-slate-300">{order.oeEixo ? `${order.oeEixo}°` : '—'}</td>
-                                            <td className="py-1 px-1 text-slate-300">{order.oeDnp || '—'}</td>
-                                            <td className="py-1 px-1 text-slate-300">{order.oeAlt || '—'}</td>
+                                          <tr className={isLightRow ? "hover:bg-slate-50" : "hover:bg-white/[0.02]"}>
+                                            <td className={`py-1 px-1 text-left font-bold ${isLightRow ? "text-cyan-700" : "text-cyan-300"}`}>OE</td>
+                                            <td className={`py-1 px-1 font-bold ${isLightRow ? "text-slate-900" : "text-white"}`}>{order.oeEsf || '—'}</td>
+                                            <td className={`py-1 px-1 ${isLightRow ? "text-slate-700" : "text-slate-300"}`}>{order.oeCil || '—'}</td>
+                                            <td className={`py-1 px-1 ${isLightRow ? "text-slate-700" : "text-slate-300"}`}>{order.oeEixo ? `${order.oeEixo}°` : '—'}</td>
+                                            <td className={`py-1 px-1 ${isLightRow ? "text-slate-700" : "text-slate-300"}`}>{order.oeDnp || '—'}</td>
+                                            <td className={`py-1 px-1 ${isLightRow ? "text-slate-700" : "text-slate-300"}`}>{order.oeAlt || '—'}</td>
                                           </tr>
                                         </tbody>
                                       </table>
                                     </div>
                                   ) : (
-                                    <p className="text-xs text-cyan-300 font-mono font-bold bg-black/40 p-2 rounded-lg border border-white/5">
+                                    <p className={`text-xs font-mono font-bold p-2 rounded-lg border ${
+                                      isLightRow ? "text-cyan-800 bg-slate-50 border-slate-200" : "text-cyan-300 bg-black/40 border-white/5"
+                                    }`}>
                                       {order.dioptria || "Grau não informado"}
                                     </p>
                                   )}
                                 </div>
 
                                 {/* Bloco 3: Datas & Prazos */}
-                                <div className="bg-white/[0.02] border border-white/5 rounded-xl p-3.5 space-y-1.5 text-xs">
-                                  <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-amber-400 mb-1">
-                                    <Calendar size={15} />
-                                    <span>Datas & Prazos</span>
+                                <div className={`border rounded-xl p-3.5 space-y-1.5 text-xs ${isLightRow ? "bg-white border-slate-200" : "bg-white/[0.02] border-white/5"}`}>
+                                  <div className={`flex items-center justify-between gap-2 text-xs font-black uppercase tracking-wider mb-1 ${isLightRow ? "text-amber-700" : "text-amber-400"}`}>
+                                    <div className="flex items-center gap-2">
+                                      <Calendar size={15} />
+                                      <span>Datas & Prazos</span>
+                                    </div>
+                                    {isAdmin && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openDeliveryManagementModal(order, 'manage')}
+                                        className={`text-[9.5px] font-black px-2 py-0.5 rounded border normal-case tracking-normal ${
+                                          isLightRow ? "bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-300" : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/30"
+                                        }`}
+                                      >
+                                        Gestão de Entrega
+                                      </button>
+                                    )}
                                   </div>
                                   <div className="flex justify-between">
-                                    <span className="text-slate-400">Venda:</span>
-                                    <span className="text-white font-bold">{formatDate(order.dtVenda)}</span>
+                                    <span className={isLightRow ? "text-slate-600" : "text-slate-400"}>Venda:</span>
+                                    <span className={`font-bold ${isLightRow ? "text-slate-900" : "text-white"}`}>{formatDate(order.dtVenda)}</span>
                                   </div>
                                   <div className="flex justify-between">
-                                    <span className="text-slate-400">Previsão:</span>
-                                    <span className={order.isDelayed ? "text-rose-400 font-black" : "text-amber-300 font-bold"}>
+                                    <span className={isLightRow ? "text-slate-600" : "text-slate-400"}>Previsão:</span>
+                                    <span className={order.isDelayed ? (isLightRow ? "text-rose-600 font-black" : "text-rose-400 font-black") : (isLightRow ? "text-amber-700 font-bold" : "text-amber-300 font-bold")}>
                                       {formatDate(order.dtEntrega)}
                                     </span>
                                   </div>
-                                  {order.status === "Entregue" && (
-                                    <div className="text-emerald-400 pt-1 border-t border-white/5">
-                                      <span>Entregue: {formatDate(order.dtEntregaReal || order.dtEntrega)}</span>
-                                      {order.quemRetirou && <p className="text-[10px] text-slate-400">Retirou: {order.quemRetirou}</p>}
-                                    </div>
+                                  <div className="flex justify-between">
+                                    <span className={isLightRow ? "text-slate-600" : "text-slate-400"}>Chegada:</span>
+                                    <span className={order.dtChegada ? (isLightRow ? "text-cyan-700 font-bold" : "text-cyan-300 font-bold") : "text-slate-400"}>
+                                      {formatDate(order.dtChegada)}
+                                    </span>
+                                  </div>
+                                  <div className="flex justify-between">
+                                    <span className={isLightRow ? "text-slate-600" : "text-slate-400"}>Retirada:</span>
+                                    <span className={(order.dtRetirada || order.status === "Entregue") ? (isLightRow ? "text-emerald-700 font-bold" : "text-emerald-400 font-bold") : "text-slate-400"}>
+                                      {formatDate(order.dtRetirada || (order.status === "Entregue" ? (order.dtEntregaReal || order.dtEntrega) : ""))}
+                                    </span>
+                                  </div>
+                                  {order.quemRetirou && (
+                                    <p className={`text-[10px] pt-1 border-t ${isLightRow ? "text-slate-600 border-slate-200" : "text-slate-400 border-white/5"}`}>
+                                      Retirou: {order.quemRetirou}
+                                    </p>
                                   )}
                                 </div>
 
                                 {/* Bloco 4: Financeiro */}
-                                <div className="bg-white/[0.02] border border-white/5 rounded-xl p-3.5 space-y-1.5 text-xs">
-                                  <div className="flex items-center justify-between text-xs font-black uppercase tracking-wider text-emerald-400 mb-1">
+                                <div className={`border rounded-xl p-3.5 space-y-1.5 text-xs ${isLightRow ? "bg-white border-slate-200" : "bg-white/[0.02] border-white/5"}`}>
+                                  <div className={`flex items-center justify-between text-xs font-black uppercase tracking-wider mb-1 ${isLightRow ? "text-emerald-700" : "text-emerald-400"}`}>
                                     <div className="flex items-center gap-2">
                                       <CreditCard size={15} />
                                       <span>Financeiro</span>
                                     </div>
-                                    <span className="font-black text-white">R$ {formatMoney(order.valorTotal)}</span>
+                                    <span className={`font-black ${isLightRow ? "text-slate-900" : "text-white"}`}>R$ {formatMoney(order.valorTotal)}</span>
                                   </div>
                                   <div className="flex justify-between items-center gap-2">
                                     <span className="text-slate-400">Sinal:</span>
@@ -5580,45 +6088,98 @@ const OSManagement = ({
               </p>
             </div>
 
-            {/* Checkboxes de Ajuste */}
-            <div className="space-y-2">
-              <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                Itens a Ajustar / Regularizar:
-              </label>
+            {/* Checkboxes de Ajuste (Lista Gerenciável: Adicionar Novo e Deletar) */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
+                  Itens a Ajustar / Regularizar:
+                </label>
+                <span className="text-[10px] text-slate-500 font-bold">
+                  {adjustmentOptions.length} opções
+                </span>
+              </div>
+
+              {/* Campo + Botão para Adicionar Novo Ajuste */}
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={newAdjustmentItemText}
+                  onChange={e => setNewAdjustmentItemText(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddAdjustmentOption();
+                    }
+                  }}
+                  placeholder="Digitar novo motivo de ajuste..."
+                  className="flex-1 bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500/60"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddAdjustmentOption}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-black text-xs flex items-center gap-1.5 transition-all shrink-0 active:scale-95"
+                  title="Adicionar novo ajuste à lista"
+                >
+                  <Plus size={14} />
+                  <span>Novo Ajuste</span>
+                </button>
+              </div>
+
+              {adjustmentOptionFeedback && (
+                <p className="text-[11px] font-bold text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1.5">
+                  {adjustmentOptionFeedback}
+                </p>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                {[
-                  "Documento com foto do Titular (RG/CPF)",
-                  "Comprovante de residência do Titular",
-                  "Documento com foto do Responsável",
-                  "Comprovante de residência do Responsável",
-                  "Dados cadastrais / Telefone / WhatsApp",
-                  "Dados do Responsável Legal / Financeiro",
-                  "Dioptria / Grau / Receita Médica",
-                  "Armação / Lente / Marca / Tratamento",
-                  "Condição de Pgto / Valor de Entrada",
-                  "Outro ajuste necessário"
-                ].map((itemLabel) => {
-                  const isChecked = selectedAdjustmentItems.includes(itemLabel);
-                  return (
-                    <button
-                      key={itemLabel}
-                      type="button"
-                      onClick={() => handleToggleAdjustmentItem(itemLabel)}
-                      className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition-all ${
-                        isChecked
-                          ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-bold'
-                          : 'bg-white/[0.02] border-white/10 text-slate-400 hover:bg-white/5'
-                      }`}
-                    >
-                      <div className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
-                        isChecked ? 'bg-amber-500 border-amber-400 text-slate-950' : 'border-slate-500'
-                      }`}>
-                        {isChecked && <Check size={12} strokeWidth={3} />}
+                {(() => {
+                  const combinedOptions = [
+                    ...adjustmentOptions,
+                    ...selectedAdjustmentItems.filter(
+                      sel => !adjustmentOptions.some(opt => opt.toLowerCase() === String(sel).toLowerCase())
+                    )
+                  ];
+                  return combinedOptions.map((itemLabel) => {
+                    const isChecked = selectedAdjustmentItems.includes(itemLabel);
+                    const isInSavedList = adjustmentOptions.some(opt => opt.toLowerCase() === String(itemLabel).toLowerCase());
+                    return (
+                      <div
+                        key={itemLabel}
+                        className={`flex items-center justify-between gap-1.5 p-2 rounded-xl border transition-all ${
+                          isChecked
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-200 font-bold'
+                            : 'bg-white/[0.02] border-white/10 text-slate-400 hover:bg-white/5'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleToggleAdjustmentItem(itemLabel)}
+                          className="flex items-center gap-2.5 text-left flex-1 min-w-0 py-0.5"
+                        >
+                          <div className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 ${
+                            isChecked ? 'bg-amber-500 border-amber-400 text-slate-950' : 'border-slate-500'
+                          }`}>
+                            {isChecked && <Check size={12} strokeWidth={3} />}
+                          </div>
+                          <span className="text-[11px] leading-tight break-words">{itemLabel}</span>
+                        </button>
+                        {isInSavedList && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteAdjustmentOption(itemLabel);
+                            }}
+                            className="p-1.5 rounded-lg text-rose-400/80 hover:text-white hover:bg-rose-500/80 transition-all shrink-0"
+                            title={`Deletar "${itemLabel}" da lista de ajustes`}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
-                      <span className="text-[11px] leading-tight">{itemLabel}</span>
-                    </button>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
             </div>
 
@@ -6253,8 +6814,8 @@ const OSManagement = ({
         </div>
       )}
 
-      {/* ─── MODAL DE BAIXA / CONFIRMAR DATA DE ENTREGA AO CLIENTE ─── */}
-      {deliveryModalOrder && (
+      {/* ─── MODAL DE GESTÃO DE ENTREGA & BAIXA AO CLIENTE (SOMENTE ADMIN) ─── */}
+      {deliveryModalOrder && isAdmin && (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm">
           <div className="bg-[#0f172a] border border-emerald-500/30 rounded-3xl p-5 sm:p-8 max-w-lg w-full max-h-[90vh] overflow-y-auto shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-200 erp-scroll">
             <div className="flex items-center justify-between border-b border-white/10 pb-4">
@@ -6263,11 +6824,19 @@ const OSManagement = ({
                   <PackageCheck size={22} />
                 </div>
                 <div>
-                  <h3 className="text-lg font-black text-white">Baixa de Entrega ao Cliente</h3>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-lg font-black text-white">
+                      {deliveryModalMode === 'complete' ? 'Baixa de Entrega ao Cliente' : 'Gestão de Entrega'}
+                    </h3>
+                    <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                      Admin
+                    </span>
+                  </div>
                   <p className="text-xs text-slate-400 font-mono">Ordem de Serviço #{deliveryModalOrder.osNumber} · {deliveryModalOrder.unit}</p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setDeliveryModalOrder(null)}
                 className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-slate-400 hover:text-white transition-all"
               >
@@ -6293,19 +6862,113 @@ const OSManagement = ({
               )}
             </div>
 
-            {/* Formulário de Baixa */}
+            {/* Formulário de Gestão de Entrega */}
             <form onSubmit={handleConfirmDelivery} className="space-y-4">
+              {/* Previsão de Entrega */}
               <div className="space-y-1.5">
-                <label className="text-xs font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                  <Calendar size={14} /> Data Efetiva da Entrega / Retirada
-                </label>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-black uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
+                    <Calendar size={14} /> Previsão de Entrega
+                  </label>
+                  {deliveryForecastInput && (
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryForecastInput('')}
+                      className="text-[10px] font-bold text-slate-400 hover:text-rose-300"
+                    >
+                      Limpar
+                    </button>
+                  )}
+                </div>
                 <input
                   type="date"
-                  required
+                  value={deliveryForecastInput}
+                  onChange={e => setDeliveryForecastInput(e.target.value)}
+                  className="w-full bg-black/40 border border-amber-500/30 rounded-xl px-4 py-2.5 text-sm text-white font-bold focus:outline-none focus:border-amber-400 shadow-inner"
+                />
+              </div>
+
+              {/* Data de Chegada na Loja */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-black uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+                    <PackageCheck size={14} /> Data de Chegada (Loja)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryArrivalInput(new Date().toISOString().split('T')[0])}
+                      className="text-[10px] font-bold text-cyan-300 hover:text-cyan-200 underline"
+                    >
+                      Hoje
+                    </button>
+                    {deliveryArrivalInput && (
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryArrivalInput('')}
+                        className="text-[10px] font-bold text-slate-400 hover:text-rose-300"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="date"
+                  value={deliveryArrivalInput}
+                  onChange={e => setDeliveryArrivalInput(e.target.value)}
+                  className="w-full bg-black/40 border border-cyan-500/40 rounded-xl px-4 py-2.5 text-sm text-white font-bold focus:outline-none focus:border-cyan-400 shadow-inner"
+                />
+                {deliveryArrivalInput && !deliveryDateInput && deliveryModalOrder.isConfirmed && ["No Laboratório", "Aguardando Lente", "Em Produção"].includes(deliveryModalOrder.status) && (
+                  <label className="flex items-center gap-2 text-[11px] text-cyan-200 bg-cyan-500/10 border border-cyan-500/20 rounded-xl px-3 py-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deliveryAutoReadyOnArrival}
+                      onChange={e => setDeliveryAutoReadyOnArrival(e.target.checked)}
+                      className="accent-cyan-400"
+                    />
+                    <span>Alterar status automaticamente para <strong>Pronto para Retirada</strong></span>
+                  </label>
+                )}
+              </div>
+
+              {/* Data de Retirada pelo Cliente */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                    <CheckCircle2 size={14} /> Data de Retirada (Cliente)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryDateInput(new Date().toISOString().split('T')[0])}
+                      className="text-[10px] font-bold text-emerald-300 hover:text-emerald-200 underline"
+                    >
+                      Hoje
+                    </button>
+                    {deliveryDateInput && deliveryModalMode !== 'complete' && (
+                      <button
+                        type="button"
+                        onClick={() => setDeliveryDateInput('')}
+                        className="text-[10px] font-bold text-slate-400 hover:text-rose-300"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="date"
+                  required={deliveryModalMode === 'complete'}
                   value={deliveryDateInput}
                   onChange={e => setDeliveryDateInput(e.target.value)}
                   className="w-full bg-black/40 border border-emerald-500/40 rounded-xl px-4 py-2.5 text-sm text-white font-bold focus:outline-none focus:border-emerald-400 shadow-inner"
                 />
+                <p className="text-[10px] text-slate-400">
+                  {deliveryDateInput
+                    ? 'Ao salvar com Data de Retirada preenchida, a OS será marcada como Entregue (Verde).'
+                    : 'Deixe em branco se o cliente ainda não retirou os óculos (permanece pendente de entrega).'}
+                </p>
               </div>
 
               <div className="space-y-1.5">
@@ -6346,7 +7009,8 @@ const OSManagement = ({
                   type="submit"
                   className="px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black shadow-lg shadow-emerald-500/25 flex items-center gap-2 transition-all"
                 >
-                  <Check size={16} /> Confirmar Baixa de Entrega
+                  <Check size={16} />
+                  <span>{deliveryDateInput ? 'Confirmar Retirada & Entrega' : 'Salvar Gestão de Entrega'}</span>
                 </button>
               </div>
             </form>

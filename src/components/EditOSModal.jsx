@@ -29,6 +29,7 @@ import {
   Percent
 } from 'lucide-react';
 import { buildNormalizedDateTime } from '../dateSyncUtils';
+import { extractOSDeliveryDates, buildDeliveryDatesPayload } from '../osDeliveryUtils';
 import DocumentAttachmentInput from './DocumentAttachmentInput';
 import { 
   resolveOSFinancials, 
@@ -374,6 +375,7 @@ const EditOSModal = ({
   salesData = [],
   onSave
 }) => {
+  const isAdmin = ['admin', 'administrativo'].includes(currentUser?.role);
   const [formData, setFormData] = useState({
     numeroOS: '',
     unidade: 'Cajati',
@@ -385,6 +387,8 @@ const EditOSModal = ({
     medico: '',
     dataVenda: '',
     dataEntrega: '',
+    dataChegada: '',
+    dataRetirada: '',
     valorTotal: '',
     valorEntrada: '',
     restante: '',
@@ -539,6 +543,7 @@ const EditOSModal = ({
       const respN = resolvedEditResp.respName;
       const respC = resolvedEditResp.respCpf;
       const initialTitular = osData['BOLETO_TITULAR_TIPO'] || osData['boletoTitularTipo'] || osData['TITULAR_BOLETO'] || 'cliente';
+      const initialDeliveryDates = extractOSDeliveryDates(osData, osData['STATUS_OS'] || osData['SITUAÇÃO'] || '');
 
       setFormData({
         numeroOS: numOS,
@@ -561,7 +566,9 @@ const EditOSModal = ({
         laboratorio: osData['LABORATORIO'] || osData['Laboratório'] || osData['LAB'] || '',
         medico: osData['MEDICO'] || osData['Médico'] || '',
         dataVenda: osData['DATA  DA VENDA'] || osData['DATA DA VENDA'] || osData['DATA_VENDA'] || osData['Data da Venda'] || osData['data_venda'] || osData['dataVenda'] || osData['DATA'] || osData['Data'] || '',
-        dataEntrega: osData['DATA ENTREGA ÓCULOS'] || osData['DATA_ENTREGA'] || osData['Previsão Entrega'] || osData['DATA VENCIMENTO'] || '',
+        dataEntrega: initialDeliveryDates.dtEntrega,
+        dataChegada: initialDeliveryDates.dtChegada,
+        dataRetirada: initialDeliveryDates.dtRetirada,
         valorTotal: formatMoney(totalNum),
         valorEntrada: formatMoney(entradaNum),
         restante: formatMoney(restanteNum),
@@ -1057,11 +1064,11 @@ const EditOSModal = ({
         timestamp: secNormDate.timestamp,
         hora: secNormDate.timeStr,
         HORA: secNormDate.timeStr,
-        'DATA ENTREGA ÓCULOS': formData.dataEntrega || '',
-        'DATA_ENTREGA': formData.dataEntrega || '',
-        'PREVISAO_ENTREGA': formData.dataEntrega || '',
-        'Previsão Entrega': formData.dataEntrega || '',
-        'dataEntrega': formData.dataEntrega || '',
+        ...buildDeliveryDatesPayload({
+          dataEntrega: formData.dataEntrega || '',
+          dataChegada: formData.dataChegada || '',
+          dataRetirada: formData.dataRetirada || ''
+        }),
         'VALOR TOTAL': '0,00',
         'VALOR': '0,00',
         'VALOR DA VENDA': '0,00',
@@ -1358,11 +1365,11 @@ const EditOSModal = ({
       timestamp: normDate.timestamp,
       hora: normDate.timeStr,
       HORA: normDate.timeStr,
-      'DATA ENTREGA ÓCULOS': formData.dataEntrega || '',
-      'DATA_ENTREGA': formData.dataEntrega || '',
-      'PREVISAO_ENTREGA': formData.dataEntrega || '',
-      'Previsão Entrega': formData.dataEntrega || '',
-      'dataEntrega': formData.dataEntrega || '',
+      ...buildDeliveryDatesPayload({
+        dataEntrega: formData.dataEntrega || '',
+        dataChegada: formData.dataChegada || '',
+        dataRetirada: formData.dataRetirada || ''
+      }),
       'VALOR TOTAL': formatMoney(totalVal),
       'VALOR': formatMoney(totalVal),
       'VALOR DA VENDA': formatMoney(totalVal),
@@ -1787,8 +1794,8 @@ const EditOSModal = ({
                   </div>
                 </div>
 
-                {/* Linha 2: Datas & Entrega */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* Linha 2: Datas & Gestão de Entrega */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div>
                     <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5 flex items-center gap-1.5">
                       <Calendar size={13} className="text-sky-400" /> Data da Venda
@@ -1804,14 +1811,46 @@ const EditOSModal = ({
 
                   <div>
                     <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5 flex items-center gap-1.5">
-                      <Calendar size={13} className="text-amber-400" /> Previsão de Entrega dos Óculos
+                      <Calendar size={13} className="text-amber-400" /> Previsão de Entrega
                     </label>
                     <input
                       type="text"
                       value={formData.dataEntrega}
                       onChange={e => handleChange('dataEntrega', e.target.value)}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                      disabled={!isAdmin}
+                      title={!isAdmin ? 'Gestão de Entrega: edição restrita a administradores' : 'Previsão de entrega dos óculos'}
+                      className={`w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-amber-500 ${!isAdmin ? 'opacity-60 cursor-not-allowed' : ''}`}
                       placeholder="DD/MM/AAAA ou AAAA-MM-DD"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5 flex items-center gap-1.5">
+                      <PackageCheck size={13} className="text-cyan-400" /> Data de Chegada
+                      {!isAdmin && <span className="text-[9px] text-amber-400/80">(Admin)</span>}
+                    </label>
+                    <input
+                      type="date"
+                      value={/^\d{4}-\d{2}-\d{2}$/.test(String(formData.dataChegada || '').trim()) ? String(formData.dataChegada).trim() : (/^\d{2}\/\d{2}\/\d{4}$/.test(String(formData.dataChegada || '').trim()) ? String(formData.dataChegada).trim().split('/').reverse().join('-') : '')}
+                      onChange={e => handleChange('dataChegada', e.target.value)}
+                      disabled={!isAdmin}
+                      title={!isAdmin ? 'Gestão de Entrega: somente administradores podem editar' : 'Data em que os óculos chegaram do laboratório na loja'}
+                      className={`w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 ${!isAdmin ? 'opacity-60 cursor-not-allowed' : ''}`}
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-wider text-slate-400 mb-1.5 flex items-center gap-1.5">
+                      <CheckCircle2 size={13} className="text-emerald-400" /> Data de Retirada
+                      {!isAdmin && <span className="text-[9px] text-amber-400/80">(Admin)</span>}
+                    </label>
+                    <input
+                      type="date"
+                      value={/^\d{4}-\d{2}-\d{2}$/.test(String(formData.dataRetirada || '').trim()) ? String(formData.dataRetirada).trim() : (/^\d{2}\/\d{2}\/\d{4}$/.test(String(formData.dataRetirada || '').trim()) ? String(formData.dataRetirada).trim().split('/').reverse().join('-') : '')}
+                      onChange={e => handleChange('dataRetirada', e.target.value)}
+                      disabled={!isAdmin}
+                      title={!isAdmin ? 'Gestão de Entrega: somente administradores podem editar' : 'Data efetiva de retirada dos óculos pelo cliente'}
+                      className={`w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 ${!isAdmin ? 'opacity-60 cursor-not-allowed' : ''}`}
                     />
                   </div>
                 </div>

@@ -45,7 +45,8 @@ export const WhatsAppIcon = ({ size = 16, className = "" }) => (
  * Componente de Botões de Redes Sociais no Perfil do Cliente
  * Suporta o modo 'pills' (para o cabeçalho) e 'cards' (para a seção de detalhes)
  */
-export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocial }) => {
+export const SocialMediaButtons = ({ client = {}, variant = 'pills', theme = 'dark', onEditSocial }) => {
+  const isLight = theme === 'light';
   const [copiedKey, setCopiedKey] = useState(null);
 
   const rawInsta = client['Instagram'] || client['INSTAGRAM'] || '';
@@ -85,22 +86,30 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
         <button
           type="button"
           onClick={onEditSocial}
-          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold text-slate-400 bg-white/5 hover:bg-white/10 hover:text-white border border-white/10 transition-all"
+          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold border transition-all ${
+            isLight
+              ? 'text-slate-600 bg-slate-100 hover:bg-slate-200 hover:text-slate-900 border-slate-300'
+              : 'text-slate-400 bg-white/5 hover:bg-white/10 hover:text-white border-white/10'
+          }`}
           title="Cadastrar redes sociais do cliente"
         >
-          <Plus size={12} className="text-pink-400" />
+          <Plus size={12} className="text-pink-500" />
           <span>Cadastrar Redes Sociais</span>
         </button>
       );
     }
     return (
-      <div className="p-4 rounded-xl bg-white/[0.02] border border-white/5 flex items-center justify-between">
-        <p className="text-xs text-slate-500 italic">Nenhuma rede social cadastrada para este cliente.</p>
+      <div className={`p-4 rounded-xl border flex items-center justify-between ${
+        isLight ? 'bg-slate-50 border-slate-200' : 'bg-white/[0.02] border-white/5'
+      }`}>
+        <p className={`text-xs italic ${isLight ? 'text-slate-500' : 'text-slate-500'}`}>Nenhuma rede social cadastrada para este cliente.</p>
         {onEditSocial && (
           <button
             type="button"
             onClick={onEditSocial}
-            className="text-xs font-bold text-pink-400 hover:text-pink-300 flex items-center gap-1"
+            className={`text-xs font-bold flex items-center gap-1 ${
+              isLight ? 'text-pink-600 hover:text-pink-700' : 'text-pink-400 hover:text-pink-300'
+            }`}
           >
             <Plus size={13} /> Adicionar Redes
           </button>
@@ -118,15 +127,19 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
             href={instaUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-gradient-to-r from-pink-500/20 via-purple-500/20 to-amber-500/20 hover:from-pink-500/30 hover:via-purple-500/30 hover:to-amber-500/30 text-pink-300 border border-pink-500/40 hover:border-pink-400 shadow-sm transition-all hover:scale-105 active:scale-95 group"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black border shadow-sm transition-all hover:scale-105 active:scale-95 group ${
+              isLight
+                ? 'bg-pink-50 hover:bg-pink-100 text-pink-700 border-pink-300'
+                : 'bg-gradient-to-r from-pink-500/20 via-purple-500/20 to-amber-500/20 hover:from-pink-500/30 hover:via-purple-500/30 hover:to-amber-500/30 text-pink-300 border-pink-500/40 hover:border-pink-400'
+            }`}
             title={`Abrir perfil no Instagram: ${rawInsta}`}
           >
-            <InstagramIcon size={14} className="text-pink-400 group-hover:rotate-6 transition-transform" />
+            <InstagramIcon size={14} className={`${isLight ? 'text-pink-600' : 'text-pink-400'} group-hover:rotate-6 transition-transform`} />
             <span>Instagram</span>
-            <span className="text-[10px] text-pink-200/80 font-normal">
+            <span className={`text-[10px] font-normal ${isLight ? 'text-pink-600' : 'text-pink-200/80'}`}>
               {formatSocialHandle(rawInsta, '@')}
             </span>
-            <ExternalLink size={11} className="text-pink-400/80 ml-0.5" />
+            <ExternalLink size={11} className={`${isLight ? 'text-pink-500' : 'text-pink-400/80'} ml-0.5`} />
           </a>
         )}
 
@@ -135,15 +148,19 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
             href={faceUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 border border-blue-500/40 hover:border-blue-400 shadow-sm transition-all hover:scale-105 active:scale-95 group"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black border shadow-sm transition-all hover:scale-105 active:scale-95 group ${
+              isLight
+                ? 'bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-300'
+                : 'bg-blue-500/15 hover:bg-blue-500/25 text-blue-300 border-blue-500/40 hover:border-blue-400'
+            }`}
             title={`Abrir perfil no Facebook: ${rawFace}`}
           >
-            <FacebookIcon size={14} className="text-blue-400 group-hover:scale-110 transition-transform" />
+            <FacebookIcon size={14} className={`${isLight ? 'text-blue-600' : 'text-blue-400'} group-hover:scale-110 transition-transform`} />
             <span>Facebook</span>
-            <span className="text-[10px] text-blue-200/80 font-normal truncate max-w-[100px]">
+            <span className={`text-[10px] font-normal truncate max-w-[100px] ${isLight ? 'text-blue-600' : 'text-blue-200/80'}`}>
               {formatSocialHandle(rawFace, '')}
             </span>
-            <ExternalLink size={11} className="text-blue-400/80 ml-0.5" />
+            <ExternalLink size={11} className={`${isLight ? 'text-blue-500' : 'text-blue-400/80'} ml-0.5`} />
           </a>
         )}
 
@@ -152,15 +169,19 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
             href={tikTokUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-black/60 hover:bg-black/80 text-rose-300 border border-rose-500/40 hover:border-cyan-400/50 shadow-sm transition-all hover:scale-105 active:scale-95 group"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black border shadow-sm transition-all hover:scale-105 active:scale-95 group ${
+              isLight
+                ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300'
+                : 'bg-black/60 hover:bg-black/80 text-rose-300 border-rose-500/40 hover:border-cyan-400/50'
+            }`}
             title={`Abrir perfil no TikTok: ${rawTikTok}`}
           >
-            <TikTokIcon size={14} className="text-rose-400 group-hover:text-cyan-400 transition-colors" />
+            <TikTokIcon size={14} className={`${isLight ? 'text-rose-600' : 'text-rose-400'} group-hover:text-cyan-500 transition-colors`} />
             <span>TikTok</span>
-            <span className="text-[10px] text-rose-200/80 font-normal">
+            <span className={`text-[10px] font-normal ${isLight ? 'text-rose-600' : 'text-rose-200/80'}`}>
               {formatSocialHandle(rawTikTok, '@')}
             </span>
-            <ExternalLink size={11} className="text-rose-400/80 ml-0.5" />
+            <ExternalLink size={11} className={`${isLight ? 'text-rose-500' : 'text-rose-400/80'} ml-0.5`} />
           </a>
         )}
 
@@ -169,12 +190,16 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
             href={whatsUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 hover:border-emerald-400 shadow-sm transition-all hover:scale-105 active:scale-95 group"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black border shadow-sm transition-all hover:scale-105 active:scale-95 group ${
+              isLight
+                ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300'
+                : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/40 hover:border-emerald-400'
+            }`}
             title={`Conversar com o cliente no WhatsApp: ${rawWhats}`}
           >
-            <WhatsAppIcon size={14} className="text-emerald-400 group-hover:scale-110 transition-transform" />
+            <WhatsAppIcon size={14} className={`${isLight ? 'text-emerald-600' : 'text-emerald-400'} group-hover:scale-110 transition-transform`} />
             <span>WhatsApp</span>
-            <ExternalLink size={11} className="text-emerald-400/80 ml-0.5" />
+            <ExternalLink size={11} className={`${isLight ? 'text-emerald-500' : 'text-emerald-400/80'} ml-0.5`} />
           </a>
         )}
       </div>
@@ -187,26 +212,38 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
       
       {/* ─── CARD INSTAGRAM ─── */}
       {instaUrl ? (
-        <div className="bg-gradient-to-br from-pink-500/10 via-purple-500/10 to-transparent border border-pink-500/30 hover:border-pink-500/60 rounded-2xl p-4 flex flex-col justify-between transition-all group shadow-sm">
+        <div className={`border rounded-2xl p-4 flex flex-col justify-between transition-all group shadow-sm ${
+          isLight
+            ? 'bg-pink-50/70 border-pink-200 hover:border-pink-400'
+            : 'bg-gradient-to-br from-pink-500/10 via-purple-500/10 to-transparent border-pink-500/30 hover:border-pink-500/60'
+        }`}>
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-pink-400 flex items-center gap-1.5">
-                <InstagramIcon size={15} className="text-pink-400" /> Instagram
+              <span className={`text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 ${isLight ? 'text-pink-700' : 'text-pink-400'}`}>
+                <InstagramIcon size={15} className={isLight ? 'text-pink-600' : 'text-pink-400'} /> Instagram
               </span>
               <button
                 type="button"
                 onClick={() => copyToClipboard(instaUrl, 'insta')}
                 title="Copiar link do perfil"
-                className="text-[10px] text-pink-300/80 hover:text-white flex items-center gap-1 bg-pink-500/10 hover:bg-pink-500/20 px-1.5 py-0.5 rounded transition-all"
+                className={`text-[10px] flex items-center gap-1 px-1.5 py-0.5 rounded transition-all ${
+                  isLight
+                    ? 'text-pink-700 hover:text-pink-900 bg-pink-100 hover:bg-pink-200'
+                    : 'text-pink-300/80 hover:text-white bg-pink-500/10 hover:bg-pink-500/20'
+                }`}
               >
-                {copiedKey === 'insta' ? <Check size={10} className="text-emerald-400" /> : <Copy size={10} />}
+                {copiedKey === 'insta' ? <Check size={10} className="text-emerald-500" /> : <Copy size={10} />}
                 <span>{copiedKey === 'insta' ? 'Copiado!' : 'Copiar Link'}</span>
               </button>
             </div>
-            <p className="text-sm font-black text-white truncate mb-1">
+            <p className={`text-sm font-black truncate mb-1 ${isLight ? 'text-slate-900' : 'text-white'}`}>
               {formatSocialHandle(rawInsta, '@')}
             </p>
-            <p className="text-[10px] text-pink-300/80 font-mono truncate mb-3 select-all bg-black/40 px-2 py-1 rounded-lg border border-pink-500/20" title={instaUrl}>
+            <p className={`text-[10px] font-mono truncate mb-3 select-all px-2 py-1 rounded-lg border ${
+              isLight
+                ? 'text-pink-700 bg-white border-pink-200'
+                : 'text-pink-300/80 bg-black/40 border-pink-500/20'
+            }`} title={instaUrl}>
               {instaUrl}
             </p>
           </div>
@@ -216,7 +253,11 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
               href={instaUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="w-full py-2 px-3 bg-gradient-to-r from-pink-500/30 to-purple-500/30 hover:from-pink-500/40 hover:to-purple-500/40 text-white border border-pink-500/50 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all shadow-sm active:scale-95"
+              className={`w-full py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all shadow-sm active:scale-95 ${
+                isLight
+                  ? 'bg-pink-600 hover:bg-pink-700 text-white border border-pink-600'
+                  : 'bg-gradient-to-r from-pink-500/30 to-purple-500/30 hover:from-pink-500/40 hover:to-purple-500/40 text-white border border-pink-500/50'
+              }`}
             >
               <span>Acessar Perfil Direto</span>
               <ExternalLink size={12} />
@@ -226,18 +267,24 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
                 href={instaSearchUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full py-1.5 px-3 bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10 rounded-xl text-[11px] font-medium flex items-center justify-center gap-1.5 transition-all"
+                className={`w-full py-1.5 px-3 border rounded-xl text-[11px] font-medium flex items-center justify-center gap-1.5 transition-all ${
+                  isLight
+                    ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
+                    : 'bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border-white/10'
+                }`}
                 title="Buscar no Instagram caso o perfil tenha mudado"
               >
-                <Search size={11} className="text-pink-400" />
+                <Search size={11} className={isLight ? 'text-pink-600' : 'text-pink-400'} />
                 <span>Buscar no Instagram</span>
               </a>
             )}
           </div>
         </div>
       ) : (
-        <div className="bg-white/[0.02] border border-dashed border-white/10 rounded-2xl p-4 flex flex-col justify-between opacity-60">
-          <div className="flex items-center gap-1.5 text-slate-500 text-xs font-bold mb-2">
+        <div className={`border border-dashed rounded-2xl p-4 flex flex-col justify-between ${
+          isLight ? 'bg-slate-50 border-slate-300' : 'bg-white/[0.02] border-white/10 opacity-60'
+        }`}>
+          <div className={`flex items-center gap-1.5 text-xs font-bold mb-2 ${isLight ? 'text-slate-600' : 'text-slate-500'}`}>
             <InstagramIcon size={14} /> Instagram
           </div>
           <p className="text-xs text-slate-500 italic mb-3">Não informado</p>
@@ -245,7 +292,11 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
             <button
               type="button"
               onClick={onEditSocial}
-              className="w-full py-1.5 px-3 bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white rounded-xl text-xs font-medium transition-all"
+              className={`w-full py-1.5 px-3 rounded-xl text-xs font-medium transition-all ${
+                isLight
+                  ? 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-300'
+                  : 'bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white'
+              }`}
             >
               + Adicionar
             </button>
@@ -255,26 +306,38 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
 
       {/* ─── CARD FACEBOOK ─── */}
       {faceUrl ? (
-        <div className="bg-gradient-to-br from-blue-500/10 to-transparent border border-blue-500/30 hover:border-blue-500/60 rounded-2xl p-4 flex flex-col justify-between transition-all group shadow-sm">
+        <div className={`border rounded-2xl p-4 flex flex-col justify-between transition-all group shadow-sm ${
+          isLight
+            ? 'bg-blue-50/70 border-blue-200 hover:border-blue-400'
+            : 'bg-gradient-to-br from-blue-500/10 to-transparent border-blue-500/30 hover:border-blue-500/60'
+        }`}>
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-blue-400 flex items-center gap-1.5">
-                <FacebookIcon size={15} className="text-blue-400" /> Facebook
+              <span className={`text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 ${isLight ? 'text-blue-700' : 'text-blue-400'}`}>
+                <FacebookIcon size={15} className={isLight ? 'text-blue-600' : 'text-blue-400'} /> Facebook
               </span>
               <button
                 type="button"
                 onClick={() => copyToClipboard(faceUrl, 'face')}
                 title="Copiar link do perfil"
-                className="text-[10px] text-blue-300/80 hover:text-white flex items-center gap-1 bg-blue-500/10 hover:bg-blue-500/20 px-1.5 py-0.5 rounded transition-all"
+                className={`text-[10px] flex items-center gap-1 px-1.5 py-0.5 rounded transition-all ${
+                  isLight
+                    ? 'text-blue-700 hover:text-blue-900 bg-blue-100 hover:bg-blue-200'
+                    : 'text-blue-300/80 hover:text-white bg-blue-500/10 hover:bg-blue-500/20'
+                }`}
               >
-                {copiedKey === 'face' ? <Check size={10} className="text-emerald-400" /> : <Copy size={10} />}
+                {copiedKey === 'face' ? <Check size={10} className="text-emerald-500" /> : <Copy size={10} />}
                 <span>{copiedKey === 'face' ? 'Copiado!' : 'Copiar Link'}</span>
               </button>
             </div>
-            <p className="text-sm font-black text-white truncate mb-1">
+            <p className={`text-sm font-black truncate mb-1 ${isLight ? 'text-slate-900' : 'text-white'}`}>
               {formatSocialHandle(rawFace, '')}
             </p>
-            <p className="text-[10px] text-blue-300/80 font-mono truncate mb-3 select-all bg-black/40 px-2 py-1 rounded-lg border border-blue-500/20" title={faceUrl}>
+            <p className={`text-[10px] font-mono truncate mb-3 select-all px-2 py-1 rounded-lg border ${
+              isLight
+                ? 'text-blue-700 bg-white border-blue-200'
+                : 'text-blue-300/80 bg-black/40 border-blue-500/20'
+            }`} title={faceUrl}>
               {faceUrl}
             </p>
           </div>
@@ -284,7 +347,11 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
               href={faceUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="w-full py-2 px-3 bg-blue-500/25 hover:bg-blue-500/35 text-white border border-blue-500/50 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all shadow-sm active:scale-95"
+              className={`w-full py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all shadow-sm active:scale-95 ${
+                isLight
+                  ? 'bg-blue-600 hover:bg-blue-700 text-white border border-blue-600'
+                  : 'bg-blue-500/25 hover:bg-blue-500/35 text-white border border-blue-500/50'
+              }`}
             >
               <span>Acessar Perfil Direto</span>
               <ExternalLink size={12} />
@@ -294,18 +361,24 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
                 href={faceSearchUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full py-1.5 px-3 bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10 rounded-xl text-[11px] font-medium flex items-center justify-center gap-1.5 transition-all"
+                className={`w-full py-1.5 px-3 border rounded-xl text-[11px] font-medium flex items-center justify-center gap-1.5 transition-all ${
+                  isLight
+                    ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
+                    : 'bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border-white/10'
+                }`}
                 title="Pesquisar este nome no Facebook"
               >
-                <Search size={11} className="text-blue-400" />
+                <Search size={11} className={isLight ? 'text-blue-600' : 'text-blue-400'} />
                 <span>Buscar no Facebook</span>
               </a>
             )}
           </div>
         </div>
       ) : (
-        <div className="bg-white/[0.02] border border-dashed border-white/10 rounded-2xl p-4 flex flex-col justify-between opacity-60">
-          <div className="flex items-center gap-1.5 text-slate-500 text-xs font-bold mb-2">
+        <div className={`border border-dashed rounded-2xl p-4 flex flex-col justify-between ${
+          isLight ? 'bg-slate-50 border-slate-300' : 'bg-white/[0.02] border-white/10 opacity-60'
+        }`}>
+          <div className={`flex items-center gap-1.5 text-xs font-bold mb-2 ${isLight ? 'text-slate-600' : 'text-slate-500'}`}>
             <FacebookIcon size={14} /> Facebook
           </div>
           <p className="text-xs text-slate-500 italic mb-3">Não informado</p>
@@ -313,7 +386,11 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
             <button
               type="button"
               onClick={onEditSocial}
-              className="w-full py-1.5 px-3 bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white rounded-xl text-xs font-medium transition-all"
+              className={`w-full py-1.5 px-3 rounded-xl text-xs font-medium transition-all ${
+                isLight
+                  ? 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-300'
+                  : 'bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white'
+              }`}
             >
               + Adicionar
             </button>
@@ -323,26 +400,38 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
 
       {/* ─── CARD TIKTOK ─── */}
       {tikTokUrl ? (
-        <div className="bg-gradient-to-br from-rose-500/10 via-cyan-500/5 to-transparent border border-rose-500/30 hover:border-cyan-400/50 rounded-2xl p-4 flex flex-col justify-between transition-all group shadow-sm">
+        <div className={`border rounded-2xl p-4 flex flex-col justify-between transition-all group shadow-sm ${
+          isLight
+            ? 'bg-rose-50/70 border-rose-200 hover:border-rose-400'
+            : 'bg-gradient-to-br from-rose-500/10 via-cyan-500/5 to-transparent border-rose-500/30 hover:border-cyan-400/50'
+        }`}>
           <div>
             <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-rose-400 flex items-center gap-1.5">
-                <TikTokIcon size={15} className="text-rose-400" /> TikTok
+              <span className={`text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 ${isLight ? 'text-rose-700' : 'text-rose-400'}`}>
+                <TikTokIcon size={15} className={isLight ? 'text-rose-600' : 'text-rose-400'} /> TikTok
               </span>
               <button
                 type="button"
                 onClick={() => copyToClipboard(tikTokUrl, 'tiktok')}
                 title="Copiar link do perfil"
-                className="text-[10px] text-rose-300/80 hover:text-white flex items-center gap-1 bg-rose-500/10 hover:bg-rose-500/20 px-1.5 py-0.5 rounded transition-all"
+                className={`text-[10px] flex items-center gap-1 px-1.5 py-0.5 rounded transition-all ${
+                  isLight
+                    ? 'text-rose-700 hover:text-rose-900 bg-rose-100 hover:bg-rose-200'
+                    : 'text-rose-300/80 hover:text-white bg-rose-500/10 hover:bg-rose-500/20'
+                }`}
               >
-                {copiedKey === 'tiktok' ? <Check size={10} className="text-emerald-400" /> : <Copy size={10} />}
+                {copiedKey === 'tiktok' ? <Check size={10} className="text-emerald-500" /> : <Copy size={10} />}
                 <span>{copiedKey === 'tiktok' ? 'Copiado!' : 'Copiar Link'}</span>
               </button>
             </div>
-            <p className="text-sm font-black text-white truncate mb-1">
+            <p className={`text-sm font-black truncate mb-1 ${isLight ? 'text-slate-900' : 'text-white'}`}>
               {formatSocialHandle(rawTikTok, '@')}
             </p>
-            <p className="text-[10px] text-rose-300/80 font-mono truncate mb-3 select-all bg-black/40 px-2 py-1 rounded-lg border border-rose-500/20" title={tikTokUrl}>
+            <p className={`text-[10px] font-mono truncate mb-3 select-all px-2 py-1 rounded-lg border ${
+              isLight
+                ? 'text-rose-700 bg-white border-rose-200'
+                : 'text-rose-300/80 bg-black/40 border-rose-500/20'
+            }`} title={tikTokUrl}>
               {tikTokUrl}
             </p>
           </div>
@@ -352,7 +441,11 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
               href={tikTokUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="w-full py-2 px-3 bg-gradient-to-r from-rose-500/25 to-cyan-500/20 hover:from-rose-500/35 hover:to-cyan-500/30 text-white border border-rose-500/50 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all shadow-sm active:scale-95"
+              className={`w-full py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all shadow-sm active:scale-95 ${
+                isLight
+                  ? 'bg-rose-600 hover:bg-rose-700 text-white border border-rose-600'
+                  : 'bg-gradient-to-r from-rose-500/25 to-cyan-500/20 hover:from-rose-500/35 hover:to-cyan-500/30 text-white border border-rose-500/50'
+              }`}
             >
               <span>Acessar Perfil Direto</span>
               <ExternalLink size={12} />
@@ -362,18 +455,24 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
                 href={tikTokSearchUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full py-1.5 px-3 bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10 rounded-xl text-[11px] font-medium flex items-center justify-center gap-1.5 transition-all"
+                className={`w-full py-1.5 px-3 border rounded-xl text-[11px] font-medium flex items-center justify-center gap-1.5 transition-all ${
+                  isLight
+                    ? 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
+                    : 'bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border-white/10'
+                }`}
                 title="Pesquisar este usuário no TikTok"
               >
-                <Search size={11} className="text-rose-400" />
+                <Search size={11} className={isLight ? 'text-rose-600' : 'text-rose-400'} />
                 <span>Buscar no TikTok</span>
               </a>
             )}
           </div>
         </div>
       ) : (
-        <div className="bg-white/[0.02] border border-dashed border-white/10 rounded-2xl p-4 flex flex-col justify-between opacity-60">
-          <div className="flex items-center gap-1.5 text-slate-500 text-xs font-bold mb-2">
+        <div className={`border border-dashed rounded-2xl p-4 flex flex-col justify-between ${
+          isLight ? 'bg-slate-50 border-slate-300' : 'bg-white/[0.02] border-white/10 opacity-60'
+        }`}>
+          <div className={`flex items-center gap-1.5 text-xs font-bold mb-2 ${isLight ? 'text-slate-600' : 'text-slate-500'}`}>
             <TikTokIcon size={14} /> TikTok
           </div>
           <p className="text-xs text-slate-500 italic mb-3">Não informado</p>
@@ -381,7 +480,11 @@ export const SocialMediaButtons = ({ client = {}, variant = 'pills', onEditSocia
             <button
               type="button"
               onClick={onEditSocial}
-              className="w-full py-1.5 px-3 bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white rounded-xl text-xs font-medium transition-all"
+              className={`w-full py-1.5 px-3 rounded-xl text-xs font-medium transition-all ${
+                isLight
+                  ? 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-300'
+                  : 'bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white'
+              }`}
             >
               + Adicionar
             </button>

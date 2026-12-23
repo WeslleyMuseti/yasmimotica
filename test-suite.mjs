@@ -61,6 +61,16 @@ import {
   computeInstallmentFinancialSummary,
   resolveOSUnit
 } from './src/reparcelamentoUtils.js';
+import {
+  DEFAULT_ADJUSTMENT_ITEMS,
+  normalizeAdjustmentOptionsList,
+  addAdjustmentOption,
+  removeAdjustmentOption,
+  extractOSDeliveryDates,
+  buildDeliveryDatesPayload,
+  isOSPendingDelivery,
+  computeOSStats
+} from './src/osDeliveryUtils.js';
 import * as XLSX from 'xlsx';
 
 async function runTests() {
@@ -13792,7 +13802,145 @@ async function runTests() {
     console.log('  ✅ Test 145 Passed: Persistência definitiva, Delta Sync imune a reversão, aliases/itens sincronizados e exibição completa das edições de OS validados!\n');
   }
 
-  console.log('🎉 ALL 145 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 146: Gestão de Entrega (Chegada/Retirada), Métricas por Loja, Ajustes Gerenciáveis e Fundo Branco Pendente ───
+  {
+    console.log('▶ Test 146: Gestão de Entrega, Métricas Dinâmicas por Loja, Ajustes Customizáveis e Fundo Branco Pendente');
+
+    // 1. Gestão de Entrega: extração retrocompatível e sincronização simétrica de aliases
+    const legacyDeliveredSale = {
+      STATUS_OS: 'Entregue',
+      'DATA ENTREGA ÓCULOS': '20/12/2026',
+      DATA_ENTREGA_REAL: '22/12/2026'
+    };
+    const extLegacy = extractOSDeliveryDates(legacyDeliveredSale, 'Entregue');
+    if (extLegacy.dtEntrega !== '20/12/2026' || extLegacy.dtChegada !== '' || extLegacy.dtRetirada !== '22/12/2026') {
+      throw new Error(`Extração legada de datas incorreta: ${JSON.stringify(extLegacy)}`);
+    }
+
+    const deliveryPayload = buildDeliveryDatesPayload({
+      dataEntrega: '2026-12-28',
+      dataChegada: '2026-12-26',
+      dataRetirada: '2026-12-27',
+      quemRetirou: 'Maria',
+      obsEntrega: 'Conferido'
+    });
+    if (
+      deliveryPayload['DATA_CHEGADA'] !== '2026-12-26' ||
+      deliveryPayload['DATA_CHEGADA_LOJA'] !== '2026-12-26' ||
+      deliveryPayload['dataChegada'] !== '2026-12-26' ||
+      deliveryPayload['DATA_RETIRADA'] !== '2026-12-27' ||
+      deliveryPayload['dataRetirada'] !== '2026-12-27' ||
+      deliveryPayload['DATA_ENTREGA_REAL'] !== '2026-12-27' ||
+      deliveryPayload['DATA_BAIXA_ENTREGA'] !== '2026-12-27' ||
+      deliveryPayload['DATA_ENTREGA'] !== '2026-12-28'
+    ) {
+      throw new Error(`Aliases simétricos de entrega incompletos: ${JSON.stringify(deliveryPayload)}`);
+    }
+
+    const extSynced = extractOSDeliveryDates(deliveryPayload, 'Entregue');
+    if (extSynced.dtEntrega !== '2026-12-28' || extSynced.dtChegada !== '2026-12-26' || extSynced.dtRetirada !== '2026-12-27') {
+      throw new Error(`Round-trip de datas de entrega falhou: ${JSON.stringify(extSynced)}`);
+    }
+
+    // 2. Métricas dinâmicas por loja selecionada
+    const mockOrders146 = [
+      { unit: 'Cajati', status: 'Aguardando Confirmação', isDelayed: false, isConfirmed: false, isPending: true, isAdjustmentPending: false, isAdjustmentDone: false },
+      { unit: 'Cajati', status: 'No Laboratório', isDelayed: true, isConfirmed: true, isPending: false, isAdjustmentPending: false, isAdjustmentDone: false },
+      { unit: 'Cajati', status: 'Entregue', isDelayed: false, isConfirmed: true, isPending: false, isAdjustmentPending: false, isAdjustmentDone: false },
+      { unit: 'Registro', status: 'Pendente de Correção', isDelayed: false, isConfirmed: false, isPending: true, isAdjustmentPending: true, isAdjustmentDone: false },
+      { unit: 'Registro', status: 'Pronto para Retirada', isDelayed: false, isConfirmed: true, isPending: false, isAdjustmentPending: false, isAdjustmentDone: false },
+      { unit: 'Jacupiranga', status: 'Em Produção', isDelayed: true, isConfirmed: true, isPending: false, isAdjustmentPending: false, isAdjustmentDone: false }
+    ];
+    const statsAll = computeOSStats(mockOrders146, 'ALL');
+    const statsCaj = computeOSStats(mockOrders146, 'Cajati');
+    const statsReg = computeOSStats(mockOrders146, 'Registro');
+    const statsJac = computeOSStats(mockOrders146, 'Jacupiranga');
+
+    if (statsAll.total !== 6 || statsAll.atrasadas !== 2 || statsAll.entregues !== 1) {
+      throw new Error(`Métricas gerais incorretas: ${JSON.stringify(statsAll)}`);
+    }
+    if (statsCaj.total !== 3 || statsCaj.aguardandoConfirmacao !== 1 || statsCaj.noLab !== 1 || statsCaj.entregues !== 1 || statsCaj.atrasadas !== 1) {
+      throw new Error(`Métricas da loja Cajati incorretas: ${JSON.stringify(statsCaj)}`);
+    }
+    if (statsReg.total !== 2 || statsReg.pendenteAjuste !== 1 || statsReg.pronto !== 1 || statsReg.atrasadas !== 0) {
+      throw new Error(`Métricas da loja Registro incorretas: ${JSON.stringify(statsReg)}`);
+    }
+    if (statsJac.total !== 1 || statsJac.emProducao !== 1 || statsJac.atrasadas !== 1) {
+      throw new Error(`Métricas da loja Jacupiranga incorretas: ${JSON.stringify(statsJac)}`);
+    }
+
+    // 3. Itens de Ajuste gerenciáveis (adicionar novo + bloquear duplicado + deletar)
+    const normalizedDefaults = normalizeAdjustmentOptionsList(DEFAULT_ADJUSTMENT_ITEMS);
+    if (normalizedDefaults.length !== 10) {
+      throw new Error(`Esperado 10 itens padrão de ajuste, encontrado ${normalizedDefaults.length}`);
+    }
+    const addOk = addAdjustmentOption(normalizedDefaults, 'Assinatura do contrato pendente');
+    if (!addOk.added || addOk.list.length !== 11) {
+      throw new Error('Falha ao adicionar novo item de ajuste');
+    }
+    const addDup = addAdjustmentOption(addOk.list, '  assinatura do contrato pendente  ');
+    if (addDup.added || addDup.reason !== 'duplicate') {
+      throw new Error('Deve impedir duplicata case-insensitive ao adicionar item de ajuste');
+    }
+    const addEmpty = addAdjustmentOption(addOk.list, '   ');
+    if (addEmpty.added || addEmpty.reason !== 'empty') {
+      throw new Error('Deve rejeitar item de ajuste vazio');
+    }
+    const afterDel = removeAdjustmentOption(addOk.list, 'Assinatura do contrato pendente');
+    if (afterDel.length !== 10 || afterDel.includes('Assinatura do contrato pendente')) {
+      throw new Error('Falha ao deletar item de ajuste da lista');
+    }
+
+    // 4. Fundo branco enquanto pendente de entrega
+    if (
+      isOSPendingDelivery({ status: 'Aguardando Confirmação' }) !== true ||
+      isOSPendingDelivery({ status: 'No Laboratório' }) !== true ||
+      isOSPendingDelivery({ status: 'Pronto para Retirada' }) !== true ||
+      isOSPendingDelivery({ status: 'Entregue' }) !== false ||
+      isOSPendingDelivery({ status: 'Cancelada' }) !== false
+    ) {
+      throw new Error('Regra isOSPendingDelivery incorreta');
+    }
+
+    // 5. Verificação estrutural e AST nos arquivos alterados
+    const osMgmt146 = fs.readFileSync(path.join(__dirname, 'src/components/OSManagement.jsx'), 'utf-8');
+    const editOs146 = fs.readFileSync(path.join(__dirname, 'src/components/EditOSModal.jsx'), 'utf-8');
+    const social146 = fs.readFileSync(path.join(__dirname, 'src/components/SocialMediaButtons.jsx'), 'utf-8');
+
+    if (!osMgmt146.includes('computeOSStats(allOrders, selectedUnit)') || !osMgmt146.includes('Todas ({stats.total})')) {
+      throw new Error('OSManagement.jsx deve calcular stats dinamicamente por selectedUnit e usar stats.total');
+    }
+    if (!osMgmt146.includes('Data de Chegada:') || !osMgmt146.includes('Data de Retirada:') || !osMgmt146.includes('Gestão de Entrega')) {
+      throw new Error('OSManagement.jsx deve exibir Data de Chegada, Data de Retirada e botão Gestão de Entrega');
+    }
+    if (!osMgmt146.includes('handleAddAdjustmentOption') || !osMgmt146.includes('handleDeleteAdjustmentOption') || !osMgmt146.includes('Novo Ajuste')) {
+      throw new Error('OSManagement.jsx deve suportar adicionar e deletar itens no modal de Solicitar Ajuste');
+    }
+    if (!osMgmt146.includes('isOSPendingDelivery(order)') || !osMgmt146.includes('bg-white text-slate-900') || !social146.includes("theme = 'dark'")) {
+      throw new Error('OSManagement.jsx e SocialMediaButtons.jsx devem suportar fundo branco com contraste adaptado para OSs pendentes de entrega');
+    }
+    if (!editOs146.includes('dataChegada') || !editOs146.includes('dataRetirada') || !editOs146.includes('buildDeliveryDatesPayload')) {
+      throw new Error('EditOSModal.jsx deve sincronizar dataChegada e dataRetirada via buildDeliveryDatesPayload');
+    }
+
+    const parserMod146 = await import('@babel/parser');
+    const parser146 = parserMod146.default || parserMod146;
+    for (const f of [
+      'src/osDeliveryUtils.js',
+      'src/components/OSManagement.jsx',
+      'src/components/EditOSModal.jsx',
+      'src/components/SocialMediaButtons.jsx'
+    ]) {
+      const ast = parser146.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha ao parsear AST de ${f}`);
+      }
+    }
+
+    console.log('  ✅ Test 146 Passed: Gestão de Entrega, métricas por loja, ajustes gerenciáveis e fundo branco pendente validados!\n');
+  }
+
+  console.log('🎉 ALL 146 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 
