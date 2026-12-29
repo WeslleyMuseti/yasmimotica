@@ -395,7 +395,8 @@ const EditOSModal = ({
   salesData = [],
   onSave
 }) => {
-  const isAdmin = ['admin', 'administrativo'].includes(currentUser?.role);
+  const normalizedEditRole = String(currentUser?.role || '').trim().toLowerCase();
+  const isAdmin = ['admin', 'administrativo'].includes(normalizedEditRole);
   const [formData, setFormData] = useState({
     numeroOS: '',
     unidade: 'Cajati',

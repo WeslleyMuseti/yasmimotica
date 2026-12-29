@@ -402,7 +402,7 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
 
   // Filtragem inteligente por perfil:
   // Vendedores no PDV não precisam assinar CONTAS_PAGAR nem TRANSFERENCIAS_ESTOQUE
-  const isVendor = currentUser?.role === 'vendedor';
+  const isVendor = String(currentUser?.role || '').trim().toLowerCase() === 'vendedor';
   const targetCollections = isVendor
     ? COLLECTIONS.filter(c => c !== 'CONTAS_PAGAR' && c !== 'TRANSFERENCIAS_ESTOQUE')
     : COLLECTIONS;

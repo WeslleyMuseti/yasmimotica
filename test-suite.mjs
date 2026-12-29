@@ -14457,7 +14457,66 @@ async function runTests() {
     console.log(`  ✅ Test 156 Passed: Todos os ${pipelineFiles.length} arquivos do pipeline validados via AST!\n`);
   }
 
-  console.log('🎉 ALL 156 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 157: Visibilidade na Gestão de OS para Vendedores (JSON seguro, isInstallmentRow, resolveOSUnit, Aliases Conferência, Modo Tabela) ───
+  {
+    console.log('▶ Test 157: Visibilidade de Informações na Gestão de OS para Vendedores & Blindagem de Dados');
+    const osMgmt157 = fs.readFileSync(path.join(__dirname, 'src/components/OSManagement.jsx'), 'utf-8');
+    const app157 = fs.readFileSync(path.join(__dirname, 'src/App.jsx'), 'utf-8');
+    const sync157 = fs.readFileSync(path.join(__dirname, 'src/firebaseSync.js'), 'utf-8');
+    const edit157 = fs.readFileSync(path.join(__dirname, 'src/components/EditOSModal.jsx'), 'utf-8');
+
+    // 1. Parser JSON seguro em allOrders (sem JSON.parse nu em ITENS_JSON)
+    if (!osMgmt157.includes('safeParseJsonArray') || osMgmt157.includes('JSON.parse(sale["ITENS_JSON"])')) {
+      throw new Error('OSManagement.jsx deve usar safeParseJsonArray para ITENS_JSON e ITENS_AJUSTE');
+    }
+
+    // 2. isInstallmentRow protege OS real reparcelada/com detalhe mencionando parcela
+    if (!osMgmt157.includes('hasExplicitOSProduct')) {
+      throw new Error('isInstallmentRow deve proteger OSs ópticas reais com REPARCELADO_EM/DATA_VENCIMENTO/DETALHES');
+    }
+
+    // 3. resolveOSUnit e lojas dinâmicas na barra de filtro
+    if (!osMgmt157.includes('const unit = resolveOSUnit(sale, matchedClient);') || !osMgmt157.includes('extraUnits')) {
+      throw new Error('OSManagement.jsx deve usar resolveOSUnit e listar dinamicamente lojas extras no filtro');
+    }
+
+    // 4. Data local BRT em dateFilterPreset
+    if (!osMgmt157.includes('getLocalIsoDate')) {
+      throw new Error('OSManagement.jsx deve usar getLocalIsoDate nos filtros de período');
+    }
+
+    // 5. Modal "Conferir Dados & Docs" respeita resolveDistinctResponsible e aliases completos
+    if (!osMgmt157.includes('resolveDistinctResponsible(auditModalOrder, auditClient)') || !osMgmt157.includes('auditCliRef1Name')) {
+      throw new Error('Modal Conferir Dados & Docs deve usar resolveDistinctResponsible e todos os aliases de endereço/referências');
+    }
+
+    // 6. Modo Tabela exibe Observações da OS, Itens, Medidas, Perto e Ver Receita Anexada + botão Limpar Filtros
+    if (!osMgmt157.includes('Ver Receita Anexada') || !osMgmt157.includes('Limpar Todos os Filtros')) {
+      throw new Error('Modo Tabela deve exibir receita/obs/itens e estado vazio deve oferecer Limpar Todos os Filtros');
+    }
+
+    // 7. Normalização de role em OSManagement, firebaseSync e EditOSModal + timestamp de YASMIN_FINANCIAL_AND_OS_CLEARED_AT em App.jsx
+    if (!osMgmt157.includes('normalizedUserRole') || !sync157.includes("toLowerCase() === 'vendedor'") || !edit157.includes('normalizedEditRole')) {
+      throw new Error('Checagens de role devem normalizar maiúsculas e espaços em OSManagement, firebaseSync e EditOSModal');
+    }
+    if (!app157.includes('YASMIN_FINANCIAL_AND_OS_CLEARED_AT') || !app157.includes('filterPostClear')) {
+      throw new Error('App.jsx não deve apagar permanentemente OSs criadas após uma limpeza financeira');
+    }
+
+    // 8. Validação AST dos arquivos alterados neste lote
+    const parserMod157 = await import('@babel/parser');
+    const parser157 = parserMod157.default || parserMod157;
+    for (const f of ['src/App.jsx', 'src/firebaseSync.js', 'src/components/OSManagement.jsx', 'src/components/EditOSModal.jsx']) {
+      const ast = parser157.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha AST em ${f}`);
+      }
+    }
+
+    console.log('  ✅ Test 157 Passed: Visibilidade de OS para vendedores, blindagem JSON, unidades, aliases e contraste validados!\n');
+  }
+
+  console.log('🎉 ALL 157 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

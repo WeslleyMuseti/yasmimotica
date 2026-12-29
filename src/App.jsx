@@ -884,11 +884,28 @@ function App() {
         });
 
         if (financialCleared) {
-          if (merged['Registro_Vendas']?.length) { merged['Registro_Vendas'] = []; hasAnyChange = true; }
-          if (merged['CONTAS_RECEBER']?.length) { merged['CONTAS_RECEBER'] = []; hasAnyChange = true; }
-          if (merged['CONTAS_PAGAR']?.length) { merged['CONTAS_PAGAR'] = []; hasAnyChange = true; }
-          if (merged['FLUXO_CAIXA']?.length) { merged['FLUXO_CAIXA'] = []; hasAnyChange = true; }
-          if (merged['BD MARKETING']?.length) { merged['BD MARKETING'] = []; hasAnyChange = true; }
+          const clearedAtMs = Number(localStorage.getItem('YASMIN_FINANCIAL_AND_OS_CLEARED_AT') || 0);
+          const filterPostClear = (arr) => {
+            if (!Array.isArray(arr) || arr.length === 0) return [];
+            if (clearedAtMs <= 0) return [];
+            return arr.filter(item => {
+              if (!item || typeof item !== 'object') return false;
+              const srvMs = typeof item._serverUpdatedAt?.toMillis === 'function'
+                ? item._serverUpdatedAt.toMillis()
+                : (typeof item._serverUpdatedAt?.seconds === 'number' ? item._serverUpdatedAt.seconds * 1000 : 0);
+              const ts = Number(item._updatedAtMs || srvMs || item.timestamp || 0);
+              return ts > clearedAtMs;
+            });
+          };
+          ['Registro_Vendas', 'CONTAS_RECEBER', 'CONTAS_PAGAR', 'FLUXO_CAIXA', 'BD MARKETING'].forEach(k => {
+            if (Array.isArray(merged[k]) && merged[k].length > 0) {
+              const kept = filterPostClear(merged[k]);
+              if (kept.length !== merged[k].length) {
+                merged[k] = kept;
+                hasAnyChange = true;
+              }
+            }
+          });
         }
 
         return hasAnyChange ? merged : prev;
@@ -1506,6 +1523,7 @@ function App() {
 
       // 3. Limpar chaves locais
       localStorage.setItem('YASMIN_FINANCIAL_AND_OS_CLEARED', 'true');
+      localStorage.setItem('YASMIN_FINANCIAL_AND_OS_CLEARED_AT', String(Date.now()));
       localStorage.removeItem('yasmin_cash_registers');
       localStorage.removeItem('yasmin_cash_history');
       localStorage.removeItem('YASMIN_FLUXO_CAIXA');
@@ -1556,19 +1574,26 @@ function App() {
       ) {
         return;
       }
-      const osKey = String(
-        item.id || 
-        item._id || 
-        item['OS DA VENDA'] || 
-        item['OS da VENDA'] || 
-        item['Nº DA OS'] || 
-        item.OS || 
-        item.os || 
-        item.numeroOS || 
-        item.osNumero || 
-        item.VENDA_OS || 
+      const rawOSIdentifier = String(
+        item['OS DA VENDA'] ||
+        item['OS da VENDA'] ||
+        item['OS da COMPRA'] ||
+        item['Nº DA OS'] ||
+        item['Num OS'] ||
+        item.OS ||
+        item.os ||
+        item.numeroOS ||
+        item.osNumber ||
+        item.osNumero ||
+        item.VENDA_OS ||
         ''
       ).replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+      const rawUnitIdentifier = String(item.UNIDADE || item.unidade || item.LOJA || item.selectedCity || item.CIDADE || '')
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+      const isMultiItem = Boolean(item.isMultiOS || item.isSecondaryOS || (Array.isArray(item.allLinkedOS) && item.allLinkedOS.length > 1));
+      const osKey = rawOSIdentifier
+        ? (isMultiItem && item.id ? `id_${String(item.id).replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}` : `os_${rawOSIdentifier}_${rawUnitIdentifier}`)
+        : String(item.id || item._id || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
 
       if (osKey && indexByKey.has(osKey)) {
         const existingIdx = indexByKey.get(osKey);

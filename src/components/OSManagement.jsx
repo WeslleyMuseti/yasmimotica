@@ -233,7 +233,27 @@ export const cleanBoletoDisplay = (val) => {
     .replace(/(^|[^\p{L}])Carn[eê]s?(?!\p{L})/gui, '$1Boleto');
 };
 
-// Filtro estrito para garantir que parcelas de vendas, reparcelamentos ou duplicatas financeiras NÃO apareçam de jeito algum na área de Gestão de OS
+// Parser seguro para campos JSON legados (impede que 1 registro corrompido derrube toda a Gestão de OS)
+const safeParseJsonArray = (val) => {
+  if (Array.isArray(val)) return val;
+  if (typeof val !== 'string') return [];
+  const trimmed = val.trim();
+  if (!trimmed || (!trimmed.startsWith('[') && !trimmed.startsWith('{'))) return [];
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const getLocalIsoDate = (d = new Date()) => {
+  const dt = d instanceof Date && !isNaN(d.getTime()) ? d : new Date();
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+};
+
+// Filtro estrito para garantir que parcelas de vendas, reparcelamentos ou duplicatas financeiras NÃO apareçam de jeito algum na área de Gestão de OS,
+// sem jamais ocultar uma OS real (mesmo reparcelada ou vinda de planilha legada com coluna de vencimento ou detalhe citando "parcela")!
 export const isInstallmentRow = (sale) => {
   if (!sale) return false;
   if (
@@ -241,15 +261,20 @@ export const isInstallmentRow = (sale) => {
   ) {
     return true;
   }
+
+  const hasExplicitOSProduct = Boolean(
+    sale['ARMAÇÃO'] || sale['ARMACAO'] || sale['Armação'] ||
+    sale['LENTE'] || sale['Lente'] ||
+    (sale['OD_ESF'] || sale['OE_ESF'] || sale['odEsf'] || sale['oeEsf'])
+  );
+
   if (
     sale['PARCELA'] || sale.parcela || sale['NUMERO_PARCELA'] ||
-    sale['PARCELA_NUM'] || sale['N_PARCELA'] || sale['NUM_PARCELA'] ||
-    sale['REPARCELADO_EM'] || sale['ORIGEM_REPARCELAMENTO'] ||
-    sale['DATA_VENCIMENTO'] || sale['DATA VENCIMENTO'] || sale['VENCIMENTO']
+    sale['PARCELA_NUM'] || sale['N_PARCELA'] || sale['NUM_PARCELA']
   ) {
     return true;
   }
-  
+
   const tipo = String(sale['TIPO'] || sale['Tipo'] || sale['TIPO_REGISTRO'] || sale['TIPO_OPERACAO'] || '').toUpperCase();
   if (
     tipo.includes('PARCELA') || tipo === 'DUPLICATA' || tipo === 'CARNE' ||
@@ -269,7 +294,17 @@ export const isInstallmentRow = (sale) => {
   if (/boleto\s*\d+\s*(?:\/|de)\s*\d+/i.test(doc)) return true;
   if (/\b\d+\s*\/\s*\d+\b/.test(doc)) return true;
 
-  const desc = String(sale['DESCRICAO'] || sale['Descricao'] || sale['HISTORICO'] || sale['DETALHES'] || '').toLowerCase();
+  // Se for uma OS óptica real (com armação/lente/grau), não oculta só por ter sido reparcelada, ter coluna legada de vencimento ou citar "parcela" em DETALHES
+  if (!hasExplicitOSProduct) {
+    if (
+      sale['REPARCELADO_EM'] || sale['ORIGEM_REPARCELAMENTO'] ||
+      sale['DATA_VENCIMENTO'] || sale['DATA VENCIMENTO'] || sale['VENCIMENTO']
+    ) {
+      return true;
+    }
+  }
+
+  const desc = String(sale['DESCRICAO'] || sale['Descricao'] || sale['HISTORICO'] || (!hasExplicitOSProduct ? (sale['DETALHES'] || '') : '')).toLowerCase();
   if (
     desc.includes('parcela') || desc.includes('duplicata') || desc.includes('reparc') ||
     desc.includes('mensalidade') || desc.includes('quitação') || desc.includes('quitacao')
@@ -448,8 +483,9 @@ const OSManagement = ({
   onClearFinancialAndOS,
   onBack 
 }) => {
-  const isAdmin = ["admin", "administrativo"].includes(currentUser?.role);
-  const isVendedor = currentUser?.role === 'vendedor';
+  const normalizedUserRole = String(currentUser?.role || '').trim().toLowerCase();
+  const isAdmin = ["admin", "administrativo"].includes(normalizedUserRole);
+  const isVendedor = normalizedUserRole === 'vendedor';
 
   const [selectedUnit, setSelectedUnit] = useState("ALL");
   const [selectedStatusFilter, setSelectedStatusFilter] = useState("ALL");
@@ -1253,7 +1289,9 @@ const OSManagement = ({
 
   // Consolidação de todas as Ordens de Serviço (Filtra estritamente parcelas para não aparecerem na gestão de OS)
   const allOrders = useMemo(() => {
-    const rawSales = salesData.length > 0 ? salesData : (data["Registro_Vendas"] || data["BD MARKETING"] || []);
+    const rawSales = salesData.length > 0
+      ? salesData
+      : (data["Registro_Vendas"] || data["BD MARKETING"] || data["VENDAS"] || []);
     
     // 1. Filtrar registros que são parcelas individuais ou duplicatas financeiras
     const validSales = rawSales.filter(sale => !isInstallmentRow(sale));
@@ -1277,7 +1315,11 @@ const OSManagement = ({
         (Array.isArray(sale["allLinkedOS"]) && sale["allLinkedOS"].length > 1) ||
         isMultiSuffix
       );
-      const saleUniqueKey = sale.id ? `id_${sale.id}` : (isMultiRow ? `os_${upperOS}_${sale.osIndex || idx}` : `os_${upperOS}`);
+      const saleUniqueKey = sale.id
+        ? `id_${sale.id}`
+        : (isMultiRow
+            ? `os_${upperOS}_${sale.osIndex || idx}`
+            : `os_${upperOS}_${String(sale["UNIDADE"] || sale["CIDADE"] || sale["LOJA"] || "").trim().toUpperCase()}`);
       if (seenOSNumbers.has(saleUniqueKey)) {
         return;
       }
@@ -1289,12 +1331,8 @@ const OSManagement = ({
       // Localiza cliente no cadastro por ID/CPF único ou nome
       const matchedClient = clientsData.find(c => isSameClient(c, sale));
 
-      // Detecta unidade por prefixo ou dado da venda
-      let unit = sale["UNIDADE"] || sale["CIDADE"] || sale["LOJA"] || matchedClient?.["Cidade"] || "Central";
-      if (osNumber.startsWith("CAJ-")) unit = "Cajati";
-      else if (osNumber.startsWith("REG-")) unit = "Registro";
-      else if (osNumber.startsWith("JAC-")) unit = "Jacupiranga";
-      else if (osNumber.startsWith("EXT-")) unit = "Venda Externa";
+      // Detecta unidade de forma universal via resolveOSUnit (suporta todos os 14 prefixos e case-insensitive)
+      const unit = resolveOSUnit(sale, matchedClient);
 
       // Status padrão da OS
       let status = sale["STATUS_OS"] || sale["SITUAÇÃO"] || "No Laboratório";
@@ -1327,17 +1365,9 @@ const OSManagement = ({
       }
 
       const motivoAjuste = sale["MOTIVO_AJUSTE"] || sale["motivoAjuste"] || "";
-      let itensAjuste = [];
-      try {
-        if (Array.isArray(sale["ITENS_AJUSTE"])) {
-          itensAjuste = sale["ITENS_AJUSTE"];
-        } else if (typeof sale["ITENS_AJUSTE"] === "string" && sale["ITENS_AJUSTE"].startsWith("[")) {
-          itensAjuste = JSON.parse(sale["ITENS_AJUSTE"]);
-        } else if (sale["ITENS_AJUSTE"]) {
-          itensAjuste = [sale["ITENS_AJUSTE"]];
-        }
-      } catch {
-        itensAjuste = sale["ITENS_AJUSTE"] ? [sale["ITENS_AJUSTE"]] : [];
+      let itensAjuste = safeParseJsonArray(sale["ITENS_AJUSTE"]);
+      if (itensAjuste.length === 0 && typeof sale["ITENS_AJUSTE"] === "string" && sale["ITENS_AJUSTE"].trim() && !sale["ITENS_AJUSTE"].trim().startsWith("[")) {
+        itensAjuste = [sale["ITENS_AJUSTE"].trim()];
       }
       const dataAjuste = sale["DATA_SOLICITACAO_AJUSTE"] || sale["dataAjuste"] || "";
       const ajustadoPor = sale["SOLICITADO_POR_AJUSTE"] || sale["ajustadoPor"] || "";
@@ -1473,7 +1503,7 @@ const OSManagement = ({
 
       const adicao = sale["ADICAO"] || sale["adicao"] || sale["ADIÇÃO"] || (allowCliRxFb ? (matchedClient?.["ADICAO"] || matchedClient?.["adicao"] || "") : "");
       const observacoes = sale["OBSERVACOES"] || sale["OBS"] || sale["Observações"] || sale["observacoes"] || "";
-      const fotoReceita = sale["RECEITA_FOTO"] || sale["FOTO_RECEITA"] || sale["Foto da Receita"] || sale["fotoReceita"] || matchedClient?.["Foto da Receita"] || matchedClient?.["RECEITA_FOTO"] || "";
+      const fotoReceita = sale["RECEITA_FOTO"] || sale["FOTO_RECEITA"] || sale["Foto da Receita"] || sale["fotoReceita"] || (allowCliRxFb ? (matchedClient?.["Foto da Receita"] || matchedClient?.["RECEITA_FOTO"] || "") : "");
       const laboratorio = sale["LABORATORIO"] || sale["Laboratório"] || sale["LAB"] || "";
       const deadlineInfo = getDeadlineInfo(dtEntrega, status);
 
@@ -1658,33 +1688,33 @@ const OSManagement = ({
           corSemaforo === "Roxo" || 
           foiAjustada
         ),
-        voucher: sale["VOUCHER"] || sale["voucher"] || sale.raw?.["VOUCHER"] || matchedClient?.["VOUCHER"] || "",
-        descontoVoucher: sale["DESCONTO_VOUCHER"] || sale["descontoVoucher"] || sale.raw?.["DESCONTO_VOUCHER"] || matchedClient?.["DESCONTO_VOUCHER"] || "",
-        subtotal: sale["SUBTOTAL"] ?? sale["subtotal"] ?? sale.raw?.["SUBTOTAL"] ?? matchedClient?.["SUBTOTAL"] ?? 0,
-        desconto: sale["DESCONTO"] ?? sale["desconto"] ?? sale.raw?.["DESCONTO"] ?? matchedClient?.["DESCONTO"] ?? 0,
-        descontoPercentual: sale["DESCONTO_PERCENTUAL"] ?? sale["descontoPercentual"] ?? sale.raw?.["DESCONTO_PERCENTUAL"] ?? matchedClient?.["DESCONTO_PERCENTUAL"] ?? 0,
+        voucher: sale["VOUCHER"] || sale["voucher"] || sale.raw?.["VOUCHER"] || "",
+        descontoVoucher: sale["DESCONTO_VOUCHER"] || sale["descontoVoucher"] || sale.raw?.["DESCONTO_VOUCHER"] || "",
+        subtotal: sale["SUBTOTAL"] ?? sale["subtotal"] ?? sale.raw?.["SUBTOTAL"] ?? 0,
+        desconto: sale["DESCONTO"] ?? sale["desconto"] ?? sale.raw?.["DESCONTO"] ?? 0,
+        descontoPercentual: sale["DESCONTO_PERCENTUAL"] ?? sale["descontoPercentual"] ?? sale.raw?.["DESCONTO_PERCENTUAL"] ?? 0,
         TIPO_DESCONTO: sale["TIPO_DESCONTO"] || sale["tipo_desconto"] || sale.raw?.["TIPO_DESCONTO"] || "",
         isCortesia: Boolean(sale["isCortesia"] || sale["CORTESIA"] || sale.raw?.["isCortesia"] || sale.raw?.["CORTESIA"] || String(sale["FORMAS_PAGAMENTO"] || sale["FORMA_PAGTO"] || "").toLowerCase().includes("cortesia")),
         CORTESIA: Boolean(sale["isCortesia"] || sale["CORTESIA"] || sale.raw?.["isCortesia"] || sale.raw?.["CORTESIA"] || String(sale["FORMAS_PAGAMENTO"] || sale["FORMA_PAGTO"] || "").toLowerCase().includes("cortesia")),
-        itens: sale["itens"] || sale["ITENS"] || (typeof sale["ITENS_JSON"] === 'string' ? JSON.parse(sale["ITENS_JSON"]) : null) || matchedClient?.["itens"] || [],
-        detalhes: sale["DETALHES"] || sale["detalhes"] || sale["DETALHE"] || sale["DETALHE DO PRODUTO"] || sale["DETALHES DO PRODUTO"] || sale["DETALHES_PRODUTO"] || sale["OBS_PRODUTO"] || matchedClient?.["DETALHES"] || "",
-        cor: sale["COR"] || sale["Cor"] || matchedClient?.["Cor"] || "",
-        tratamento: sale["TRATAMENTO"] || sale["Tratamento"] || matchedClient?.["Tratamento"] || "",
-        material: sale["MATERIAL"] || sale["Material"] || matchedClient?.["MATERIAL"] || "",
-        referenciaSku: sale["REFERENCIA_SKU"] || sale["referenciaSku"] || sale["CODIGO"] || matchedClient?.["REFERENCIA_SKU"] || "",
-        valorArmacao: sale["VALOR ARMAÇÃO"] || sale["VALOR_ARMACAO"] || sale["valorArmacao"] || matchedClient?.["VALOR ARMAÇÃO"] || "",
-        valorLente: sale["VALOR LENTE"] || sale["VALOR_LENTE"] || sale["valorLente"] || matchedClient?.["VALOR LENTE"] || "",
-        boletoTitularTipo: sale["BOLETO_TITULAR_TIPO"] || sale["boletoTitularTipo"] || sale["TITULAR_BOLETO"] || matchedClient?.["BOLETO_TITULAR_TIPO"] || "cliente",
+        itens: Array.isArray(sale["itens"]) ? sale["itens"] : (Array.isArray(sale["ITENS"]) ? sale["ITENS"] : safeParseJsonArray(sale["ITENS_JSON"])),
+        detalhes: sale["DETALHES"] || sale["detalhes"] || sale["DETALHE"] || sale["DETALHE DO PRODUTO"] || sale["DETALHES DO PRODUTO"] || sale["DETALHES_PRODUTO"] || sale["OBS_PRODUTO"] || "",
+        cor: sale["COR"] || sale["Cor"] || "",
+        tratamento: sale["TRATAMENTO"] || sale["Tratamento"] || "",
+        material: sale["MATERIAL"] || sale["Material"] || "",
+        referenciaSku: sale["REFERENCIA_SKU"] || sale["referenciaSku"] || sale["CODIGO"] || "",
+        valorArmacao: sale["VALOR ARMAÇÃO"] || sale["VALOR_ARMACAO"] || sale["valorArmacao"] || "",
+        valorLente: sale["VALOR LENTE"] || sale["VALOR_LENTE"] || sale["valorLente"] || "",
+        boletoTitularTipo: sale["BOLETO_TITULAR_TIPO"] || sale["boletoTitularTipo"] || sale["TITULAR_BOLETO"] || "",
         boletoPagadorNome: sale["BOLETO_PAGADOR_NOME"] || sale["boletoPagadorNome"] || sale["PAGADOR_BOLETO"] || "",
         boletoPagadorCpf: sale["BOLETO_PAGADOR_CPF"] || sale["boletoPagadorCpf"] || "",
         titularBoleto: sale["TITULAR_BOLETO"] || sale["titularBoleto"] || "",
         responsavelNome: resolveDistinctResponsible(sale, matchedClient).respName,
         responsavelCpf: resolveDistinctResponsible(sale, matchedClient).respCpf,
-        ponteAro: sale["PONTE_ARO"] || sale["ponteAro"] || matchedClient?.["PONTE_ARO"] || matchedClient?.["ponteAro"] || "",
-        diagonalMaior: sale["DIAGONAL_MAIOR"] || sale["diagonalMaior"] || matchedClient?.["DIAGONAL_MAIOR"] || matchedClient?.["diagonalMaior"] || "",
-        alturaVertical: sale["ALTURA_VERTICAL"] || sale["alturaVertical"] || matchedClient?.["ALTURA_VERTICAL"] || matchedClient?.["alturaVertical"] || "",
-        ponte: sale["PONTE"] || sale["ponte"] || matchedClient?.["PONTE"] || matchedClient?.["ponte"] || "",
-        aro: sale["ARO"] || sale["aro"] || matchedClient?.["ARO"] || matchedClient?.["aro"] || "",
+        ponteAro: sale["PONTE_ARO"] || sale["ponteAro"] || "",
+        diagonalMaior: sale["DIAGONAL_MAIOR"] || sale["diagonalMaior"] || "",
+        alturaVertical: sale["ALTURA_VERTICAL"] || sale["alturaVertical"] || "",
+        ponte: sale["PONTE"] || sale["ponte"] || "",
+        aro: sale["ARO"] || sale["aro"] || "",
         instagram: sale["Instagram"] || sale["instagram"] || sale["INSTAGRAM"] || matchedClient?.["Instagram"] || matchedClient?.["instagram"] || matchedClient?.["INSTAGRAM"] || "",
         facebook: sale["Facebook"] || sale["facebook"] || sale["FACEBOOK"] || matchedClient?.["Facebook"] || matchedClient?.["facebook"] || matchedClient?.["FACEBOOK"] || "",
         tiktok: sale["TikTok"] || sale["tiktok"] || sale["TIKTOK"] || matchedClient?.["TikTok"] || matchedClient?.["tiktok"] || matchedClient?.["TIKTOK"] || "",
@@ -1698,9 +1728,9 @@ const OSManagement = ({
     return list.reverse();
   }, [salesData, data, clientsData]);
 
-  // Filtro de Ordens de Serviço
+  // Filtro de Ordens de Serviço (usa data LOCAL do Brasil para evitar bug UTC após 21h BRT)
   const filteredOrders = useMemo(() => {
-    const todayIso = new Date().toISOString().split('T')[0];
+    const todayIso = getLocalIsoDate();
 
     // Intervalo de datas do filtro de período
     let minIso = '';
@@ -1712,7 +1742,7 @@ const OSManagement = ({
     } else if (dateFilterPreset === 'WEEK') {
       const d = new Date();
       d.setDate(d.getDate() - 7);
-      minIso = d.toISOString().split('T')[0];
+      minIso = getLocalIsoDate(d);
       maxIso = todayIso;
     } else if (dateFilterPreset === 'MONTH') {
       const [y, m] = todayIso.split('-');
@@ -3356,11 +3386,7 @@ const OSManagement = ({
 
     let orderItens = [];
     try {
-      if (Array.isArray(order.itens)) orderItens = order.itens;
-      else if (Array.isArray(order.raw?.itens)) orderItens = order.raw.itens;
-      else if (order.raw?.ITENS_JSON) {
-        orderItens = typeof order.raw.ITENS_JSON === 'string' ? JSON.parse(order.raw.ITENS_JSON) : order.raw.ITENS_JSON;
-      }
+      orderItens = Array.isArray(order.itens) ? order.itens : (Array.isArray(order.raw?.itens) ? order.raw.itens : safeParseJsonArray(order.raw?.ITENS_JSON));
     } catch (_) {
       orderItens = [];
     }
@@ -3466,13 +3492,22 @@ const OSManagement = ({
           <span className="text-xs font-bold text-slate-400 px-2 flex items-center gap-1 shrink-0">
             <MapPin size={13} className="text-pink-400" /> Loja:
           </span>
-          {[
-            { id: "ALL", label: "Todas" },
-            { id: "Cajati", label: "Cajati" },
-            { id: "Registro", label: "Registro" },
-            { id: "Jacupiranga", label: "Jacupiranga" },
-            { id: "Venda Externa", label: "Venda Ext." }
-          ].map(u => (
+          {(() => {
+            const baseUnits = [
+              { id: "ALL", label: "Todas" },
+              { id: "Cajati", label: "Cajati" },
+              { id: "Registro", label: "Registro" },
+              { id: "Jacupiranga", label: "Jacupiranga" },
+              { id: "Venda Externa", label: "Venda Ext." }
+            ];
+            const knownIds = new Set(baseUnits.map(u => u.id.toLowerCase()));
+            const extraUnits = [...new Set(
+              allOrders
+                .map(o => String(o?.unit || '').trim())
+                .filter(u => u && !knownIds.has(u.toLowerCase()))
+            )].sort().map(u => ({ id: u, label: u }));
+            return [...baseUnits, ...extraUnits];
+          })().map(u => (
             <button
               key={u.id}
               onClick={() => setSelectedUnit(u.id)}
@@ -5563,29 +5598,29 @@ const OSManagement = ({
                                 <p className={`text-xs font-bold ${isLightRow ? "text-slate-900" : "text-slate-200"}`}>{order.product}</p>
                               )}
                               {(order.cor || order.referenciaSku) && (
-                                <p className="text-[10px] text-amber-300/80">
+                                <p className={`text-[10px] ${isLightRow ? "text-amber-800" : "text-amber-300/80"}`}>
                                   {order.cor && <span className="mr-1.5 font-medium">Cor: {order.cor}</span>}
-                                  {order.referenciaSku && <span className="text-slate-400">Ref: {order.referenciaSku}</span>}
+                                  {order.referenciaSku && <span className={isLightRow ? "text-slate-600" : "text-slate-400"}>Ref: {order.referenciaSku}</span>}
                                 </p>
                               )}
                               {(order.tratamento || order.material) && (
-                                <p className="text-[10px] text-indigo-300/80">
+                                <p className={`text-[10px] ${isLightRow ? "text-indigo-700" : "text-indigo-300/80"}`}>
                                   {order.tratamento && <span className="mr-1.5 font-medium">Trat: {order.tratamento}</span>}
-                                  {order.material && <span className="text-slate-400">Mat: {order.material}</span>}
+                                  {order.material && <span className={isLightRow ? "text-slate-600" : "text-slate-400"}>Mat: {order.material}</span>}
                                 </p>
                               )}
                               {order.detalhes && (
-                                <p className="text-[10px] text-slate-300/90 italic line-clamp-2">
+                                <p className={`text-[10px] italic line-clamp-2 ${isLightRow ? "text-slate-700" : "text-slate-300/90"}`}>
                                   {order.detalhes}
                                 </p>
                               )}
                               {order.dioptria && (
-                                <span className="inline-block text-[10px] bg-sky-500/10 text-sky-300 border border-sky-500/20 px-2 py-0.5 rounded font-mono mt-0.5">
+                                <span className={`inline-block text-[10px] border px-2 py-0.5 rounded font-mono mt-0.5 ${isLightRow ? "bg-sky-50 text-sky-800 border-sky-300" : "bg-sky-500/10 text-sky-300 border-sky-500/20"}`}>
                                   {order.dioptria}
                                 </span>
                               )}
                               {order.medico && (
-                                <p className="text-[10px] text-slate-400">
+                                <p className={`text-[10px] ${isLightRow ? "text-slate-600" : "text-slate-400"}`}>
                                   <span className="font-bold text-slate-500">Médico:</span> {order.medico}
                                 </p>
                               )}
@@ -5615,44 +5650,44 @@ const OSManagement = ({
                             <p className={`font-black text-sm ${isLightRow ? "text-slate-900" : "text-white"}`}>
                               R$ {formatMoney(order.valorTotal)}
                             </p>
-                            <div className="text-[10px] text-slate-400 space-y-0.5 mt-0.5">
+                            <div className={`text-[10px] space-y-0.5 mt-0.5 ${isLightRow ? "text-slate-600" : "text-slate-400"}`}>
                               <p>
-                                <span className="text-emerald-400 font-bold">Sinal:</span> R$ {formatMoney(order.valorEntrada)}
+                                <span className={`font-bold ${isLightRow ? "text-emerald-700" : "text-emerald-400"}`}>Sinal:</span> R$ {formatMoney(order.valorEntrada)}
                                 {order.formaEntrada && parseCurrency(order.valorEntrada) > 0 ? ` (${order.formaEntrada})` : ''}
                               </p>
                               {parseCurrency(order.restante) > 0 ? (
                                 <p>
-                                  <span className="text-rose-400 font-bold">Restante:</span> R$ {formatMoney(order.restante)}
+                                  <span className={`font-bold ${isLightRow ? "text-rose-600" : "text-rose-400"}`}>Restante:</span> R$ {formatMoney(order.restante)}
                                   {order.formaRestante ? ` (${order.formaRestante})` : ''}
                                 </p>
                               ) : (
-                                <p className="text-emerald-400 font-bold">100% Quitado</p>
+                                <p className={`font-bold ${isLightRow ? "text-emerald-700" : "text-emerald-400"}`}>100% Quitado</p>
                               )}
                             </div>
                             {order.voucher && (
                               <div className="mt-1">
-                                <span className="inline-flex items-center gap-1 text-[9.5px] font-black text-emerald-300 bg-emerald-500/20 border border-emerald-500/40 px-1.5 py-0.5 rounded shadow-2xs">
+                                <span className={`inline-flex items-center gap-1 text-[9.5px] font-black border px-1.5 py-0.5 rounded shadow-2xs ${isLightRow ? "text-emerald-800 bg-emerald-50 border-emerald-300" : "text-emerald-300 bg-emerald-500/20 border-emerald-500/40"}`}>
                                   🎟️ {order.voucher} {parseCurrency(order.descontoVoucher) > 0 ? `(-R$ ${formatMoney(order.descontoVoucher)})` : ''}
                                 </span>
                               </div>
                             )}
                             {order.isCortesia ? (
                               <div className="mt-1">
-                                <span className="inline-flex items-center gap-1 text-[9.5px] font-black text-pink-200 bg-pink-500/20 border border-pink-500/40 px-1.5 py-0.5 rounded shadow-2xs">
+                                <span className={`inline-flex items-center gap-1 text-[9.5px] font-black border px-1.5 py-0.5 rounded shadow-2xs ${isLightRow ? "text-pink-800 bg-pink-50 border-pink-300" : "text-pink-200 bg-pink-500/20 border-pink-500/40"}`}>
                                   🎁 Cortesia (100% Desconto)
                                 </span>
                               </div>
                             ) : parseCurrency(order.desconto) > 0 ? (
                               <div className="mt-1">
-                                <span className="inline-flex items-center gap-1 text-[9.5px] font-black text-pink-300 bg-pink-500/15 border border-pink-500/35 px-1.5 py-0.5 rounded shadow-2xs">
+                                <span className={`inline-flex items-center gap-1 text-[9.5px] font-black border px-1.5 py-0.5 rounded shadow-2xs ${isLightRow ? "text-pink-800 bg-pink-50 border-pink-300" : "text-pink-300 bg-pink-500/15 border-pink-500/35"}`}>
                                   🏷️ Desc: -R$ {formatMoney(order.desconto)}{Number(order.descontoPercentual || 0) > 0 ? ` (${order.descontoPercentual}%)` : ''}
                                 </span>
                               </div>
                             ) : null}
                             {order.formasPagamentoLimpa && (
-                              <div className="mt-1.5 pt-1.5 border-t border-white/5">
+                              <div className={`mt-1.5 pt-1.5 border-t ${isLightRow ? "border-slate-200" : "border-white/5"}`}>
                                 <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest block mb-0.5">Forma de Pagamento:</span>
-                                <p className="text-[10px] text-slate-300 font-bold whitespace-pre-wrap leading-tight bg-white/[0.03] p-1.5 rounded-lg border border-white/5 font-mono">
+                                <p className={`text-[10px] font-bold whitespace-pre-wrap leading-tight p-1.5 rounded-lg border font-mono ${isLightRow ? "text-slate-800 bg-slate-100 border-slate-300" : "text-slate-300 bg-white/[0.03] border-white/5"}`}>
                                   {order.formasPagamentoLimpa}
                                 </p>
                               </div>
@@ -6060,6 +6095,16 @@ const OSManagement = ({
                                         <p className={`text-xs italic ${isLightRow ? "text-slate-700" : "text-slate-300"}`}>{order.detalhes}</p>
                                       </div>
                                     )}
+                                    {Array.isArray(order.itens) && order.itens.length > 0 && (
+                                      <div className={`pt-1 border-t space-y-0.5 ${isLightRow ? "border-slate-200" : "border-white/5"}`}>
+                                        <span className={`text-[9.5px] font-black uppercase tracking-wider block ${isLightRow ? "text-emerald-700" : "text-emerald-400"}`}>Itens ({order.itens.length}):</span>
+                                        {order.itens.map((it, iIdx) => (
+                                          <p key={iIdx} className={`text-[10.5px] ${isLightRow ? "text-slate-700" : "text-slate-300"}`}>
+                                            • <strong className={isLightRow ? "text-slate-900" : "text-white"}>{it.qtd || it.quantidade || 1}x {it.nome || it.produto || it.PRODUTO}</strong>
+                                          </p>
+                                        ))}
+                                      </div>
+                                    )}
                                     {order.laboratorio && (
                                       <div>
                                         <span className={`text-[10px] font-black uppercase tracking-wider block ${isLightRow ? "text-cyan-700" : "text-cyan-400/80"}`}>Laboratório</span>
@@ -6125,6 +6170,34 @@ const OSManagement = ({
                                       {order.dioptria || "Grau não informado"}
                                     </p>
                                   )}
+                                  {(order.odPertoEsf || order.oePertoEsf || order.odPertoCil || order.oePertoCil) && (
+                                    <div className={`text-[10px] font-mono p-1.5 rounded-lg border ${isLightRow ? "bg-amber-50 border-amber-200 text-amber-900" : "bg-amber-500/10 border-amber-500/20 text-amber-200"}`}>
+                                      <span className="font-black uppercase mr-1">Perto:</span>
+                                      OD {order.odPertoEsf || '—'}/{order.odPertoCil || '—'}{order.odPertoEixo ? ` x${order.odPertoEixo}°` : ''} · OE {order.oePertoEsf || '—'}/{order.oePertoCil || '—'}{order.oePertoEixo ? ` x${order.oePertoEixo}°` : ''}
+                                    </div>
+                                  )}
+                                  {(order.ponteAro || order.diagonalMaior || order.alturaVertical || order.ponte || order.aro) && (
+                                    <div className={`text-[9.5px] font-mono flex flex-wrap gap-1 ${isLightRow ? "text-sky-800" : "text-sky-300/90"}`}>
+                                      {order.ponteAro && <span className={`px-1.5 py-0.5 rounded border ${isLightRow ? "bg-sky-50 border-sky-200" : "bg-sky-500/10 border-sky-500/20"}`}>Ponte+Aro: {order.ponteAro}</span>}
+                                      {order.diagonalMaior && <span className={`px-1.5 py-0.5 rounded border ${isLightRow ? "bg-sky-50 border-sky-200" : "bg-sky-500/10 border-sky-500/20"}`}>Diag: {order.diagonalMaior}</span>}
+                                      {order.alturaVertical && <span className={`px-1.5 py-0.5 rounded border ${isLightRow ? "bg-sky-50 border-sky-200" : "bg-sky-500/10 border-sky-500/20"}`}>Alt.V: {order.alturaVertical}</span>}
+                                      {order.ponte && <span className={`px-1.5 py-0.5 rounded border ${isLightRow ? "bg-sky-50 border-sky-200" : "bg-sky-500/10 border-sky-500/20"}`}>Ponte: {order.ponte}</span>}
+                                      {order.aro && <span className={`px-1.5 py-0.5 rounded border ${isLightRow ? "bg-sky-50 border-sky-200" : "bg-sky-500/10 border-sky-500/20"}`}>Aro: {order.aro}</span>}
+                                    </div>
+                                  )}
+                                  {order.fotoReceita && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setAuditImagePreview({ title: `Receita Médica - OS #${order.osNumber}`, url: order.fotoReceita })}
+                                      className={`w-full px-2 py-1 rounded-lg border text-[10px] font-black uppercase flex items-center justify-center gap-1 transition-all ${
+                                        isLightRow
+                                          ? "bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-800"
+                                          : "bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/30 text-amber-300"
+                                      }`}
+                                    >
+                                      <Eye size={11} /> Ver Receita Anexada
+                                    </button>
+                                  )}
                                 </div>
 
                                 {/* Bloco 3: Datas & Prazos */}
@@ -6173,6 +6246,15 @@ const OSManagement = ({
                                       Retirou: {order.quemRetirou}
                                     </p>
                                   )}
+                                  {order.observacoes && (
+                                    <div className={`text-[10px] p-1.5 rounded-lg border ${isLightRow ? "text-slate-700 bg-slate-50 border-slate-200" : "text-slate-200 bg-white/[0.03] border-white/10"}`}>
+                                      <span className="font-black uppercase text-[9px] block opacity-70">Obs. da OS:</span>
+                                      {order.observacoes}
+                                    </div>
+                                  )}
+                                  {order.obsEntrega && (
+                                    <p className={`text-[10px] italic ${isLightRow ? "text-slate-600" : "text-slate-300"}`}>"{order.obsEntrega}"</p>
+                                  )}
                                 </div>
 
                                 {/* Bloco 4: Financeiro */}
@@ -6185,22 +6267,22 @@ const OSManagement = ({
                                     <span className={`font-black ${isLightRow ? "text-slate-900" : "text-white"}`}>R$ {formatMoney(order.valorTotal)}</span>
                                   </div>
                                   <div className="flex justify-between items-center gap-2">
-                                    <span className="text-slate-400">Sinal:</span>
-                                    <span className="text-emerald-400 font-bold">
+                                    <span className={isLightRow ? "text-slate-600" : "text-slate-400"}>Sinal:</span>
+                                    <span className={`font-bold ${isLightRow ? "text-emerald-700" : "text-emerald-400"}`}>
                                       R$ {formatMoney(order.valorEntrada)}
                                       {order.formaEntrada && parseCurrency(order.valorEntrada) > 0 ? ` (${order.formaEntrada})` : ''}
                                     </span>
                                   </div>
                                   <div className="flex justify-between items-center gap-2">
-                                    <span className="text-slate-400">Restante:</span>
-                                    <span className={parseCurrency(order.restante) > 0 ? "text-rose-400 font-black" : "text-emerald-400 font-bold"}>
+                                    <span className={isLightRow ? "text-slate-600" : "text-slate-400"}>Restante:</span>
+                                    <span className={parseCurrency(order.restante) > 0 ? (isLightRow ? "text-rose-600 font-black" : "text-rose-400 font-black") : (isLightRow ? "text-emerald-700 font-bold" : "text-emerald-400 font-bold")}>
                                       {parseCurrency(order.restante) > 0
                                         ? `R$ ${formatMoney(order.restante)}${order.formaRestante ? ` (${order.formaRestante})` : ''}`
                                         : "100% Quitado"}
                                     </span>
                                   </div>
                                   {order.formasPagamentoLimpa && (
-                                    <p className="text-[10px] text-slate-300 font-mono bg-black/40 p-1.5 rounded border border-white/5 truncate font-bold">
+                                    <p className={`text-[10px] font-mono p-1.5 rounded border truncate font-bold ${isLightRow ? "text-slate-800 bg-slate-100 border-slate-300" : "text-slate-300 bg-black/40 border-white/5"}`}>
                                       {order.formasPagamentoLimpa}
                                     </p>
                                   )}
@@ -6220,10 +6302,31 @@ const OSManagement = ({
           </div>
         )
       ) : (
-        <div className="glass-card p-16 text-center rounded-2xl">
-          <ClipboardList size={48} className="text-slate-600 mx-auto mb-4" />
-          <h3 className="text-xl font-bold text-white mb-2">Nenhuma Ordem de Serviço encontrada</h3>
-          <p className="text-slate-400 text-sm">Nenhuma OS corresponde aos filtros selecionados no momento.</p>
+        <div className="glass-card p-16 text-center rounded-2xl space-y-3">
+          <ClipboardList size={48} className="text-slate-600 mx-auto mb-2" />
+          <h3 className="text-xl font-bold text-white">Nenhuma Ordem de Serviço encontrada</h3>
+          <p className="text-slate-400 text-sm">
+            {allOrders.length > 0
+              ? `Existem ${allOrders.length} OS(s) cadastradas, mas nenhuma corresponde aos filtros ativos no momento.`
+              : 'Nenhuma OS foi localizada na base sincronizada até o momento.'}
+          </p>
+          {allOrders.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedUnit("ALL");
+                setSelectedStatusFilter("ALL");
+                setConfirmationFilter("ALL");
+                setDateFilterPreset("ALL");
+                setDateFilterStart("");
+                setDateFilterEnd("");
+                setSearch("");
+              }}
+              className="mt-2 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-pink-500 hover:bg-pink-400 text-white text-xs font-black transition-all shadow-lg shadow-pink-500/20"
+            >
+              Limpar Todos os Filtros ({allOrders.length} OSs)
+            </button>
+          )}
         </div>
       )}
 
@@ -6595,14 +6698,33 @@ const OSManagement = ({
             CLIENTE_ID: auditModalOrder.raw?.CLIENTE_ID
           })) || auditModalOrder.raw || {};
 
-        const hasResp = Boolean(
-          auditClient['Nome do Responsável'] || 
-          auditClient['nomeResponsavel'] || 
-          auditClient['Responsável'] || 
-          auditClient['RESPONSAVEL'] || 
-          auditModalOrder.raw?.['RESPONSAVEL'] || 
-          auditModalOrder.raw?.['NOME_RESPONSAVEL']
-        );
+        const resolvedAuditResp = resolveDistinctResponsible(auditModalOrder, auditClient);
+        const auditRespName = resolvedAuditResp.respName;
+        const auditRespCpf = resolvedAuditResp.respCpf;
+        const hasResp = Boolean(auditRespName);
+        const auditRespRg = auditClient['Responsável RG'] || auditClient['RESPONSAVEL_RG'] || auditClient['RG do Responsável'] || auditClient['RG Responsável'] || auditClient['rgResponsavel'] || auditModalOrder.raw?.['RESPONSAVEL_RG'] || auditModalOrder.raw?.['RG_RESPONSAVEL'] || '';
+        const auditRespParentesco = auditClient['Parentesco do Responsável'] || auditClient['Parentesco com o Responsável'] || auditClient['parentescoResponsavel'] || auditClient['RESPONSAVEL_PARENTESCO'] || auditModalOrder.raw?.['PARENTESCO_RESPONSAVEL'] || '';
+        const auditRespPhoneRaw = auditClient['Responsável WhatsApp'] || auditClient['RESPONSAVEL_WHATSAPP'] || auditClient['RESPONSAVEL_TELEFONE'] || auditClient['Telefone Responsável'] || auditClient['Telefone do Responsável'] || auditClient['telefoneResponsavel'] || auditClient['WhatsApp do Responsável'] || auditModalOrder.raw?.['TEL_RESPONSAVEL'] || auditModalOrder.raw?.['RESPONSAVEL_WHATSAPP'] || '';
+        const auditRespAddrParts = [
+          auditClient['Responsável Rua'] || auditClient['RESPONSAVEL_RUA'] || '',
+          auditClient['Responsável Número'] || auditClient['RESPONSAVEL_NUMERO'] ? `Nº ${auditClient['Responsável Número'] || auditClient['RESPONSAVEL_NUMERO']}` : '',
+          auditClient['Responsável Bairro'] || auditClient['RESPONSAVEL_BAIRRO'] || '',
+          auditClient['Responsável Cidade'] || auditClient['RESPONSAVEL_CIDADE'] || '',
+          auditClient['Responsável CEP'] || auditClient['RESPONSAVEL_CEP'] ? `CEP: ${auditClient['Responsável CEP'] || auditClient['RESPONSAVEL_CEP']}` : ''
+        ].filter(Boolean);
+        const auditRespAddress = auditClient['Endereço do Responsável'] || auditClient['enderecoResponsavel'] || auditRespAddrParts.join(' · ') || 'Mesmo endereço do titular';
+
+        const auditCliRua = auditClient['Endereço'] || auditClient['ENDEREÇO'] || auditClient['ENDERECO'] || auditClient['Rua'] || auditClient['RUA'] || auditClient['LOGRADOURO'] || '';
+        const auditCliNum = auditClient['Número'] || auditClient['NUMERO'] || auditClient['Numero'] || 'S/N';
+        const auditCliBairro = auditClient['Bairro'] || auditClient['BAIRRO'] || '';
+        const auditCliCidade = auditClient['Cidade'] || auditClient['CIDADE'] || '';
+        const auditCliCep = auditClient['CEP'] || auditClient['Cep'] || '';
+        const auditCliRef1Name = auditClient['Nome Referência 1'] || auditClient['Nome Referencia 1'] || auditClient['Nome Ref. 1'] || auditClient['NOME_REF_1'] || '';
+        const auditCliRef1Phone = auditClient['Telefone Referência 1'] || auditClient['Telefone Referencia 1'] || auditClient['Referência 1'] || auditClient['Ref. 1'] || auditClient['REF_1'] || auditClient['TELEFONE_REF_1'] || '';
+        const auditCliRef1Kin = auditClient['Parentesco Referência 1'] || auditClient['Parentesco Referencia 1'] || auditClient['Parentesco Ref. 1'] || auditClient['Parentesco 1'] || auditClient['PARENTESCO_1'] || '';
+        const auditCliRef2Name = auditClient['Nome Referência 2'] || auditClient['Nome Referencia 2'] || auditClient['Nome Ref. 2'] || auditClient['NOME_REF_2'] || '';
+        const auditCliRef2Phone = auditClient['Telefone Referência 2'] || auditClient['Telefone Referencia 2'] || auditClient['Referência 2'] || auditClient['Ref. 2'] || auditClient['REF_2'] || auditClient['TELEFONE_REF_2'] || '';
+        const auditCliRef2Kin = auditClient['Parentesco Referência 2'] || auditClient['Parentesco Referencia 2'] || auditClient['Parentesco Ref. 2'] || auditClient['Parentesco 2'] || auditClient['PARENTESCO_2'] || '';
 
         const docCliente = auditClient['Foto Documento Cliente'] || auditClient['fotoDocumentoCliente'] || auditModalOrder.raw?.['Foto Documento Cliente'] || auditModalOrder.raw?.['FOTO_DOCUMENTO_CLIENTE'] || '';
         const compCliente = auditClient['Foto Comprovante Residência Cliente'] || auditClient['fotoComprovanteResidenciaCliente'] || auditModalOrder.raw?.['Foto Comprovante Residência Cliente'] || auditModalOrder.raw?.['FOTO_COMPROVANTE_CLIENTE'] || '';
@@ -6620,7 +6742,7 @@ const OSManagement = ({
           '';
 
         const clientCleanPhone = String(auditClient['WhatsApp'] || auditClient['TELEFONE'] || auditModalOrder.clientPhone || '').replace(/\D/g, '');
-        const respCleanPhone = String(auditClient['Telefone do Responsável'] || auditClient['telefoneResponsavel'] || auditClient['WhatsApp do Responsável'] || auditModalOrder.raw?.['TEL_RESPONSAVEL'] || '').replace(/\D/g, '');
+        const respCleanPhone = String(auditRespPhoneRaw).replace(/\D/g, '');
 
         return (
           <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
@@ -6718,12 +6840,12 @@ const OSManagement = ({
                     <div className="pt-2 border-t border-white/5">
                       <span className="text-[10px] text-slate-400 uppercase font-bold block">Endereço Residencial:</span>
                       <p className="text-slate-300 leading-relaxed">
-                        {auditClient['Endereço'] || auditClient['Rua'] ? (
+                        {auditCliRua ? (
                           <>
-                            {auditClient['Endereço'] || auditClient['Rua']}, Nº {auditClient['Número'] || auditClient['Numero'] || 'S/N'}
-                            {auditClient['Bairro'] ? ` · ${auditClient['Bairro']}` : ''}
-                            {auditClient['Cidade'] ? ` · ${auditClient['Cidade']}` : ''}
-                            {auditClient['CEP'] ? ` · CEP: ${auditClient['CEP']}` : ''}
+                            {auditCliRua}, Nº {auditCliNum}
+                            {auditCliBairro ? ` · ${auditCliBairro}` : ''}
+                            {auditCliCidade ? ` · ${auditCliCidade}` : ''}
+                            {auditCliCep ? ` · CEP: ${auditCliCep}` : ''}
                             {auditClient['Complemento'] ? ` (${auditClient['Complemento']})` : ''}
                           </>
                         ) : (
@@ -6733,17 +6855,17 @@ const OSManagement = ({
                     </div>
 
                     {/* Referências do Titular */}
-                    {(auditClient['Nome Referência 1'] || auditClient['Nome Referencia 1'] || auditClient['Nome Referência 2'] || auditClient['Nome Referencia 2']) && (
+                    {(auditCliRef1Name || auditCliRef1Phone || auditCliRef2Name || auditCliRef2Phone) && (
                       <div className="pt-2 border-t border-white/5 space-y-1">
                         <span className="text-[10px] text-slate-400 uppercase font-bold block">Contatos de Referência:</span>
-                        {(auditClient['Nome Referência 1'] || auditClient['Nome Referencia 1']) && (
+                        {(auditCliRef1Name || auditCliRef1Phone) && (
                           <p className="text-slate-300 text-[11px]">
-                            1. <strong>{auditClient['Nome Referência 1'] || auditClient['Nome Referencia 1']}</strong> ({auditClient['Parentesco Referência 1'] || auditClient['Parentesco Referencia 1'] || 'Ref'}) - {auditClient['Telefone Referência 1'] || auditClient['Telefone Referencia 1'] || '—'}
+                            1. <strong>{auditCliRef1Name || 'Referência'}</strong> ({auditCliRef1Kin || 'Ref'}) - {auditCliRef1Phone || '—'}
                           </p>
                         )}
-                        {(auditClient['Nome Referência 2'] || auditClient['Nome Referencia 2']) && (
+                        {(auditCliRef2Name || auditCliRef2Phone) && (
                           <p className="text-slate-300 text-[11px]">
-                            2. <strong>{auditClient['Nome Referência 2'] || auditClient['Nome Referencia 2']}</strong> ({auditClient['Parentesco Referência 2'] || auditClient['Parentesco Referencia 2'] || 'Ref'}) - {auditClient['Telefone Referência 2'] || auditClient['Telefone Referencia 2'] || '—'}
+                            2. <strong>{auditCliRef2Name || 'Referência'}</strong> ({auditCliRef2Kin || 'Ref'}) - {auditCliRef2Phone || '—'}
                           </p>
                         )}
                       </div>
@@ -6776,7 +6898,7 @@ const OSManagement = ({
                       <div>
                         <span className="text-[10px] text-slate-400 uppercase font-bold block">Nome do Responsável:</span>
                         <span className="text-white font-black text-sm">
-                          {auditClient['Nome do Responsável'] || auditClient['nomeResponsavel'] || auditClient['Responsável'] || auditModalOrder.raw?.['RESPONSAVEL']}
+                          {auditRespName}
                         </span>
                       </div>
 
@@ -6784,13 +6906,13 @@ const OSManagement = ({
                         <div>
                           <span className="text-[10px] text-slate-400 uppercase font-bold block">CPF:</span>
                           <span className="text-slate-200 font-mono font-bold">
-                            {formatCPF_CNPJ(auditClient['CPF do Responsável'] || auditClient['cpfResponsavel'] || auditModalOrder.raw?.['CPF_RESPONSAVEL']) || '—'}
+                            {formatCPF_CNPJ(auditRespCpf) || '—'}
                           </span>
                         </div>
                         <div>
                           <span className="text-[10px] text-slate-400 uppercase font-bold block">RG:</span>
                           <span className="text-slate-200 font-mono">
-                            {auditClient['RG do Responsável'] || auditClient['rgResponsavel'] || auditModalOrder.raw?.['RG_RESPONSAVEL'] || '—'}
+                            {auditRespRg || '—'}
                           </span>
                         </div>
                       </div>
@@ -6799,7 +6921,7 @@ const OSManagement = ({
                         <div>
                           <span className="text-[10px] text-slate-400 uppercase font-bold block">Parentesco / Relação:</span>
                           <span className="text-slate-200 font-bold">
-                            {auditClient['Parentesco com o Responsável'] || auditClient['parentescoResponsavel'] || auditModalOrder.raw?.['PARENTESCO_RESPONSAVEL'] || '—'}
+                            {auditRespParentesco || '—'}
                           </span>
                         </div>
                         <div>
@@ -6812,7 +6934,7 @@ const OSManagement = ({
                               className="text-emerald-400 hover:text-emerald-300 font-bold flex items-center gap-1"
                             >
                               <MessageCircle size={12} />
-                              <span>{auditClient['Telefone do Responsável'] || auditClient['telefoneResponsavel'] || auditClient['WhatsApp do Responsável'] || auditModalOrder.raw?.['TEL_RESPONSAVEL']}</span>
+                              <span>{auditRespPhoneRaw}</span>
                             </a>
                           ) : (
                             <span className="text-slate-400">Não informado</span>
@@ -6827,11 +6949,11 @@ const OSManagement = ({
                         </span>
                         <SocialMediaButtons
                           client={{
-                            'Nome Completo': auditClient['Nome do Responsável'] || auditClient['Responsável'] || auditModalOrder.responsavelNome,
+                            'Nome Completo': auditRespName,
                             'Instagram': auditClient['Responsável Instagram'] || auditClient['RESPONSAVEL_INSTAGRAM'] || auditModalOrder.responsavelInstagram,
                             'Facebook': auditClient['Responsável Facebook'] || auditClient['RESPONSAVEL_FACEBOOK'] || auditModalOrder.responsavelFacebook,
                             'TikTok': auditClient['Responsável TikTok'] || auditClient['RESPONSAVEL_TIKTOK'] || auditModalOrder.responsavelTiktok,
-                            'WhatsApp': auditClient['Telefone do Responsável'] || auditClient['Responsável WhatsApp'] || auditClient['WhatsApp do Responsável']
+                            'WhatsApp': auditRespPhoneRaw
                           }}
                           variant="pills"
                         />
@@ -6840,7 +6962,7 @@ const OSManagement = ({
                       <div className="pt-2 border-t border-white/5">
                         <span className="text-[10px] text-slate-400 uppercase font-bold block">Endereço do Responsável:</span>
                         <p className="text-slate-300 leading-relaxed">
-                          {auditClient['Endereço do Responsável'] || auditClient['enderecoResponsavel'] || 'Mesmo endereço do titular'}
+                          {auditRespAddress}
                         </p>
                       </div>
                     </div>
