@@ -1458,8 +1458,9 @@ const POSRegister = ({
     const n = parseInt(installmentsCount, 10) || 1;
     const valorNumerico = Math.max(0, cleanVal(val));
     const isBoletoMethod = method === 'carne' || method === 'boleto';
-    const effectiveStage = isBoletoMethod ? 'restante' : (stageOverride || currentStage || 'entrada');
-    const stagePrefix = (!isBoletoMethod && effectiveStage === 'restante') ? '[Restante] ' : '';
+    const isCombinarMethod = method === 'combinar';
+    const effectiveStage = (isBoletoMethod || isCombinarMethod) ? 'restante' : (stageOverride || currentStage || 'entrada');
+    const stagePrefix = (!isBoletoMethod && !isCombinarMethod && effectiveStage === 'restante') ? '[Restante] ' : '';
 
     if (method === 'dinheiro') {
       const recebido = cleanVal(cashReceivedVal) || valorNumerico;
@@ -1512,6 +1513,8 @@ const POSRegister = ({
       }
       const vencsTexto = parcelasDetalhe.map(p => `${p.numero}ª ${p.vencimento}`).join(', ');
       texto = `📄 Boleto (${n}x de ${fmtMoeda(vParc)} | Venc: ${vencsTexto}): ${fmtMoeda(valorNumerico)}`;
+    } else if (method === 'combinar') {
+      texto = `🤝 A Combinar na Retirada (Restante): ${fmtMoeda(valorNumerico)}`;
     }
 
     const isBoletoPay = method === 'carne' || method === 'boleto';
@@ -1583,7 +1586,7 @@ const POSRegister = ({
     setPayments(prev => prev.map(p => {
       if (p.id !== id) return p;
       const mLower = String(p.metodo || '').toLowerCase();
-      if (mLower === 'carne' || mLower === 'boleto') return p;
+      if (mLower === 'carne' || mLower === 'boleto' || mLower === 'combinar') return p;
       const nextStage = p.stage === 'restante' ? 'entrada' : 'restante';
       const cleanTexto = String(p.texto || '').replace(/^\[Restante\]\s*/i, '');
       return {
@@ -1753,7 +1756,7 @@ const POSRegister = ({
       ? 0
       : effectivePayments.reduce((acc, p) => {
           const metodoLower = String(p.metodo || '').toLowerCase();
-          if (metodoLower === 'boleto' || metodoLower === 'carne' || metodoLower === 'cortesia' || metodoLower === 'voucher' || p.stage === 'restante') {
+          if (metodoLower === 'boleto' || metodoLower === 'carne' || metodoLower === 'combinar' || metodoLower === 'cortesia' || metodoLower === 'voucher' || p.stage === 'restante') {
             return acc;
           }
           return acc + (cleanVal(p.valor) || 0);
@@ -1781,20 +1784,21 @@ const POSRegister = ({
       if (ml === 'debito') return 'Cartão de Débito';
       if (ml === 'credito') return parcelas && parcelas.length > 1 ? `Cartão de Crédito (${parcelas.length}x)` : 'Cartão de Crédito';
       if (ml === 'carne' || ml === 'boleto') return parcelas && parcelas.length > 0 ? `Boleto (${parcelas.length}x)` : 'Boleto';
+      if (ml === 'combinar') return 'A Combinar na Retirada';
       return m;
     };
     const entradaMethodsList = (effectiveIsCortesia || effectiveIsVoucher100)
       ? []
       : [...new Set(
           effectivePayments
-            .filter(p => p.metodo !== 'carne' && p.metodo !== 'boleto' && p.metodo !== 'cortesia' && p.metodo !== 'voucher' && p.stage !== 'restante')
+            .filter(p => p.metodo !== 'carne' && p.metodo !== 'boleto' && p.metodo !== 'combinar' && p.metodo !== 'cortesia' && p.metodo !== 'voucher' && p.stage !== 'restante')
             .map(p => formatPOSMethodName(p.metodo, p.parcelas))
         )];
     const restanteMethodsList = (effectiveIsCortesia || effectiveIsVoucher100)
       ? []
       : [...new Set(
           effectivePayments
-            .filter(p => p.metodo === 'carne' || p.metodo === 'boleto' || p.stage === 'restante')
+            .filter(p => p.metodo === 'carne' || p.metodo === 'boleto' || p.metodo === 'combinar' || p.stage === 'restante')
             .map(p => formatPOSMethodName(p.metodo, p.parcelas))
         )];
     const derivedFormaEntrada = (effectiveIsCortesia || effectiveIsVoucher100) ? '' : entradaMethodsList.join(' + ');
@@ -5542,26 +5546,27 @@ const POSRegister = ({
               )}
 
               {/* SELEÇÃO DO MÉTODO DESTE LANÇAMENTO */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 sm:gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 sm:gap-2">
                 {[
                   { id: 'dinheiro', label: '💵 Dinheiro' },
                   { id: 'pix', label: '⚡ PIX' },
                   { id: 'debito', label: '💳 Débito' },
                   { id: 'credito', label: '💳 Crédito' },
-                  { id: 'carne', label: '📄 Boleto' }
+                  { id: 'carne', label: '📄 Boleto' },
+                  { id: 'combinar', label: '🤝 A Combinar' }
                 ].map(p => (
                   <button
                     key={p.id}
                     type="button"
                     onClick={() => {
                       setCurrentMethod(p.id);
-                      if (p.id === 'carne') {
+                      if (p.id === 'carne' || p.id === 'combinar') {
                         setCurrentStage('restante');
                       } else if (payments.length === 0) {
                         setCurrentStage('entrada');
                       }
                     }}
-                    className={`min-h-[42px] py-2 px-1 rounded-xl text-xs font-bold transition-all border flex items-center justify-center text-center ${
+                    className={`min-h-[42px] py-2 px-1 rounded-xl text-[11px] font-bold transition-all border flex items-center justify-center text-center leading-tight ${
                       currentMethod === p.id
                         ? 'bg-emerald-500 text-slate-950 border-emerald-400 font-black shadow-lg shadow-emerald-500/20'
                         : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
@@ -5572,8 +5577,8 @@ const POSRegister = ({
                 ))}
               </div>
 
-              {/* SELETOR DE DESTINO DO PAGAMENTO (ENTRADA vs RESTANTE) - BOLETO SEMPRE RESTANTE */}
-              {currentMethod !== 'carne' && (
+              {/* SELETOR DE DESTINO DO PAGAMENTO (ENTRADA vs RESTANTE) - BOLETO E A COMBINAR SEMPRE RESTANTE */}
+              {currentMethod !== 'carne' && currentMethod !== 'combinar' && (
                 <div className="flex items-center justify-between gap-2 bg-slate-950/90 border border-slate-800 rounded-xl p-1.5">
                   <span className="text-[10px] font-black uppercase text-slate-400 pl-1.5 shrink-0">Referente a:</span>
                   <div className="flex items-center gap-1 flex-1 justify-end">
@@ -5890,12 +5895,13 @@ const POSRegister = ({
                   </div>
                   {payments.map(p => {
                     const isBoletoItem = p.metodo === 'carne' || p.metodo === 'boleto';
-                    const isRestanteItem = isBoletoItem || p.stage === 'restante';
+                    const isCombinarItem = p.metodo === 'combinar';
+                    const isRestanteItem = isBoletoItem || isCombinarItem || p.stage === 'restante';
                     return (
                       <div key={p.id} className="p-2.5 bg-slate-950 rounded-xl border border-slate-800 flex justify-between items-center text-xs">
                         <div className="min-w-0 pr-2">
                           <div className="flex items-center gap-1.5">
-                            {!isBoletoItem ? (
+                            {!isBoletoItem && !isCombinarItem ? (
                               <button
                                 type="button"
                                 onClick={() => togglePaymentStage(p.id)}

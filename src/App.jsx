@@ -26,7 +26,8 @@ import {
 } from './components/BroadcastChatModal';
 import { isConfigured, db } from './firebase';
 import { 
-  subscribeToCollections, 
+  subscribeToCollections,
+  isSameClient, 
   saveDocument, 
   deleteDocument, 
   hashPassword, 

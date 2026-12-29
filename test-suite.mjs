@@ -14316,9 +14316,9 @@ async function runTests() {
       throw new Error(`resolveOSFinancials deveria zerar OS secundária unificada: ${JSON.stringify(finSecondary)}`);
     }
 
-    // 3. resolveOSFinancials não força restante=total quando não é boleto declarado e não apaga desconto
+    // 3. resolveOSFinancials não força restante=total quando não é boleto nem "A Combinar" e não apaga desconto
     const finNonBoleto = resolveOSFinancials(
-      { valorTotal: '300,00', valorEntrada: '', restante: '', formasPagamento: 'A Combinar' },
+      { valorTotal: '300,00', valorEntrada: '', restante: '', formasPagamento: 'Dinheiro' },
       {}
     );
     if (finNonBoleto.restante !== 0) {
@@ -14516,7 +14516,47 @@ async function runTests() {
     console.log('  ✅ Test 157 Passed: Visibilidade de OS para vendedores, blindagem JSON, unidades, aliases e contraste validados!\n');
   }
 
-  console.log('🎉 ALL 157 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 158: Botão "A Combinar na Retirada" no PDV (POSRegister.jsx) e Suporte em resolveOSFinancials ───
+  {
+    console.log('▶ Test 158: Botão "A Combinar na Retirada" no PDV e Tratamento em resolveOSFinancials');
+    const pos158 = fs.readFileSync(path.join(__dirname, 'src/components/POSRegister.jsx'), 'utf-8');
+    if (!pos158.includes("{ id: 'combinar', label: '🤝 A Combinar' }")) {
+      throw new Error('POSRegister.jsx deve exibir o botão "🤝 A Combinar" na frente de caixa');
+    }
+    if (!pos158.includes("🤝 A Combinar na Retirada (Restante):") || !pos158.includes("if (ml === 'combinar') return 'A Combinar na Retirada';")) {
+      throw new Error('POSRegister.jsx deve formatar e classificar pagamentos "combinar" como saldo restante');
+    }
+    if (!pos158.includes("currentMethod !== 'carne' && currentMethod !== 'combinar'")) {
+      throw new Error('POSRegister.jsx deve travar "combinar" sempre na etapa Restante');
+    }
+
+    const { resolveOSFinancials } = await import('./src/reparcelamentoUtils.js');
+    const finCombOnly = resolveOSFinancials(
+      { valorTotal: '400,00', valorEntrada: '', restante: '', formasPagamento: '🤝 A Combinar na Retirada (Restante): R$ 400,00' },
+      {}
+    );
+    if (finCombOnly.entrada !== 0 || finCombOnly.restante !== 400) {
+      throw new Error(`resolveOSFinancials deveria manter restante=400 e entrada=0 para A Combinar: ${JSON.stringify(finCombOnly)}`);
+    }
+    const finCombPartial = resolveOSFinancials(
+      { valorTotal: '500,00', valorEntrada: '150,00', restante: '', formasPagamento: 'PIX: R$ 150,00 + A Combinar na Retirada (Restante): R$ 350,00' },
+      {}
+    );
+    if (finCombPartial.entrada !== 150 || finCombPartial.restante !== 350) {
+      throw new Error(`resolveOSFinancials deveria calcular restante=350 em entrada+A Combinar: ${JSON.stringify(finCombPartial)}`);
+    }
+
+    const parserMod158 = await import('@babel/parser');
+    const parser158 = parserMod158.default || parserMod158;
+    for (const f of ['src/components/POSRegister.jsx', 'src/reparcelamentoUtils.js']) {
+      const ast = parser158.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') throw new Error(`Falha AST em ${f}`);
+    }
+
+    console.log('  ✅ Test 158 Passed: "A Combinar na Retirada" no PDV e resolveOSFinancials validados com sucesso!\n');
+  }
+
+  console.log('🎉 ALL 158 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

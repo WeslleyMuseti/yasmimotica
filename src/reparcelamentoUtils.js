@@ -230,8 +230,19 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
     ) || ''
   ).toLowerCase();
   const isBoletoDeclared = formasPgto.includes('boleto') || formasPgto.includes('carnê') || formasPgto.includes('carne');
+  const isCombinarDeclared = formasPgto.includes('combinar') || formasPgto.includes('na retirada');
   const isApenasBoleto =
     isBoletoDeclared &&
+    !formasPgto.includes('dinheiro') &&
+    !formasPgto.includes('pix') &&
+    !formasPgto.includes('débito') &&
+    !formasPgto.includes('debito') &&
+    !formasPgto.includes('crédito') &&
+    !formasPgto.includes('credito') &&
+    !formasPgto.includes('entrada') &&
+    !formasPgto.includes('sinal');
+  const isApenasCombinar =
+    isCombinarDeclared &&
     !formasPgto.includes('dinheiro') &&
     !formasPgto.includes('pix') &&
     !formasPgto.includes('débito') &&
@@ -350,7 +361,7 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
     if (totalNum > 0) {
       // Se não há restante nem entrada especificados:
       if (entradaNum <= 0 && restanteNum <= 0) {
-        if (isApenasBoleto || (isBoletoDeclared && parcelasSum >= totalNum - 0.05)) {
+        if (isApenasBoleto || isApenasCombinar || (isBoletoDeclared && parcelasSum >= totalNum - 0.05)) {
           restanteNum = totalNum;
           entradaNum = 0;
         } else {
@@ -362,7 +373,7 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
         // Se há entrada e não há restante:
         if (totalNum > entradaNum + 0.01) {
           // Se há parcelas ou é a prazo, o restante é a diferença
-          if (parcelasSum > 0 || formasPgto.includes('boleto') || formasPgto.includes('restante') || formasPgto.includes('prazo')) {
+          if (parcelasSum > 0 || formasPgto.includes('boleto') || formasPgto.includes('combinar') || formasPgto.includes('retirada') || formasPgto.includes('restante') || formasPgto.includes('prazo')) {
             restanteNum = Math.max(0, +(totalNum - entradaNum).toFixed(2));
           } else if (Math.abs(itensSum - entradaNum) < 0.05 && descontoTotalNum <= 0) {
             // Os itens somam o mesmo que a entrada: total é a entrada

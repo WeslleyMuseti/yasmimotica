@@ -16,7 +16,7 @@ import { PrintableLabelModal } from "./PrintableLabel";
 import EditOSModal from "./EditOSModal";
 import { compressAttachmentFile, MAX_PDF_RAW_BYTES, isPdfUploadFile } from "./DocumentAttachmentInput";
 import { estimateFirestoreDocBytes, FIRESTORE_SAFE_DOC_BYTES } from "../clientEditUtils";
-import { resolveOSFinancials, resolveDistinctResponsible, stripOSSubIndex, hasOSSubIndex } from "../reparcelamentoUtils";
+import { resolveOSFinancials, resolveDistinctResponsible, resolveOSUnit, stripOSSubIndex, hasOSSubIndex } from "../reparcelamentoUtils";
 import { isCashMovementMatchingOS, buildSyncedCashMovementFromSale } from "../cashShiftUtils";
 import { isSameClient, normalizeSearchText } from "../firebaseSync";
 import { findOSRelatedEntities, executeOSCascadeDeletion } from "../osDeletionUtils";
