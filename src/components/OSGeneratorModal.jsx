@@ -78,7 +78,8 @@ export const ensureBrDate = (dStr) => {
 
 const parseInitialPayments = (clientData, saleData = {}) => {
   if (!clientData && !saleData) return [];
-  const merged = { ...(saleData || {}), ...(clientData || {}) };
+  // Prioriza saleData (venda atual) sobre clientData (cadastro antigo)
+  const merged = { ...(clientData || {}), ...(saleData || {}) };
   let parcs = [];
   try {
     if (Array.isArray(merged['parcelas']) && merged['parcelas'].length > 0) {
@@ -88,6 +89,52 @@ const parseInitialPayments = (clientData, saleData = {}) => {
     }
   } catch (e) {}
 
+  // 1. Caminho preferencial e exato: lista estruturada pagamentosLista / payments vinda do PDV ou OS salva
+  let structured = merged.pagamentosLista || merged.payments;
+  if (typeof structured === 'string') {
+    try { structured = JSON.parse(structured); } catch { structured = []; }
+  }
+  if (Array.isArray(structured) && structured.length > 0) {
+    const out = [];
+    let attachedParcs = false;
+    structured.forEach((p, idx) => {
+      if (!p || typeof p !== 'object') return;
+      const rawM = String(p.method || p.metodo || p.forma || '').toLowerCase();
+      if (rawM.includes('cortesia') || rawM.includes('voucher')) return;
+      let method = 'Dinheiro';
+      if (rawM.includes('pix')) method = 'PIX';
+      else if (rawM.includes('deb') || rawM.includes('déb')) method = 'Débito';
+      else if (rawM.includes('cred') || rawM.includes('créd')) method = 'Crédito';
+      else if (rawM.includes('boleto') || rawM.includes('carne') || rawM.includes('carnê')) method = 'Boleto';
+      else if (rawM.includes('combinar') || rawM.includes('retirada')) method = 'A Combinar na Retirada';
+
+      const val = parseCurrency(p.valor ?? p.value ?? p.amount ?? 0);
+      const itemParcs = (Array.isArray(p.parcelas) && p.parcelas.length > 0)
+        ? p.parcelas
+        : (method === 'Boleto' && !attachedParcs && parcs.length > 0 ? parcs : []);
+      if (method === 'Boleto' && itemParcs.length > 0) attachedParcs = true;
+
+      const installments = parseInt(p.installments || (itemParcs.length > 0 ? itemParcs.length : 1), 10) || 1;
+      const stage = method === 'Boleto' ? 'restante' : (p.stage === 'restante' ? 'restante' : 'entrada');
+      out.push({
+        id: p.id || `init_pay_${Date.now()}_${idx}`,
+        method,
+        stage,
+        valor: val,
+        troco: parseCurrency(p.troco || 0),
+        valorRecebido: parseCurrency(p.valorRecebido || 0),
+        installments,
+        parcelas: method === 'Boleto' ? itemParcs : [],
+        boletoTitularTipo: p.boletoTitularTipo || undefined,
+        boletoPagadorNome: p.boletoPagadorNome || undefined,
+        boletoPagadorCpf: p.boletoPagadorCpf || undefined,
+        texto: p.texto || `${method}: R$ ${formatCurrency(val)}`
+      });
+    });
+    if (out.length > 0) return out;
+  }
+
+  // 2. Fallback para registros legados baseados apenas em texto (FORMAS_PAGAMENTO)
   const vFormas = merged['formasPagamento'] || merged['FORMAS_PAGAMENTO'] || merged['FORMA_PAGTO'] || merged['FORMA DE PAGAMENTO'] || merged['MEIO_PAGAMENTO'] || '';
   if (!vFormas && (!parcs || parcs.length === 0)) return [];
 
@@ -100,6 +147,7 @@ const parseInitialPayments = (clientData, saleData = {}) => {
   const clientEntradaVal = parseCurrency(merged['valorEntrada'] || merged['VALOR ENTRADA'] || merged['SINAL'] || 0);
   const clientRestanteVal = parseCurrency(merged['restante'] || merged['RESTANTE'] || 0);
   let accumulatedEntrada = 0;
+  let parcsAssignedInText = false;
 
   const parsed = [];
   if (lines.length === 0 && parcs && parcs.length > 0) {
@@ -133,11 +181,11 @@ const parseInitialPayments = (clientData, saleData = {}) => {
     if (matchTotal) {
       val = parseCurrency(matchTotal[1]);
     } else {
-      // Ignora sufixos entre parênteses como "(Recebido: R$ 200,00 | Troco: R$ 100,00)" para nunca pegar o Troco!
+      // Remove "(Recebido: ... | Troco: ...)" e pega o ÚLTIMO R$ restante (que é SEMPRE o total da linha, não o valor de 1 parcela!)
       const lineBeforeParen = line.split(/\(Recebido|\(Troco/i)[0] || line;
       const matchVal = [...lineBeforeParen.matchAll(/R\$\s*([\d.,]+)/gi)];
       if (matchVal.length > 0) {
-        val = parseCurrency(matchVal[0][1]);
+        val = parseCurrency(matchVal[matchVal.length - 1][1]);
       }
     }
 
@@ -155,13 +203,19 @@ const parseInitialPayments = (clientData, saleData = {}) => {
       accumulatedEntrada += numericVal;
     }
 
+    let lineParcs = [];
+    if (method === 'Boleto' && !parcsAssignedInText && parcs && parcs.length > 0) {
+      lineParcs = parcs;
+      parcsAssignedInText = true;
+    }
+
     parsed.push({
       id: `init_pay_${Date.now()}_${idx}`,
       method,
       stage,
       valor: numericVal,
       installments: n,
-      parcelas: method === 'Boleto' ? (parcs && parcs.length > 0 ? parcs : []) : [],
+      parcelas: lineParcs,
       texto: line
     });
   });
@@ -423,6 +477,19 @@ const OSGeneratorModal = ({
   const [osCustomDueDates, setOsCustomDueDates] = useState({});
   const [payments, setPayments] = useState([]);
 
+  const addCalendarMonthsLocal = (baseDateIso, offsetMonths) => {
+    const base = baseDateIso && /^\d{4}-\d{2}-\d{2}/.test(baseDateIso)
+      ? baseDateIso.slice(0, 10)
+      : getLocalDateIso();
+    const [yy, mm, dd] = base.split('-').map(Number);
+    const targetMonthIdx = (mm - 1) + offsetMonths;
+    const targetYear = yy + Math.floor(targetMonthIdx / 12);
+    const normalizedMonth = ((targetMonthIdx % 12) + 12) % 12;
+    const maxDayInMonth = new Date(targetYear, normalizedMonth + 1, 0).getDate();
+    const finalDay = Math.min(dd, maxDayInMonth);
+    return `${targetYear}-${String(normalizedMonth + 1).padStart(2, '0')}-${String(finalDay).padStart(2, '0')}`;
+  };
+
   const syncPaymentsToFormData = (payList, currentTotal) => {
     const total = currentTotal !== undefined ? parseCurrency(currentTotal) : parseCurrency(formData.valorTotal);
     const entradaPayments = payList.filter(p => p.method !== 'Boleto' && p.stage !== 'restante');
@@ -432,7 +499,8 @@ const OSGeneratorModal = ({
     const restanteFromList = restantePayments.reduce((sum, p) => sum + p.valor, 0);
     const allParcelas = payList.filter(p => p.method === 'Boleto').flatMap(p => p.parcelas || []);
     
-    const rest = restanteFromList > 0 ? restanteFromList : Math.max(0, total - entrada);
+    const missingAfterEntrada = Math.max(0, +(total - entrada).toFixed(2));
+    const rest = Math.max(restanteFromList, missingAfterEntrada);
     const cleanTexts = payList.map(p => p.texto.trim()).filter(Boolean);
     const textoFinal = cleanTexts.join('\n');
 
@@ -509,16 +577,14 @@ const OSGeneratorModal = ({
 
     if (payMethod === 'Boleto') {
       const parcVal = (v / n).toFixed(2).replace('.', ',');
-      const baseDate = payFirstDueDate ? new Date(payFirstDueDate + 'T12:00:00') : new Date();
+      const baseIso = payFirstDueDate && /^\d{4}-\d{2}-\d{2}/.test(payFirstDueDate) ? payFirstDueDate.slice(0, 10) : getLocalDateIso();
 
       for (let i = 1; i <= n; i++) {
         let calculatedDate = '';
         if (osCustomDueDates[i]) {
           calculatedDate = osCustomDueDates[i];
         } else {
-          const d = new Date(baseDate);
-          d.setDate(d.getDate() + 30 * (i - 1));
-          calculatedDate = getLocalDateIso(d);
+          calculatedDate = addCalendarMonthsLocal(baseIso, i - 1);
         }
 
         parcelasDetalhe.push({
@@ -653,6 +719,7 @@ const OSGeneratorModal = ({
   // 🛡️ Guarda de sessão aberta: inicializa a OS apenas UMA VEZ ao abrir o modal (ou trocar de cliente/venda),
   // impedindo que re-renders de sincronização em segundo plano (Firestore / outra loja / objeto inline) apaguem o que o operador está digitando!
   const initializedSessionKeyRef = useRef(null);
+  const voucherRemovedRef = useRef(false);
 
   // Inicialização quando clientData abre
   useEffect(() => {
@@ -671,44 +738,71 @@ const OSGeneratorModal = ({
       }
       initializedSessionKeyRef.current = sessionIdentityKey;
       setIsManualOSOverride(false);
-      const vTotal = clientData['valorTotal'] || 
-        (saleData?.['VALOR TOTAL'] ? String(saleData['VALOR TOTAL']) : '') || 
-        (saleData?.['VALOR DA VENDA'] ? String(saleData['VALOR DA VENDA']) : '') || 
-        (saleData?.valorTotal ? String(saleData.valorTotal) : '') || 
-        (clientData['VALOR TOTAL'] ? String(clientData['VALOR TOTAL']) : '') || 
-        (clientData['VALOR DA VENDA'] ? String(clientData['VALOR DA VENDA']) : '') || 
-        (clientData['VALOR DO ORÇAMENTO'] ? String(clientData['VALOR DO ORÇAMENTO']) : '') || '';
-      const vFormas = clientData['formasPagamento'] || clientData['FORMA_PAGTO'] || clientData['FORMA DE PAGAMENTO'] || saleData?.['FORMAS_PAGAMENTO'] || saleData?.['FORMA_PAGTO'] || saleData?.['formasPagamento'] || '';
+      // Prioriza saleData (venda atual) sobre clientData (cadastro antigo)
+      const pickFirstNonEmpty = (...vals) => {
+        for (const v of vals) {
+          if (v !== null && v !== undefined && String(v).trim() !== '') return v;
+        }
+        return '';
+      };
+      const vTotalRaw = pickFirstNonEmpty(
+        saleData?.['VALOR TOTAL'],
+        saleData?.['VALOR DA VENDA'],
+        saleData?.valorTotal,
+        clientData['valorTotal'],
+        clientData['VALOR TOTAL'],
+        clientData['VALOR DA VENDA'],
+        clientData['VALOR DO ORÇAMENTO']
+      );
+      const vTotal = vTotalRaw !== '' ? String(vTotalRaw) : '';
+      const vFormas = pickFirstNonEmpty(
+        saleData?.['FORMAS_PAGAMENTO'],
+        saleData?.['FORMA_PAGTO'],
+        saleData?.['formasPagamento'],
+        saleData?.['formaPagamento'],
+        clientData['formasPagamento'],
+        clientData['FORMA_PAGTO'],
+        clientData['FORMA DE PAGAMENTO']
+      );
       const isBoletoOrCarneInit = isBoletoOrCarneUtil(vFormas);
-      const vEntrada = clientData['valorEntrada'] !== undefined && clientData['valorEntrada'] !== '' 
-        ? clientData['valorEntrada'] 
-        : (saleData?.['VALOR ENTRADA'] !== undefined && saleData?.['VALOR ENTRADA'] !== '' 
-            ? saleData['VALOR ENTRADA'] 
-            : (saleData?.['SINAL'] !== undefined && saleData?.['SINAL'] !== '' 
-                ? saleData['SINAL'] 
-                : (isBoletoOrCarneInit ? '0,00' : (clientData['restante'] ? '0,00' : vTotal))));
+      const vEntradaRaw = pickFirstNonEmpty(
+        saleData?.['VALOR ENTRADA'],
+        saleData?.['valorEntrada'],
+        saleData?.['SINAL'],
+        clientData['valorEntrada'],
+        clientData['VALOR ENTRADA']
+      );
+      const vEntrada = vEntradaRaw !== ''
+        ? String(vEntradaRaw)
+        : (isBoletoOrCarneInit ? '0,00' : (pickFirstNonEmpty(saleData?.['RESTANTE'], clientData['restante']) ? '0,00' : vTotal));
       const isOrderZero = parseCurrency(vTotal) <= 0;
-      const vRestante = isOrderZero ? '0,00' : (clientData['restante'] !== undefined && clientData['restante'] !== '' 
-        ? clientData['restante'] 
-        : (saleData?.['RESTANTE'] !== undefined && saleData?.['RESTANTE'] !== '' 
-            ? saleData['RESTANTE'] 
-            : (saleData?.['restante'] !== undefined && saleData?.['restante'] !== '' 
-                ? saleData['restante'] 
-                : (isBoletoOrCarneInit ? vTotal : '0,00'))));
+      const vRestanteRaw = pickFirstNonEmpty(
+        saleData?.['RESTANTE'],
+        saleData?.['restante'],
+        clientData['restante'],
+        clientData['RESTANTE']
+      );
+      const vRestante = isOrderZero ? '0,00' : (vRestanteRaw !== '' ? String(vRestanteRaw) : (isBoletoOrCarneInit ? vTotal : '0,00'));
       const resolvedInitFin = resolveOSFinancials({
         valorTotal: vTotal,
         valorEntrada: vEntrada,
         restante: vRestante,
         formasPagamento: vFormas,
-        itens: clientData?.itens || saleData?.itens || []
-      }, clientData || saleData || {});
+        itens: saleData?.itens || clientData?.itens || [],
+        parcelas: saleData?.parcelas || clientData?.parcelas || [],
+        isCortesia: saleData?.isCortesia || saleData?.CORTESIA || false,
+        subtotal: saleData?.SUBTOTAL ?? saleData?.subtotal,
+        desconto: saleData?.DESCONTO ?? saleData?.desconto,
+        descontoVoucher: saleData?.DESCONTO_VOUCHER ?? saleData?.descontoVoucher,
+        voucher: saleData?.VOUCHER ?? saleData?.voucher
+      }, saleData || {});
 
       const finalInitTotal = resolvedInitFin.totalFmt;
       const finalInitEntrada = resolvedInitFin.entradaFmt;
       const finalInitRestante = resolvedInitFin.restanteFmt;
       // 🛡️ Ordem de Prioridade Soberana e Normalizada para a Loja/Unidade da OS (Cajati, Registro, Jacupiranga, Venda Externa):
       // Impede que Venda Externa seja sobrescrita por um fallback padrão 'Cajati' vindo do PDV ou cadastro.
-      const initRawItens = clientData.itens || clientData.cart || saleData?.itens || saleData?.cart || [];
+      const initRawItens = saleData?.itens || saleData?.cart || clientData.itens || clientData.cart || [];
       const hasExternalCartItem = Array.isArray(initRawItens) && initRawItens.some(it => isProductFromVendaExterna(it?.rawProduct || it));
       const saleExplicitCity = normalizeStoreCity(
         saleData?.['selectedCity'] || saleData?.['UNIDADE'] || saleData?.['LOJA'] || saleData?.['CIDADE'] || saleData?.cidade || saleData?.unidade,
@@ -725,8 +819,8 @@ const OSGeneratorModal = ({
       const propCity = normalizeStoreCity(propSelectedCity || initialCity, '');
       const targetCity =
         (hasExternalCartItem ? 'Venda Externa' : '') ||
-        propCity ||
         saleExplicitCity ||
+        propCity ||
         ((clientExplicitStore === 'Venda Externa' || clientCityStore === 'Venda Externa') ? 'Venda Externa' : '') ||
         userCity ||
         clientExplicitStore ||
@@ -740,8 +834,8 @@ const OSGeneratorModal = ({
       const derivedInitEntrada = [...new Set(initEntradaPay.map(p => formatMethodDisplayName(p.method, p.installments)).filter(Boolean))].join(' + ');
       const derivedInitRestante = [...new Set(initRestantePay.map(p => formatMethodDisplayName(p.method, p.installments)).filter(Boolean))].join(' + ');
 
-      const vFormaEntrada = clientData['formaPagamentoEntrada'] || clientData['FORMA_ENTRADA'] || saleData?.['FORMA_ENTRADA'] || derivedInitEntrada || '';
-      const rawFormaRestanteInit = clientData['formaPagamentoRestante'] || clientData['FORMA_RESTANTE'] || saleData?.['FORMA_RESTANTE'] || derivedInitRestante || (isBoletoOrCarneInit ? 'Boleto' : '');
+      const vFormaEntrada = pickFirstNonEmpty(saleData?.['FORMA_ENTRADA'], saleData?.['formaPagamentoEntrada'], derivedInitEntrada, clientData['formaPagamentoEntrada'], clientData['FORMA_ENTRADA']);
+      const rawFormaRestanteInit = pickFirstNonEmpty(saleData?.['FORMA_RESTANTE'], saleData?.['formaPagamentoRestante'], derivedInitRestante, clientData['formaPagamentoRestante'], clientData['FORMA_RESTANTE'], isBoletoOrCarneInit ? 'Boleto' : '');
       const cardMatchInit = String(rawFormaRestanteInit).match(/^Cartão de Crédito\s*\((\d+)x\)$/i);
       const boletoMatchInit = String(rawFormaRestanteInit).match(/^Boleto\s*\((\d+)x\)$/i);
       const vFormaRestante = cardMatchInit
@@ -750,9 +844,10 @@ const OSGeneratorModal = ({
         ? 'Boleto'
         : rawFormaRestanteInit;
       const vParcelasRestante = String(
+        saleData?.['PARCELAS_RESTANTE'] ||
+        saleData?.['parcelasRestante'] ||
         clientData['parcelasRestante'] ||
         clientData['PARCELAS_RESTANTE'] ||
-        saleData?.['PARCELAS_RESTANTE'] ||
         (cardMatchInit ? cardMatchInit[1] : (initRestantePay.length === 1 && initRestantePay[0].method === 'Crédito' ? initRestantePay[0].installments : '1')) ||
         '1'
       );
@@ -780,8 +875,8 @@ const OSGeneratorModal = ({
       const initialTitular = saleData?.['BOLETO_TITULAR_TIPO'] || saleData?.['boletoTitularTipo'] || clientData?.['BOLETO_TITULAR_TIPO'] || clientData?.['boletoTitularTipo'] || 'cliente';
       setBoletoTitularType(initialTitular);
 
-      // Detectar itens ópticos do carrinho para sugerir 1 ou múltiplas OS
-      const rawItens = clientData.itens || clientData.cart || saleData?.itens || saleData?.cart || [];
+      // Detectar itens ópticos do carrinho para sugerir 1 ou múltiplas OS (nunca promover acessórios/brindes/avulsos como óculos!)
+      const rawItens = saleData?.itens || saleData?.cart || clientData.itens || clientData.cart || [];
       const extractedFrames = [];
       const extractedFramesData = [];
       const extractedLenses = [];
@@ -789,18 +884,20 @@ const OSGeneratorModal = ({
       if (Array.isArray(rawItens) && rawItens.length > 0) {
         rawItens.forEach(item => {
           const qtd = Math.max(1, parseInt(item.qtd || 1, 10));
-          const t = item.type || '';
+          const t = String(item.type || item.tipo || '').toLowerCase().trim();
+          if (['acessorios', 'brindes', 'avulso', 'geral', 'servicos'].includes(t)) return;
           const sheet = item.rawProduct?.sheetName || item.sheetName || '';
           const name = String(item.nome || item.descricao || '');
 
-          const isLens = t === 'lentes' || item.rawProduct?._type === 'lentes' || sheet === 'CAD_LENTES' || (/lente/i.test(name) && !/armaç[aã]o/i.test(name));
-          const isFrame = !isLens && (t === 'armacoes' || item.rawProduct?._type === 'armacoes' || sheet === 'CAD_ARMACOES' || /armaç[aã]o/i.test(name));
+          const isLens = t === 'lentes' || item.rawProduct?._type === 'lentes' || sheet === 'CAD_LENTES' || (!t && /lente/i.test(name) && !/armaç[aã]o|spray|limpa|len[cç]o|flanela|estojo|cord[aã]o/i.test(name));
+          const isFrame = !isLens && (t === 'armacoes' || item.rawProduct?._type === 'armacoes' || sheet === 'CAD_ARMACOES' || (!t && /armaç[aã]o/i.test(name) && !/estojo|caixinha|limpa|spray|cord[aã]o/i.test(name)));
 
           for (let i = 0; i < qtd; i++) {
             if (isFrame) {
               extractedFrames.push(name || '');
               extractedFramesData.push({
                 nome: name,
+                preco: item.preco ?? item.valor ?? item.rawProduct?.PRECO_VENDA ?? '',
                 cor: item.cor || item.rawProduct?.COR || item.rawProduct?.Cor || '',
                 material: item.material || item.rawProduct?.MATERIAL || item.rawProduct?.Material || '',
                 referenciaSku: item.referenciaSku || item.rawProduct?.REFERENCIA_SKU || item.rawProduct?.CODIGO || item.ref || '',
@@ -811,6 +908,7 @@ const OSGeneratorModal = ({
               extractedLenses.push(name || '');
               extractedLensesData.push({
                 nome: name,
+                preco: item.preco ?? item.valor ?? item.rawProduct?.PRECO_VENDA ?? '',
                 material: item.material || item.rawProduct?.MATERIAL || item.rawProduct?.Material || '',
                 tratamento: item.tratamento || item.rawProduct?.TRATAMENTO || item.rawProduct?.Tratamento || '',
                 referenciaSku: item.referenciaSku || item.rawProduct?.REFERENCIA_SKU || item.rawProduct?.CODIGO || item.ref || '',
@@ -838,52 +936,54 @@ const OSGeneratorModal = ({
             ? (safeClient['Nome Completo'] || safeClient['CLIENTE'] || safeClient['Nome'] || '') 
             : (safeClient['nomePessoa'] || safeClient['PACIENTE'] || ''),
           numeroOS: osNum,
-          medico: clientData['medico'] || clientData['MEDICO'] || '',
+          medico: saleData?.MEDICO || saleData?.medico || clientData['medico'] || clientData['MEDICO'] || '',
           dataVenda: initialSaleDateIso,
-          dataEntrega: ensureIsoDate(clientData['dataEntrega'] || clientData['PREVISAO_ENTREGA'] || '') || clientData['dataEntrega'] || clientData['PREVISAO_ENTREGA'] || '',
-          laboratorio: clientData['LABORATORIO'] || clientData['laboratorio'] || '',
-          lente: extractedLenses[i] || (!hasCartItemsInit && i === 0 ? (clientData['Marca de Lente'] || clientData['Lente'] || clientData['lente'] || '') : ''),
-          armacao: extractedFrames[i] || (!hasCartItemsInit && i === 0 ? (clientData['Modelo de Armação'] || clientData['Armação'] || clientData['armacao'] || '') : ''),
-          cor: extractedFramesData[i]?.cor || (!hasCartItemsInit ? (clientData['COR'] || clientData['cor'] || '') : ''),
-          material: extractedLensesData[i]?.material || extractedFramesData[i]?.material || (!hasCartItemsInit ? (clientData['MATERIAL'] || clientData['material'] || '') : ''),
-          tratamento: extractedLensesData[i]?.tratamento || (!hasCartItemsInit ? (clientData['TRATAMENTO'] || clientData['tratamento'] || '') : ''),
-          referenciaSku: extractedFramesData[i]?.referenciaSku || extractedLensesData[i]?.referenciaSku || (!hasCartItemsInit ? (clientData['REFERENCIA_SKU'] || clientData['referenciaSku'] || '') : ''),
-          detalhes: [extractedFramesData[i]?.detalhes, extractedLensesData[i]?.detalhes, !hasCartItemsInit ? clientData['detalhes'] : '', !hasCartItemsInit ? clientData['DETALHES'] : ''].filter(Boolean).filter((v, idx, arr) => arr.indexOf(v) === idx).join(' | '),
-          odEsf: i === 0 ? (clientData['OD_ESF'] || clientData['odEsf'] || '') : '',
-          odCil: i === 0 ? (clientData['OD_CIL'] || clientData['odCil'] || '') : '',
-          odEixo: i === 0 ? (clientData['OD_EIXO'] || clientData['odEixo'] || '') : '',
-          odDnp: i === 0 ? (clientData['OD_DNP'] || clientData['odDnp'] || '') : '',
-          odAlt: i === 0 ? (clientData['OD_ALT'] || clientData['odAlt'] || '') : '',
-          odDp: i === 0 ? (clientData['OD_DP'] || clientData['odDp'] || '') : '',
-          odOpa: i === 0 ? (clientData['OD_OPA'] || clientData['odOpa'] || '') : '',
-          oeEsf: i === 0 ? (clientData['OE_ESF'] || clientData['oeEsf'] || '') : '',
-          oeCil: i === 0 ? (clientData['OE_CIL'] || clientData['oeCil'] || '') : '',
-          oeEixo: i === 0 ? (clientData['OE_EIXO'] || clientData['oeEixo'] || '') : '',
-          oeDnp: i === 0 ? (clientData['OE_DNP'] || clientData['oeDnp'] || '') : '',
-          oeAlt: i === 0 ? (clientData['OE_ALT'] || clientData['oeAlt'] || '') : '',
-          oeDp: i === 0 ? (clientData['OE_DP'] || clientData['oeDp'] || '') : '',
-          oeOpa: i === 0 ? (clientData['OE_OPA'] || clientData['oeOpa'] || '') : '',
-          odPertoEsf: i === 0 ? (clientData['OD_PERTO_ESF'] || clientData['odPertoEsf'] || '') : '',
-          odPertoCil: i === 0 ? (clientData['OD_PERTO_CIL'] || clientData['odPertoCil'] || '') : '',
-          odPertoEixo: i === 0 ? (clientData['OD_PERTO_EIXO'] || clientData['odPertoEixo'] || '') : '',
-          odPertoDnp: i === 0 ? (clientData['OD_PERTO_DNP'] || clientData['odPertoDnp'] || '') : '',
-          odPertoAlt: i === 0 ? (clientData['OD_PERTO_ALT'] || clientData['odPertoAlt'] || '') : '',
-          odPertoDp: i === 0 ? (clientData['OD_PERTO_DP'] || clientData['odPertoDp'] || '') : '',
-          odPertoOpa: i === 0 ? (clientData['OD_PERTO_OPA'] || clientData['odPertoOpa'] || '') : '',
-          oePertoEsf: i === 0 ? (clientData['OE_PERTO_ESF'] || clientData['oePertoEsf'] || '') : '',
-          oePertoCil: i === 0 ? (clientData['OE_PERTO_CIL'] || clientData['oePertoCil'] || '') : '',
-          oePertoEixo: i === 0 ? (clientData['OE_PERTO_EIXO'] || clientData['oePertoEixo'] || '') : '',
-          oePertoDnp: i === 0 ? (clientData['OE_PERTO_DNP'] || clientData['oePertoDnp'] || '') : '',
-          oePertoAlt: i === 0 ? (clientData['OE_PERTO_ALT'] || clientData['oePertoAlt'] || '') : '',
-          oePertoDp: i === 0 ? (clientData['OE_PERTO_DP'] || clientData['oePertoDp'] || '') : '',
-          oePertoOpa: i === 0 ? (clientData['OE_PERTO_OPA'] || clientData['oePertoOpa'] || '') : '',
-          adicao: i === 0 ? (clientData['ADICAO'] || clientData['adicao'] || '') : '',
-          ponteAro: i === 0 ? (clientData['PONTE_ARO'] || clientData['ponteAro'] || '') : '',
-          diagonalMaior: i === 0 ? (clientData['DIAGONAL_MAIOR'] || clientData['diagonalMaior'] || '') : '',
-          alturaVertical: i === 0 ? (clientData['ALTURA_VERTICAL'] || clientData['alturaVertical'] || '') : '',
-          ponte: i === 0 ? (clientData['PONTE'] || clientData['ponte'] || '') : '',
-          aro: i === 0 ? (clientData['ARO'] || clientData['aro'] || '') : '',
-          observacoes: i === 0 ? (clientData['observacoes'] || clientData['OBSERVACOES'] || '') : '',
+          dataEntrega: ensureIsoDate(saleData?.PREVISAO_ENTREGA || saleData?.DATA_ENTREGA || clientData['dataEntrega'] || clientData['PREVISAO_ENTREGA'] || '') || saleData?.PREVISAO_ENTREGA || clientData['dataEntrega'] || clientData['PREVISAO_ENTREGA'] || '',
+          laboratorio: saleData?.LABORATORIO || saleData?.laboratorio || clientData['LABORATORIO'] || clientData['laboratorio'] || '',
+          lente: extractedLenses[i] || (!hasCartItemsInit && i === 0 ? (saleData?.LENTE || clientData['Marca de Lente'] || clientData['Lente'] || clientData['lente'] || '') : ''),
+          armacao: extractedFrames[i] || (!hasCartItemsInit && i === 0 ? (saleData?.['ARMAÇÃO'] || clientData['Modelo de Armação'] || clientData['Armação'] || clientData['armacao'] || '') : ''),
+          valorArmacao: extractedFramesData[i]?.preco ? formatCurrency(extractedFramesData[i].preco) : '',
+          valorLente: extractedLensesData[i]?.preco ? formatCurrency(extractedLensesData[i].preco) : '',
+          cor: extractedFramesData[i]?.cor || (!hasCartItemsInit ? (saleData?.COR || saleData?.cor || clientData['COR'] || clientData['cor'] || '') : ''),
+          material: extractedLensesData[i]?.material || extractedFramesData[i]?.material || (!hasCartItemsInit ? (saleData?.MATERIAL || saleData?.material || clientData['MATERIAL'] || clientData['material'] || '') : ''),
+          tratamento: extractedLensesData[i]?.tratamento || (!hasCartItemsInit ? (saleData?.TRATAMENTO || saleData?.tratamento || clientData['TRATAMENTO'] || clientData['tratamento'] || '') : ''),
+          referenciaSku: extractedFramesData[i]?.referenciaSku || extractedLensesData[i]?.referenciaSku || (!hasCartItemsInit ? (saleData?.REFERENCIA_SKU || saleData?.referenciaSku || clientData['REFERENCIA_SKU'] || clientData['referenciaSku'] || '') : ''),
+          detalhes: [extractedFramesData[i]?.detalhes, extractedLensesData[i]?.detalhes, !hasCartItemsInit ? (saleData?.DETALHES || saleData?.detalhes || clientData['detalhes'] || clientData['DETALHES']) : ''].filter(Boolean).filter((v, idx, arr) => arr.indexOf(v) === idx).join(' | '),
+          odEsf: i === 0 ? (saleData?.OD_ESF || saleData?.odEsf || clientData['OD_ESF'] || clientData['odEsf'] || '') : '',
+          odCil: i === 0 ? (saleData?.OD_CIL || saleData?.odCil || clientData['OD_CIL'] || clientData['odCil'] || '') : '',
+          odEixo: i === 0 ? (saleData?.OD_EIXO || saleData?.odEixo || clientData['OD_EIXO'] || clientData['odEixo'] || '') : '',
+          odDnp: i === 0 ? (saleData?.OD_DNP || saleData?.odDnp || clientData['OD_DNP'] || clientData['odDnp'] || '') : '',
+          odAlt: i === 0 ? (saleData?.OD_ALT || saleData?.odAlt || clientData['OD_ALT'] || clientData['odAlt'] || '') : '',
+          odDp: i === 0 ? (saleData?.OD_DP || saleData?.odDp || clientData['OD_DP'] || clientData['odDp'] || '') : '',
+          odOpa: i === 0 ? (saleData?.OD_OPA || saleData?.odOpa || clientData['OD_OPA'] || clientData['odOpa'] || '') : '',
+          oeEsf: i === 0 ? (saleData?.OE_ESF || saleData?.oeEsf || clientData['OE_ESF'] || clientData['oeEsf'] || '') : '',
+          oeCil: i === 0 ? (saleData?.OE_CIL || saleData?.oeCil || clientData['OE_CIL'] || clientData['oeCil'] || '') : '',
+          oeEixo: i === 0 ? (saleData?.OE_EIXO || saleData?.oeEixo || clientData['OE_EIXO'] || clientData['oeEixo'] || '') : '',
+          oeDnp: i === 0 ? (saleData?.OE_DNP || saleData?.oeDnp || clientData['OE_DNP'] || clientData['oeDnp'] || '') : '',
+          oeAlt: i === 0 ? (saleData?.OE_ALT || saleData?.oeAlt || clientData['OE_ALT'] || clientData['oeAlt'] || '') : '',
+          oeDp: i === 0 ? (saleData?.OE_DP || saleData?.oeDp || clientData['OE_DP'] || clientData['oeDp'] || '') : '',
+          oeOpa: i === 0 ? (saleData?.OE_OPA || saleData?.oeOpa || clientData['OE_OPA'] || clientData['oeOpa'] || '') : '',
+          odPertoEsf: i === 0 ? (saleData?.OD_PERTO_ESF || saleData?.odPertoEsf || clientData['OD_PERTO_ESF'] || clientData['odPertoEsf'] || '') : '',
+          odPertoCil: i === 0 ? (saleData?.OD_PERTO_CIL || saleData?.odPertoCil || clientData['OD_PERTO_CIL'] || clientData['odPertoCil'] || '') : '',
+          odPertoEixo: i === 0 ? (saleData?.OD_PERTO_EIXO || saleData?.odPertoEixo || clientData['OD_PERTO_EIXO'] || clientData['odPertoEixo'] || '') : '',
+          odPertoDnp: i === 0 ? (saleData?.OD_PERTO_DNP || saleData?.odPertoDnp || clientData['OD_PERTO_DNP'] || clientData['odPertoDnp'] || '') : '',
+          odPertoAlt: i === 0 ? (saleData?.OD_PERTO_ALT || saleData?.odPertoAlt || clientData['OD_PERTO_ALT'] || clientData['odPertoAlt'] || '') : '',
+          odPertoDp: i === 0 ? (saleData?.OD_PERTO_DP || saleData?.odPertoDp || clientData['OD_PERTO_DP'] || clientData['odPertoDp'] || '') : '',
+          odPertoOpa: i === 0 ? (saleData?.OD_PERTO_OPA || saleData?.odPertoOpa || clientData['OD_PERTO_OPA'] || clientData['odPertoOpa'] || '') : '',
+          oePertoEsf: i === 0 ? (saleData?.OE_PERTO_ESF || saleData?.oePertoEsf || clientData['OE_PERTO_ESF'] || clientData['oePertoEsf'] || '') : '',
+          oePertoCil: i === 0 ? (saleData?.OE_PERTO_CIL || saleData?.oePertoCil || clientData['OE_PERTO_CIL'] || clientData['oePertoCil'] || '') : '',
+          oePertoEixo: i === 0 ? (saleData?.OE_PERTO_EIXO || saleData?.oePertoEixo || clientData['OE_PERTO_EIXO'] || clientData['oePertoEixo'] || '') : '',
+          oePertoDnp: i === 0 ? (saleData?.OE_PERTO_DNP || saleData?.oePertoDnp || clientData['OE_PERTO_DNP'] || clientData['oePertoDnp'] || '') : '',
+          oePertoAlt: i === 0 ? (saleData?.OE_PERTO_ALT || saleData?.oePertoAlt || clientData['OE_PERTO_ALT'] || clientData['oePertoAlt'] || '') : '',
+          oePertoDp: i === 0 ? (saleData?.OE_PERTO_DP || saleData?.oePertoDp || clientData['OE_PERTO_DP'] || clientData['oePertoDp'] || '') : '',
+          oePertoOpa: i === 0 ? (saleData?.OE_PERTO_OPA || saleData?.oePertoOpa || clientData['OE_PERTO_OPA'] || clientData['oePertoOpa'] || '') : '',
+          adicao: i === 0 ? (saleData?.ADICAO || saleData?.adicao || clientData['ADICAO'] || clientData['adicao'] || '') : '',
+          ponteAro: i === 0 ? (saleData?.PONTE_ARO || saleData?.ponteAro || clientData['PONTE_ARO'] || clientData['ponteAro'] || '') : '',
+          diagonalMaior: i === 0 ? (saleData?.DIAGONAL_MAIOR || saleData?.diagonalMaior || clientData['DIAGONAL_MAIOR'] || clientData['diagonalMaior'] || '') : '',
+          alturaVertical: i === 0 ? (saleData?.ALTURA_VERTICAL || saleData?.alturaVertical || clientData['ALTURA_VERTICAL'] || clientData['alturaVertical'] || '') : '',
+          ponte: i === 0 ? (saleData?.PONTE || saleData?.ponte || clientData['PONTE'] || clientData['ponte'] || '') : '',
+          aro: i === 0 ? (saleData?.ARO || saleData?.aro || clientData['ARO'] || clientData['aro'] || '') : '',
+          observacoes: i === 0 ? (saleData?.OBSERVACOES || saleData?.observacoes || clientData['observacoes'] || clientData['OBSERVACOES'] || '') : '',
           fotoReceita: i === 0 ? (saleData?.['RECEITA_FOTO'] || saleData?.['FOTO_RECEITA'] || saleData?.['Foto da Receita'] || saleData?.fotoReceita || clientData?.['Foto da Receita'] || clientData?.['RECEITA_FOTO'] || clientData?.['FOTO_RECEITA'] || clientData?.fotoReceita || '') : '',
           selectedCity: targetCity,
           unidade: targetCity,
@@ -895,20 +995,20 @@ const OSGeneratorModal = ({
       setActiveTabIndex(0);
 
       const initialIsCortesia = Boolean(
-        clientData?.isCortesia === true || clientData?.CORTESIA === true ||
         saleData?.isCortesia === true || saleData?.CORTESIA === true ||
+        clientData?.isCortesia === true || clientData?.CORTESIA === true ||
         String(vFormas || '').toLowerCase().includes('cortesia')
       );
       const initialSubtotal = parseCurrency(
-        clientData?.['SUBTOTAL'] ?? clientData?.subtotal ?? saleData?.['SUBTOTAL'] ?? saleData?.subtotal ?? 0
+        saleData?.['SUBTOTAL'] ?? saleData?.subtotal ?? clientData?.['SUBTOTAL'] ?? clientData?.subtotal ?? 0
       );
       const initialDesconto = parseCurrency(
-        clientData?.['DESCONTO'] ?? clientData?.desconto ?? saleData?.['DESCONTO'] ?? saleData?.desconto ?? 0
+        saleData?.['DESCONTO'] ?? saleData?.desconto ?? clientData?.['DESCONTO'] ?? clientData?.desconto ?? 0
       );
       const initialDescontoPct = parseCurrency(
-        clientData?.['DESCONTO_PERCENTUAL'] ?? clientData?.descontoPercentual ?? saleData?.['DESCONTO_PERCENTUAL'] ?? saleData?.descontoPercentual ?? 0
+        saleData?.['DESCONTO_PERCENTUAL'] ?? saleData?.descontoPercentual ?? clientData?.['DESCONTO_PERCENTUAL'] ?? clientData?.descontoPercentual ?? 0
       );
-      const initialTipoDesconto = clientData?.['TIPO_DESCONTO'] || clientData?.tipo_desconto || saleData?.['TIPO_DESCONTO'] || saleData?.descontoTipo || (initialIsCortesia ? 'CORTESIA' : '');
+      const initialTipoDesconto = saleData?.['TIPO_DESCONTO'] || saleData?.descontoTipo || saleData?.tipo_desconto || clientData?.['TIPO_DESCONTO'] || clientData?.tipo_desconto || (initialIsCortesia ? 'CORTESIA' : '');
 
       const initialHasPriorTotal = initialIsCortesia || parseCurrency(vTotal) > 0;
       setIsManualTotal(initialHasPriorTotal);
@@ -1026,37 +1126,45 @@ const OSGeneratorModal = ({
         descontoTipo: initialTipoDesconto,
         isCortesia: resolvedFinEff.isCortesia || initialIsCortesia,
         CORTESIA: resolvedFinEff.isCortesia || initialIsCortesia,
-        observacoes: clientData['observacoes'] || clientData['OBSERVACOES'] || '',
+        observacoes: saleData?.OBSERVACOES || saleData?.observacoes || clientData['observacoes'] || clientData['OBSERVACOES'] || '',
         parcelas: (() => {
-          if (Array.isArray(clientData['parcelas']) && clientData['parcelas'].length > 0) return clientData['parcelas'];
-          if (clientData['PARCELAS_JSON']) {
-            if (typeof clientData['PARCELAS_JSON'] === 'string') {
-              try { return JSON.parse(clientData['PARCELAS_JSON']); } catch {}
-            } else if (Array.isArray(clientData['PARCELAS_JSON'])) {
-              return clientData['PARCELAS_JSON'];
+          const tryParseParcs = (src) => {
+            if (!src) return [];
+            if (Array.isArray(src['parcelas']) && src['parcelas'].length > 0) return src['parcelas'];
+            if (src['PARCELAS_JSON']) {
+              if (typeof src['PARCELAS_JSON'] === 'string') {
+                try { const p = JSON.parse(src['PARCELAS_JSON']); if (Array.isArray(p)) return p; } catch {}
+              } else if (Array.isArray(src['PARCELAS_JSON'])) {
+                return src['PARCELAS_JSON'];
+              }
             }
-          }
-          return [];
+            return [];
+          };
+          const saleParcs = tryParseParcs(saleData);
+          if (saleParcs.length > 0) return saleParcs;
+          return tryParseParcs(clientData);
         })(),
         responsavel: respN,
         rg: clientData['RG'] || clientData['rg'] || '',
-        laboratorio: clientData['LABORATORIO'] || clientData['laboratorio'] || '',
-        voucher: clientData['voucher'] || clientData['VOUCHER'] || saleData?.['VOUCHER'] || saleData?.voucher || '',
-        descontoVoucher: clientData['descontoVoucher'] || clientData['DESCONTO_VOUCHER'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
+        laboratorio: saleData?.LABORATORIO || saleData?.laboratorio || clientData['LABORATORIO'] || clientData['laboratorio'] || '',
+        voucher: saleData?.['VOUCHER'] ?? saleData?.voucher ?? clientData['voucher'] ?? clientData['VOUCHER'] ?? '',
+        descontoVoucher: saleData?.['DESCONTO_VOUCHER'] ?? saleData?.descontoVoucher ?? clientData['descontoVoucher'] ?? clientData['DESCONTO_VOUCHER'] ?? '',
         numeroOS: nextBase
       }));
 
-      const existingVoucher = clientData['voucher'] || clientData['VOUCHER'] || saleData?.['VOUCHER'] || saleData?.voucher || '';
-      const existingDesc = parseCurrency(clientData['descontoVoucher'] || clientData['DESCONTO_VOUCHER'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || 0);
+      const existingVoucher = String(saleData?.['VOUCHER'] ?? saleData?.voucher ?? clientData['voucher'] ?? clientData['VOUCHER'] ?? '').trim();
+      const existingDesc = parseCurrency(saleData?.['DESCONTO_VOUCHER'] ?? saleData?.descontoVoucher ?? clientData['descontoVoucher'] ?? clientData['DESCONTO_VOUCHER'] ?? 0);
       if (existingVoucher) {
         setAppliedVoucherInfo({
           code: existingVoucher,
+          baseCode: existingVoucher.replace(/-[0-9]+$/, ''),
           discountAmount: existingDesc,
           label: existingDesc > 0 ? `-R$ ${formatCurrency(existingDesc)}` : 'Aplicado'
         });
       } else {
         setAppliedVoucherInfo(null);
       }
+      voucherRemovedRef.current = false;
       setVoucherCodeInput('');
       setVoucherError('');
     }
@@ -1245,22 +1353,39 @@ const OSGeneratorModal = ({
 
   const currentOS = osList[activeTabIndex] || osList[0] || {};
 
+  const matchCatalogName = (item, target) => {
+    const t = String(target || '').trim().toLowerCase();
+    if (!t) return false;
+    const candidates = [
+      `${item.MARCA || item.marca || ''} ${item.MODELO || item.modelo || ''}`.trim(),
+      item.NOME || item.nome || '',
+      item.PRODUTO || item.produto || '',
+      item.LENTE || item.lente || ''
+    ].map(s => String(s || '').trim().toLowerCase()).filter(Boolean);
+    return candidates.includes(t);
+  };
+
   // Manipulador de campos para a OS ativa
   const handleCurrentOSChange = (field, value) => {
     let extraFields = {};
     if (field === 'armacao') {
-      const selected = filteredArmacoes.find(a => `${a.MARCA || a.marca || ''} ${a.MODELO || a.modelo || ''}`.trim() === value);
+      const selected = filteredArmacoes.find(a => matchCatalogName(a, value));
       if (selected) {
         if (selected.COR || selected.Cor) extraFields.cor = selected.COR || selected.Cor;
         if (selected.MATERIAL || selected.Material) extraFields.material = selected.MATERIAL || selected.Material;
         if (selected.REFERENCIA_SKU || selected.CODIGO) extraFields.referenciaSku = selected.REFERENCIA_SKU || selected.CODIGO;
+        const pArm = parseCurrency(selected.PRECO_VENDA ?? selected.VALOR ?? selected.preco ?? 0);
+        if (pArm > 0) extraFields.valorArmacao = formatCurrency(pArm);
       }
     } else if (field === 'lente') {
-      const selected = filteredLentes.find(l => `${l.MARCA || l.marca || ''} ${l.MODELO || l.modelo || ''}`.trim() === value);
+      const selected = filteredLentes.find(l => matchCatalogName(l, value));
       if (selected) {
         if (selected.TRATAMENTO || selected.Tratamento) extraFields.tratamento = selected.TRATAMENTO || selected.Tratamento;
-        if (selected.MATERIAL || selected.Material) extraFields.material = selected.MATERIAL || selected.Material;
-        if (selected.REFERENCIA_SKU || selected.CODIGO) extraFields.referenciaSku = selected.REFERENCIA_SKU || selected.CODIGO;
+        const curOs = osList[activeTabIndex] || {};
+        if (!curOs.material && (selected.MATERIAL || selected.Material)) extraFields.material = selected.MATERIAL || selected.Material;
+        if (!curOs.referenciaSku && (selected.REFERENCIA_SKU || selected.CODIGO)) extraFields.referenciaSku = selected.REFERENCIA_SKU || selected.CODIGO;
+        const pLen = parseCurrency(selected.PRECO_VENDA ?? selected.VALOR ?? selected.preco ?? 0);
+        if (pLen > 0) extraFields.valorLente = formatCurrency(pLen);
       }
     }
 
@@ -1451,16 +1576,22 @@ const OSGeneratorModal = ({
 
     if (nextCortesia || calc.effectiveIsCortesia) {
       setPayments([]);
+      setAppliedVoucherInfo(null);
+      voucherRemovedRef.current = true;
       setFormData(prev => ({
         ...prev,
         subtotal: calc.subtotal,
         SUBTOTAL: calc.subtotal,
-        desconto: calc.discountAmount,
-        DESCONTO: calc.discountAmount,
+        desconto: calc.subtotal > 0 ? calc.subtotal : calc.discountAmount,
+        DESCONTO: calc.subtotal > 0 ? calc.subtotal : calc.discountAmount,
         descontoPercentual: 100,
         DESCONTO_PERCENTUAL: 100,
         descontoTipo: 'CORTESIA',
         TIPO_DESCONTO: 'CORTESIA',
+        voucher: '',
+        VOUCHER: '',
+        descontoVoucher: 0,
+        DESCONTO_VOUCHER: 0,
         isCortesia: true,
         CORTESIA: true,
         valorTotal: '0,00',
@@ -1475,6 +1606,11 @@ const OSGeneratorModal = ({
       const curEntrada = parseCurrency(formData.valorEntrada) || 0;
       const nextEntrada = Math.min(curEntrada, calc.totalFinal);
       const nextRest = Math.max(0, +(calc.totalFinal - nextEntrada).toFixed(2));
+      const sumExistingPays = payments.reduce((s, p) => s + (parseCurrency(p.valor) || 0), 0);
+      const shouldResetPays = sumExistingPays > calc.totalFinal + 0.01;
+      if (shouldResetPays) {
+        setPayments([]);
+      }
       setFormData(prev => ({
         ...prev,
         subtotal: calc.subtotal,
@@ -1488,9 +1624,10 @@ const OSGeneratorModal = ({
         isCortesia: false,
         CORTESIA: false,
         valorTotal: formatCurrency(calc.totalFinal),
-        valorEntrada: formatCurrency(nextEntrada),
-        restante: formatCurrency(nextRest),
-        formasPagamento: /cortesia/i.test(String(prev.formasPagamento || '')) ? '' : prev.formasPagamento
+        valorEntrada: shouldResetPays ? '0,00' : formatCurrency(nextEntrada),
+        restante: shouldResetPays ? formatCurrency(calc.totalFinal) : formatCurrency(nextRest),
+        formasPagamento: (shouldResetPays || /cortesia/i.test(String(prev.formasPagamento || ''))) ? '' : prev.formasPagamento,
+        ...(shouldResetPays ? { parcelas: [], formaPagamentoEntrada: '', formaPagamentoRestante: '' } : {})
       }));
     }
   };
@@ -1566,14 +1703,18 @@ const OSGeneratorModal = ({
 
     if (isFullVoucherCover) {
       setPayments([]);
+    } else if (payments.reduce((s, p) => s + (parseCurrency(p.valor) || 0), 0) > newTotal + 0.01) {
+      setPayments([]);
     }
 
+    voucherRemovedRef.current = false;
     setFormData(prev => ({
       ...prev,
       voucher: seqCode,
-      subtotal: curTotal > 0 ? formatCurrency(curTotal) : prev.subtotal,
+      VOUCHER: seqCode,
+      subtotal: curTotal > 0 ? curTotal : prev.subtotal,
       SUBTOTAL: curTotal > 0 ? curTotal : prev.SUBTOTAL,
-      descontoVoucher: formatCurrency(descAmount),
+      descontoVoucher: descAmount,
       DESCONTO_VOUCHER: descAmount,
       valorTotal: formatCurrency(newTotal),
       valorEntrada: isFullVoucherCover ? '0,00' : formatCurrency(entrada),
@@ -1598,11 +1739,13 @@ const OSGeneratorModal = ({
     const entrada = parseCurrency(formData.valorEntrada) || 0;
     const restoredRest = Math.max(0, restoredTotal - entrada);
 
+    voucherRemovedRef.current = true;
     setAppliedVoucherInfo(null);
     setFormData(prev => ({
       ...prev,
       voucher: '',
-      descontoVoucher: '0,00',
+      VOUCHER: '',
+      descontoVoucher: 0,
       DESCONTO_VOUCHER: 0,
       valorTotal: formatCurrency(restoredTotal),
       restante: formatCurrency(restoredRest),
@@ -1709,9 +1852,26 @@ const OSGeneratorModal = ({
       forma: formatMethodDisplayName(p.method, p.installments),
       stage: p.stage || (p.method === 'Boleto' ? 'restante' : 'entrada'),
       valor: Number((parseCurrency(p.valor) || 0).toFixed(2)),
+      troco: Number((parseCurrency(p.troco) || 0).toFixed(2)),
+      valorRecebido: Number((parseCurrency(p.valorRecebido) || 0).toFixed(2)),
       installments: p.installments || 1,
+      parcelas: p.method === 'Boleto' ? (p.parcelas || []) : [],
+      ...(p.boletoTitularTipo ? { boletoTitularTipo: p.boletoTitularTipo } : {}),
+      ...(p.boletoPagadorNome ? { boletoPagadorNome: p.boletoPagadorNome } : {}),
+      ...(p.boletoPagadorCpf ? { boletoPagadorCpf: p.boletoPagadorCpf } : {}),
       texto: p.texto || ''
     }));
+    const hasAnyBoletoSave = finalParcelas.length > 0 || structuredPayments.some(p => p.metodo === 'carne' || p.method === 'Boleto') || /boleto|carn[eê]/i.test(String(finalFormaRestante || finalFormas || ''));
+    const effectiveVoucherCode = voucherRemovedRef.current || osIsCortesia
+      ? ''
+      : (formData.voucher !== undefined ? String(formData.voucher || '').trim() : String(saleData?.['VOUCHER'] || saleData?.voucher || '').trim());
+    const effectiveVoucherDescNum = voucherRemovedRef.current || osIsCortesia
+      ? 0
+      : parseCurrency(formData.DESCONTO_VOUCHER ?? formData.descontoVoucher ?? 0);
+    const effectiveSubtotalNum = parseCurrency(formData.SUBTOTAL ?? formData.subtotal ?? 0);
+    const effectiveDescontoNum = parseCurrency(formData.DESCONTO ?? formData.desconto ?? 0);
+    const effectiveDescontoPctNum = parseCurrency(formData.DESCONTO_PERCENTUAL ?? formData.descontoPercentual ?? 0);
+    const effectiveTipoDesc = (osIsCortesia || formData.isCortesia) ? 'CORTESIA' : (formData.descontoTipo || formData.TIPO_DESCONTO || '');
 
     // Alerta de crédito ao vendedor caso o Responsável Legal possua duplicatas/parcelas em aberto ou vencidas
     if (responsavelDebtCheck && responsavelDebtCheck.isInadimplente) {
@@ -1753,7 +1913,25 @@ const OSGeneratorModal = ({
       const activeOS = osList[0] || {};
       const titularNome = safeClient['Nome Completo'] || safeClient['CLIENTE'] || safeClient['Nome'] || '';
       const finalNomePessoa = activeOS.nomePessoa || formData.nomePessoa || titularNome;
-      const resolvedSingleFin = resolveOSFinancials({ ...formData, ...activeOS }, safeClient);
+      const finInputSingle = {
+        ...formData,
+        ...activeOS,
+        valorTotal: formData.valorTotal,
+        'VALOR TOTAL': formData.valorTotal,
+        valorEntrada: formData.valorEntrada,
+        'VALOR ENTRADA': formData.valorEntrada,
+        restante: formData.restante,
+        'RESTANTE': formData.restante,
+        formasPagamento: finalFormas,
+        isCortesia: Boolean(osIsCortesia || formData.isCortesia),
+        CORTESIA: Boolean(osIsCortesia || formData.isCortesia),
+        subtotal: effectiveSubtotalNum,
+        desconto: effectiveDescontoNum,
+        descontoVoucher: effectiveVoucherDescNum,
+        voucher: effectiveVoucherCode,
+        parcelas: finalParcelas.length > 0 ? finalParcelas : (formData.parcelas || [])
+      };
+      const resolvedSingleFin = resolveOSFinancials(finInputSingle, saleData || {});
       const safeSingleNumeroOS = enforceCityOSPrefix(
         activeOS.numeroOS || formData.numeroOS || baseOSNumber,
         effectiveSaveCity,
@@ -1769,24 +1947,26 @@ const OSGeneratorModal = ({
         'VALOR TOTAL': resolvedSingleFin.totalFmt,
         'VALOR ENTRADA': resolvedSingleFin.entradaFmt,
         'RESTANTE': resolvedSingleFin.restanteFmt,
-        cor: activeOS.cor || formData.cor || '',
-        material: activeOS.material || formData.material || '',
-        tratamento: activeOS.tratamento || formData.tratamento || '',
-        referenciaSku: activeOS.referenciaSku || formData.referenciaSku || '',
-        detalhes: activeOS.detalhes || formData.detalhes || '',
-        COR: activeOS.cor || formData.cor || '',
-        MATERIAL: activeOS.material || formData.material || '',
-        TRATAMENTO: activeOS.tratamento || formData.tratamento || '',
-        REFERENCIA_SKU: activeOS.referenciaSku || formData.referenciaSku || '',
-        DETALHES: activeOS.detalhes || formData.detalhes || '',
-        boletoTitularTipo: boletoTitularType,
-        BOLETO_TITULAR_TIPO: boletoTitularType,
-        boletoPagadorNome: titularPagadorName,
-        BOLETO_PAGADOR_NOME: titularPagadorName,
-        boletoPagadorCpf: titularPagadorCpf,
-        BOLETO_PAGADOR_CPF: titularPagadorCpf,
-        TITULAR_BOLETO: isRespTitular ? 'Responsável' : 'Cliente',
-        titularBoleto: isRespTitular ? 'Responsável' : 'Cliente',
+        cor: activeOS.cor ?? formData.cor ?? '',
+        material: activeOS.material ?? formData.material ?? '',
+        tratamento: activeOS.tratamento ?? formData.tratamento ?? '',
+        referenciaSku: activeOS.referenciaSku ?? formData.referenciaSku ?? '',
+        detalhes: activeOS.detalhes ?? formData.detalhes ?? '',
+        COR: activeOS.cor ?? formData.cor ?? '',
+        MATERIAL: activeOS.material ?? formData.material ?? '',
+        TRATAMENTO: activeOS.tratamento ?? formData.tratamento ?? '',
+        REFERENCIA_SKU: activeOS.referenciaSku ?? formData.referenciaSku ?? '',
+        DETALHES: activeOS.detalhes ?? formData.detalhes ?? '',
+        valorArmacao: activeOS.valorArmacao || '',
+        valorLente: activeOS.valorLente || '',
+        boletoTitularTipo: hasAnyBoletoSave ? boletoTitularType : '',
+        BOLETO_TITULAR_TIPO: hasAnyBoletoSave ? boletoTitularType : '',
+        boletoPagadorNome: hasAnyBoletoSave ? titularPagadorName : '',
+        BOLETO_PAGADOR_NOME: hasAnyBoletoSave ? titularPagadorName : '',
+        boletoPagadorCpf: hasAnyBoletoSave ? titularPagadorCpf : '',
+        BOLETO_PAGADOR_CPF: hasAnyBoletoSave ? titularPagadorCpf : '',
+        TITULAR_BOLETO: hasAnyBoletoSave ? (isRespTitular ? 'Responsável' : 'Cliente') : '',
+        titularBoleto: hasAnyBoletoSave ? (isRespTitular ? 'Responsável' : 'Cliente') : '',
         nomePessoa: finalNomePessoa,
         PACIENTE: finalNomePessoa,
         NOME_BENEFICIARIO: finalNomePessoa,
@@ -1852,17 +2032,20 @@ const OSGeneratorModal = ({
         LOJA: effectiveSaveCity,
         UNIDADE: effectiveSaveCity,
         laboratorio: activeOS.laboratorio || formData.laboratorio || '',
-        voucher: activeOS.voucher || formData.voucher || safeClient['VOUCHER'] || safeClient['voucher'] || saleData?.['VOUCHER'] || saleData?.voucher || '',
-        descontoVoucher: activeOS.descontoVoucher || formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
-        VOUCHER: activeOS.voucher || formData.voucher || safeClient['VOUCHER'] || safeClient['voucher'] || saleData?.['VOUCHER'] || saleData?.voucher || '',
-        DESCONTO_VOUCHER: activeOS.descontoVoucher || formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
-        subtotal: formData.subtotal ?? 0,
-        SUBTOTAL: formData.subtotal ?? 0,
-        desconto: formData.desconto ?? 0,
-        DESCONTO: formData.desconto ?? 0,
-        descontoPercentual: formData.descontoPercentual ?? 0,
-        DESCONTO_PERCENTUAL: formData.descontoPercentual ?? 0,
-        TIPO_DESCONTO: formData.descontoTipo || '',
+        voucher: effectiveVoucherCode,
+        descontoVoucher: effectiveVoucherDescNum,
+        VOUCHER: effectiveVoucherCode,
+        DESCONTO_VOUCHER: effectiveVoucherDescNum,
+        voucherRemoved: voucherRemovedRef.current,
+        subtotal: effectiveSubtotalNum,
+        SUBTOTAL: effectiveSubtotalNum,
+        desconto: effectiveDescontoNum,
+        DESCONTO: effectiveDescontoNum,
+        descontoPercentual: effectiveDescontoPctNum,
+        DESCONTO_PERCENTUAL: effectiveDescontoPctNum,
+        descontoTipo: effectiveTipoDesc,
+        tipo_desconto: effectiveTipoDesc,
+        TIPO_DESCONTO: effectiveTipoDesc,
         isCortesia: Boolean(osIsCortesia || formData.isCortesia),
         CORTESIA: Boolean(osIsCortesia || formData.isCortesia),
         fotoReceita: '',
@@ -1873,7 +2056,17 @@ const OSGeneratorModal = ({
       onSaveAndPrint(singleData);
     } else {
       const titularNome = safeClient['Nome Completo'] || safeClient['CLIENTE'] || safeClient['Nome'] || '';
-      const resolvedMultiFin = resolveOSFinancials(formData, safeClient);
+      const resolvedMultiFin = resolveOSFinancials({
+        ...formData,
+        formasPagamento: finalFormas,
+        isCortesia: Boolean(osIsCortesia || formData.isCortesia),
+        CORTESIA: Boolean(osIsCortesia || formData.isCortesia),
+        subtotal: effectiveSubtotalNum,
+        desconto: effectiveDescontoNum,
+        descontoVoucher: effectiveVoucherDescNum,
+        voucher: effectiveVoucherCode,
+        parcelas: finalParcelas.length > 0 ? finalParcelas : (formData.parcelas || [])
+      }, saleData || {});
       const safeMultiBaseOS = stripOSSubIndex(
         enforceCityOSPrefix(
           stripOSSubIndex(baseOSNumber || osList[0]?.numeroOS),
@@ -1920,17 +2113,20 @@ const OSGeneratorModal = ({
         'VALOR TOTAL': resolvedMultiFin.totalFmt,
         'VALOR ENTRADA': resolvedMultiFin.entradaFmt,
         'RESTANTE': resolvedMultiFin.restanteFmt,
-        voucher: formData.voucher || safeClient['VOUCHER'] || safeClient['voucher'] || saleData?.['VOUCHER'] || saleData?.voucher || '',
-        descontoVoucher: formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
-        VOUCHER: formData.voucher || safeClient['VOUCHER'] || safeClient['voucher'] || saleData?.['VOUCHER'] || saleData?.voucher || '',
-        DESCONTO_VOUCHER: formData.descontoVoucher || safeClient['DESCONTO_VOUCHER'] || safeClient['descontoVoucher'] || saleData?.['DESCONTO_VOUCHER'] || saleData?.descontoVoucher || '',
-        subtotal: formData.subtotal ?? 0,
-        SUBTOTAL: formData.subtotal ?? 0,
-        desconto: formData.desconto ?? 0,
-        DESCONTO: formData.desconto ?? 0,
-        descontoPercentual: formData.descontoPercentual ?? 0,
-        DESCONTO_PERCENTUAL: formData.descontoPercentual ?? 0,
-        TIPO_DESCONTO: formData.descontoTipo || '',
+        voucher: effectiveVoucherCode,
+        descontoVoucher: effectiveVoucherDescNum,
+        VOUCHER: effectiveVoucherCode,
+        DESCONTO_VOUCHER: effectiveVoucherDescNum,
+        voucherRemoved: voucherRemovedRef.current,
+        subtotal: effectiveSubtotalNum,
+        SUBTOTAL: effectiveSubtotalNum,
+        desconto: effectiveDescontoNum,
+        DESCONTO: effectiveDescontoNum,
+        descontoPercentual: effectiveDescontoPctNum,
+        DESCONTO_PERCENTUAL: effectiveDescontoPctNum,
+        descontoTipo: effectiveTipoDesc,
+        tipo_desconto: effectiveTipoDesc,
+        TIPO_DESCONTO: effectiveTipoDesc,
         isCortesia: Boolean(osIsCortesia || formData.isCortesia),
         CORTESIA: Boolean(osIsCortesia || formData.isCortesia),
         RESPONSAVEL_LEGAL: effectiveRespName,
@@ -1946,14 +2142,14 @@ const OSGeneratorModal = ({
         responsavelCpf: effectiveRespCpf,
         RESPONSAVEL_LEGAL_INADIMPLENTE: !!responsavelDebtCheck?.isInadimplente,
         RESPONSAVEL_LEGAL_DEBITO: responsavelDebtCheck?.totalAberto || 0,
-        boletoTitularTipo: boletoTitularType,
-        BOLETO_TITULAR_TIPO: boletoTitularType,
-        boletoPagadorNome: titularPagadorName,
-        BOLETO_PAGADOR_NOME: titularPagadorName,
-        boletoPagadorCpf: titularPagadorCpf,
-        BOLETO_PAGADOR_CPF: titularPagadorCpf,
-        TITULAR_BOLETO: isRespTitular ? 'Responsável' : 'Cliente',
-        titularBoleto: isRespTitular ? 'Responsável' : 'Cliente',
+        boletoTitularTipo: hasAnyBoletoSave ? boletoTitularType : '',
+        BOLETO_TITULAR_TIPO: hasAnyBoletoSave ? boletoTitularType : '',
+        boletoPagadorNome: hasAnyBoletoSave ? titularPagadorName : '',
+        BOLETO_PAGADOR_NOME: hasAnyBoletoSave ? titularPagadorName : '',
+        boletoPagadorCpf: hasAnyBoletoSave ? titularPagadorCpf : '',
+        BOLETO_PAGADOR_CPF: hasAnyBoletoSave ? titularPagadorCpf : '',
+        TITULAR_BOLETO: hasAnyBoletoSave ? (isRespTitular ? 'Responsável' : 'Cliente') : '',
+        titularBoleto: hasAnyBoletoSave ? (isRespTitular ? 'Responsável' : 'Cliente') : '',
         orders: osList.map((item, idx) => {
           const itemDataVendaIso = item.dataVenda || finalDataVendaIso;
           const itemDataVendaBr = ensureBrDate(itemDataVendaIso);
@@ -1980,14 +2176,19 @@ const OSGeneratorModal = ({
             TRATAMENTO: item.tratamento || formData.tratamento || '',
             REFERENCIA_SKU: item.referenciaSku || formData.referenciaSku || '',
             DETALHES: item.detalhes || formData.detalhes || '',
-            boletoTitularTipo: boletoTitularType,
-            BOLETO_TITULAR_TIPO: boletoTitularType,
-            boletoPagadorNome: titularPagadorName,
-            BOLETO_PAGADOR_NOME: titularPagadorName,
-            boletoPagadorCpf: titularPagadorCpf,
-            BOLETO_PAGADOR_CPF: titularPagadorCpf,
-            TITULAR_BOLETO: isRespTitular ? 'Responsável' : 'Cliente',
-            titularBoleto: isRespTitular ? 'Responsável' : 'Cliente',
+            isCortesia: idx === 0 ? Boolean(osIsCortesia || formData.isCortesia) : false,
+            CORTESIA: idx === 0 ? Boolean(osIsCortesia || formData.isCortesia) : false,
+            TIPO_DESCONTO: idx === 0 ? effectiveTipoDesc : '',
+            descontoTipo: idx === 0 ? effectiveTipoDesc : '',
+            tipo_desconto: idx === 0 ? effectiveTipoDesc : '',
+            boletoTitularTipo: (idx === 0 && hasAnyBoletoSave) ? boletoTitularType : '',
+            BOLETO_TITULAR_TIPO: (idx === 0 && hasAnyBoletoSave) ? boletoTitularType : '',
+            boletoPagadorNome: (idx === 0 && hasAnyBoletoSave) ? titularPagadorName : '',
+            BOLETO_PAGADOR_NOME: (idx === 0 && hasAnyBoletoSave) ? titularPagadorName : '',
+            boletoPagadorCpf: (idx === 0 && hasAnyBoletoSave) ? titularPagadorCpf : '',
+            BOLETO_PAGADOR_CPF: (idx === 0 && hasAnyBoletoSave) ? titularPagadorCpf : '',
+            TITULAR_BOLETO: (idx === 0 && hasAnyBoletoSave) ? (isRespTitular ? 'Responsável' : 'Cliente') : '',
+            titularBoleto: (idx === 0 && hasAnyBoletoSave) ? (isRespTitular ? 'Responsável' : 'Cliente') : '',
             nomePessoa: finalBeneficiario,
             PACIENTE: finalBeneficiario,
             NOME_BENEFICIARIO: finalBeneficiario,
@@ -2068,7 +2269,7 @@ const OSGeneratorModal = ({
             PARCELAS_JSON: idx === 0 ? JSON.stringify(finalParcelas.length > 0 ? finalParcelas : (formData.parcelas || [])) : '[]',
             laboratorio: item.laboratorio || '',
             fotoReceita: '',
-            RECEITA_FOTO: item.fotoReceita || osList[0]?.fotoReceita || formData.fotoReceita || '',
+            RECEITA_FOTO: item.fotoReceita || (idx === 0 ? (osList[0]?.fotoReceita || formData.fotoReceita || '') : ''),
             FOTO_RECEITA: '',
             'Foto da Receita': ''
           };
@@ -3554,10 +3755,8 @@ const OSGeneratorModal = ({
                         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 pt-1 max-h-40 overflow-y-auto">
                           {Array.from({ length: parseInt(payInstallments, 10) }).map((_, i) => {
                             const num = i + 1;
-                            const baseD = payFirstDueDate ? new Date(payFirstDueDate + 'T12:00:00') : new Date();
-                            const calcD = new Date(baseD);
-                            calcD.setDate(calcD.getDate() + 30 * (num - 1));
-                            const defaultIso = calcD.toISOString().split('T')[0];
+                            const baseIsoUi = payFirstDueDate && /^\d{4}-\d{2}-\d{2}/.test(payFirstDueDate) ? payFirstDueDate.slice(0, 10) : getLocalDateIso();
+                            const defaultIso = addCalendarMonthsLocal(baseIsoUi, num - 1);
                             const currentVal = osCustomDueDates[num] || defaultIso;
 
                             return (

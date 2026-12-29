@@ -2637,116 +2637,142 @@ const ClientProfileModal = ({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      const resolvedCompFin = resolveOSFinancials(compra, currentClient);
-                                      const compFormas = compra['FORMAS_PAGAMENTO'] || compra['MEIO_PAGAMENTO'] || compra['FORMA DE PAGAMENTO'] || '';
-                                      const compTotal = resolvedCompFin.totalFmt;
-                                      const compEntrada = resolvedCompFin.entradaFmt;
-                                      const compRestante = resolvedCompFin.restanteFmt;
-                                      let parsedParcelas = [];
-                                      if (Array.isArray(compra.parcelas)) {
-                                        parsedParcelas = compra.parcelas;
-                                      } else if (compra['PARCELAS_JSON']) {
-                                        try {
-                                          parsedParcelas = typeof compra['PARCELAS_JSON'] === 'string'
-                                            ? JSON.parse(compra['PARCELAS_JSON'])
-                                            : compra['PARCELAS_JSON'];
-                                        } catch (_) {
-                                          parsedParcelas = [];
+                                      const mapCompraToPrintOS = (row, idx = 0, totalCount = 1) => {
+                                        const resolvedRowFin = resolveOSFinancials(row, currentClient);
+                                        const rowFormas = row['FORMAS_PAGAMENTO'] || row['FORMA_PAGTO'] || row['MEIO_PAGAMENTO'] || row['FORMA DE PAGAMENTO'] || '';
+                                        let rowParcelas = [];
+                                        if (Array.isArray(row.parcelas)) {
+                                          rowParcelas = row.parcelas;
+                                        } else if (row['PARCELAS_JSON']) {
+                                          try {
+                                            rowParcelas = typeof row['PARCELAS_JSON'] === 'string' ? JSON.parse(row['PARCELAS_JSON']) : row['PARCELAS_JSON'];
+                                          } catch (_) { rowParcelas = []; }
                                         }
+                                        let rowItens = [];
+                                        try {
+                                          if (Array.isArray(row.itens)) rowItens = row.itens;
+                                          else if (row.ITENS_JSON) rowItens = typeof row.ITENS_JSON === 'string' ? JSON.parse(row.ITENS_JSON) : row.ITENS_JSON;
+                                        } catch (_) { rowItens = []; }
+                                        const rowResp = resolveDistinctResponsible(row, currentClient);
+                                        const rowOSNum = row['OS DA VENDA'] || row['OS'] || row['VENDA_OS'] || '';
+                                        const isPrimaryRow = idx === 0 && (totalCount === 1 || Number(row.osIndex) === 1 || /-\s*1$/.test(String(rowOSNum)));
+                                        const rowIsSecondary = !isPrimaryRow && Boolean(
+                                          row.isSecondaryOS ||
+                                          (totalCount > 1 && idx > 0) ||
+                                          (!resolvedRowFin.isCortesia && (row.FINANCEIRO_UNIFICADO || row.financeiroUnificado) && String(resolvedRowFin.totalFmt || '').trim() === '0,00')
+                                        );
+                                        const rowUnit = resolveOSUnit(row, currentClient);
+                                        return {
+                                          ...row,
+                                          raw: row,
+                                          numeroOS: rowOSNum,
+                                          selectedCity: rowUnit,
+                                          unidade: rowUnit,
+                                          medico: row['MEDICO'] || '',
+                                          lente: row['LENTE'] || '',
+                                          armacao: row['ARMAÇÃO'] || '',
+                                          valorTotal: rowIsSecondary ? '0,00' : resolvedRowFin.totalFmt,
+                                          valorEntrada: rowIsSecondary ? '0,00' : resolvedRowFin.entradaFmt,
+                                          restante: rowIsSecondary ? '0,00' : resolvedRowFin.restanteFmt,
+                                          'VALOR TOTAL': rowIsSecondary ? '0,00' : resolvedRowFin.totalFmt,
+                                          'VALOR ENTRADA': rowIsSecondary ? '0,00' : resolvedRowFin.entradaFmt,
+                                          'RESTANTE': rowIsSecondary ? '0,00' : resolvedRowFin.restanteFmt,
+                                          dataVenda: row['DATA  DA VENDA'] || row['DATA DA VENDA'] || row['DATA_VENDA'] || row['Data da Venda'] || row['data_venda'] || row['DATA'] || row['Data'] || '',
+                                          dataEntrega: row['DATA ENTREGA ÓCULOS'] || row['DATA_ENTREGA'] || row['PREVISAO_ENTREGA'] || '',
+                                          formasPagamento: rowIsSecondary ? 'Cobrança Unificada' : rowFormas,
+                                          FORMA_ENTRADA: rowIsSecondary ? '' : (row['FORMA_ENTRADA'] || row['formaPagamentoEntrada'] || ''),
+                                          formaPagamentoEntrada: rowIsSecondary ? '' : (row['formaPagamentoEntrada'] || row['FORMA_ENTRADA'] || ''),
+                                          FORMA_RESTANTE: rowIsSecondary ? '' : (row['FORMA_RESTANTE'] || row['formaPagamentoRestante'] || ''),
+                                          formaPagamentoRestante: rowIsSecondary ? '' : (row['formaPagamentoRestante'] || row['FORMA_RESTANTE'] || ''),
+                                          parcelas: rowIsSecondary ? [] : rowParcelas,
+                                          PARCELAS_JSON: rowIsSecondary ? '[]' : (row['PARCELAS_JSON'] || JSON.stringify(rowParcelas)),
+                                          isSecondaryOS: rowIsSecondary,
+                                          financeiroUnificado: Boolean(row.FINANCEIRO_UNIFICADO || row.financeiroUnificado || totalCount > 1),
+                                          osIndex: row.osIndex || (idx + 1),
+                                          totalOS: totalCount,
+                                          isMultiOS: totalCount > 1,
+                                          nomePessoa: row['PACIENTE'] || row['NOME_BENEFICIARIO'] || row.nomePessoa || '',
+                                          PACIENTE: row['PACIENTE'] || row['NOME_BENEFICIARIO'] || row.nomePessoa || '',
+                                          responsavelNome: rowResp.respName,
+                                          responsavelCpf: rowResp.respCpf,
+                                          'Responsável Nome': rowResp.respName,
+                                          'Responsável CPF': rowResp.respCpf,
+                                          cor: row['COR'] || row['Cor'] || '',
+                                          material: row['MATERIAL'] || row['Material'] || '',
+                                          tratamento: row['TRATAMENTO'] || row['Tratamento'] || '',
+                                          referenciaSku: row['REFERENCIA_SKU'] || row['referenciaSku'] || row['CODIGO'] || '',
+                                          detalhes: row['DETALHES'] || row['detalhes'] || '',
+                                          ponteAro: row['PONTE_ARO'] || row['ponteAro'] || '',
+                                          diagonalMaior: row['DIAGONAL_MAIOR'] || row['diagonalMaior'] || '',
+                                          alturaVertical: row['ALTURA_VERTICAL'] || row['alturaVertical'] || '',
+                                          ponte: row['PONTE'] || row['ponte'] || '',
+                                          aro: row['ARO'] || row['aro'] || '',
+                                          itens: rowItens,
+                                          ITENS_JSON: row.ITENS_JSON || JSON.stringify(rowItens),
+                                          observacoes: row['OBSERVACOES'] || row['OBS'] || row['Observações'] || row.observacoes || '',
+                                          odEsf: row['OD_ESF'] || row['odEsf'] || '',
+                                          odCil: row['OD_CIL'] || row['odCil'] || '',
+                                          odEixo: row['OD_EIXO'] || row['odEixo'] || '',
+                                          odDnp: row['OD_DNP'] || row['odDnp'] || '',
+                                          odAlt: row['OD_ALT'] || row['odAlt'] || '',
+                                          odDp: row['OD_DP'] || row['odDp'] || '',
+                                          odOpa: row['OD_OPA'] || row['odOpa'] || '',
+                                          oeEsf: row['OE_ESF'] || row['oeEsf'] || '',
+                                          oeCil: row['OE_CIL'] || row['oeCil'] || '',
+                                          oeEixo: row['OE_EIXO'] || row['oeEixo'] || '',
+                                          oeDnp: row['OE_DNP'] || row['oeDnp'] || '',
+                                          oeAlt: row['OE_ALT'] || row['oeAlt'] || '',
+                                          oeDp: row['OE_DP'] || row['oeDp'] || '',
+                                          oeOpa: row['OE_OPA'] || row['oeOpa'] || '',
+                                          odPertoEsf: row['OD_PERTO_ESF'] || row['odPertoEsf'] || '',
+                                          odPertoCil: row['OD_PERTO_CIL'] || row['odPertoCil'] || '',
+                                          odPertoEixo: row['OD_PERTO_EIXO'] || row['odPertoEixo'] || '',
+                                          odPertoDnp: row['OD_PERTO_DNP'] || row['odPertoDnp'] || '',
+                                          odPertoAlt: row['OD_PERTO_ALT'] || row['odPertoAlt'] || '',
+                                          odPertoDp: row['OD_PERTO_DP'] || row['odPertoDp'] || '',
+                                          odPertoOpa: row['OD_PERTO_OPA'] || row['odPertoOpa'] || '',
+                                          oePertoEsf: row['OE_PERTO_ESF'] || row['oePertoEsf'] || '',
+                                          oePertoCil: row['OE_PERTO_CIL'] || row['oePertoCil'] || '',
+                                          oePertoEixo: row['OE_PERTO_EIXO'] || row['oePertoEixo'] || '',
+                                          oePertoDnp: row['OE_PERTO_DNP'] || row['oePertoDnp'] || '',
+                                          oePertoAlt: row['OE_PERTO_ALT'] || row['oePertoAlt'] || '',
+                                          oePertoDp: row['OE_PERTO_DP'] || row['oePertoDp'] || '',
+                                          oePertoOpa: row['OE_PERTO_OPA'] || row['oePertoOpa'] || '',
+                                          adicao: row['ADICAO'] || row['adicao'] || '',
+                                          laboratorio: row['LABORATORIO'] || row['Laboratório'] || row['LAB'] || '',
+                                          voucher: rowIsSecondary ? '' : (row['VOUCHER'] || row['voucher'] || ''),
+                                          descontoVoucher: rowIsSecondary ? 0 : (resolvedRowFin.descontoVoucher || row['DESCONTO_VOUCHER'] || 0),
+                                          subtotal: rowIsSecondary ? 0 : (resolvedRowFin.subtotal || row['SUBTOTAL'] || row.subtotal || 0),
+                                          desconto: rowIsSecondary ? 0 : (resolvedRowFin.desconto || row['DESCONTO'] || row.desconto || 0),
+                                          descontoPercentual: rowIsSecondary ? 0 : (resolvedRowFin.descontoPercentual || row['DESCONTO_PERCENTUAL'] || row.descontoPercentual || 0),
+                                          TIPO_DESCONTO: rowIsSecondary ? '' : (row['TIPO_DESCONTO'] || row['tipo_desconto'] || ''),
+                                          isCortesia: rowIsSecondary ? false : Boolean(resolvedRowFin.isCortesia || row.isCortesia || row.CORTESIA),
+                                          CORTESIA: rowIsSecondary ? false : Boolean(resolvedRowFin.isCortesia || row.isCortesia || row.CORTESIA),
+                                          RECEITA_FOTO: row['RECEITA_FOTO'] || row['FOTO_RECEITA'] || row['Foto da Receita'] || ''
+                                        };
+                                      };
+
+                                      const compraSaleKey = String(compra.parentSaleId || compra.saleId || '').trim();
+                                      const linkedList = (compra.allLinkedOS && Array.isArray(compra.allLinkedOS) && compra.allLinkedOS.length > 1) || compraSaleKey
+                                        ? localHistory.filter(h => {
+                                            const hSaleKey = String(h.parentSaleId || h.saleId || h.id || '').trim();
+                                            const hOS = String(h['OS DA VENDA'] || h['OS'] || h['VENDA_OS'] || '').trim();
+                                            if (compraSaleKey && hSaleKey && hSaleKey === compraSaleKey) return true;
+                                            if (Array.isArray(compra.allLinkedOS) && hOS && compra.allLinkedOS.includes(hOS)) return true;
+                                            return false;
+                                          }).sort((a, b) => (Number(a.osIndex) || 99) - (Number(b.osIndex) || 99))
+                                        : [];
+
+                                      if (linkedList.length > 1) {
+                                        const mappedMulti = linkedList.map((r, rIdx) => mapCompraToPrintOS(r, rIdx, linkedList.length));
+                                        setOsDataForPrint({
+                                          ...mappedMulti[0],
+                                          isMultiOS: true,
+                                          multiOrders: mappedMulti
+                                        });
+                                      } else {
+                                        setOsDataForPrint(mapCompraToPrintOS(compra, 0, 1));
                                       }
-
-                                      let compItens = [];
-                                      try {
-                                        if (Array.isArray(compra.itens)) compItens = compra.itens;
-                                        else if (compra.ITENS_JSON) compItens = typeof compra.ITENS_JSON === 'string' ? JSON.parse(compra.ITENS_JSON) : compra.ITENS_JSON;
-                                      } catch (_) { compItens = []; }
-
-                                      const resolvedCompResp = resolveDistinctResponsible(compra, currentClient);
-                                      const compRespN = resolvedCompResp.respName;
-                                      const compRespC = resolvedCompResp.respCpf;
-
-                                      setOsDataForPrint({
-                                        ...compra,
-                                        raw: compra,
-                                        numeroOS: compra['OS DA VENDA'] || compra['OS'] || compra['VENDA_OS'],
-                                        selectedCity: resolveOSUnit(compra, currentClient),
-                                        unidade: resolveOSUnit(compra, currentClient),
-                                        medico: compra['MEDICO'] || '',
-                                        lente: compra['LENTE'] || '',
-                                        armacao: compra['ARMAÇÃO'] || '',
-                                        valorTotal: compTotal,
-                                        valorEntrada: compEntrada,
-                                        restante: compRestante,
-                                        dataVenda: compra['DATA  DA VENDA'] || compra['DATA DA VENDA'] || compra['DATA_VENDA'] || compra['Data da Venda'] || compra['data_venda'] || compra['DATA'] || compra['Data'] || '',
-                                        dataEntrega: compra['DATA ENTREGA ÓCULOS'] || compra['DATA_ENTREGA'] || compra['PREVISAO_ENTREGA'] || '',
-                                        formasPagamento: compFormas,
-                                        FORMA_ENTRADA: compra['FORMA_ENTRADA'] || compra['formaPagamentoEntrada'] || '',
-                                        formaPagamentoEntrada: compra['formaPagamentoEntrada'] || compra['FORMA_ENTRADA'] || '',
-                                        FORMA_RESTANTE: compra['FORMA_RESTANTE'] || compra['formaPagamentoRestante'] || '',
-                                        formaPagamentoRestante: compra['formaPagamentoRestante'] || compra['FORMA_RESTANTE'] || '',
-                                        parcelas: parsedParcelas,
-                                        PARCELAS_JSON: compra['PARCELAS_JSON'] || '',
-                                        isSecondaryOS: !(Number(compra.osIndex) === 1 || /-1$/.test(String(compra['OS DA VENDA'] || compra['OS'] || ''))) && Boolean(compra.isSecondaryOS || (!compra.isCortesia && !compra.CORTESIA && (compra.FINANCEIRO_UNIFICADO || compra.financeiroUnificado) && String(compTotal || '').trim() === '0,00')),
-                                        financeiroUnificado: Boolean(compra.FINANCEIRO_UNIFICADO || compra.financeiroUnificado),
-                                        nomePessoa: compra['PACIENTE'] || compra['NOME_BENEFICIARIO'] || compra.nomePessoa || '',
-                                        PACIENTE: compra['PACIENTE'] || compra['NOME_BENEFICIARIO'] || compra.nomePessoa || '',
-                                        responsavelNome: compRespN,
-                                        responsavelCpf: compRespC,
-                                        'Responsável Nome': compRespN,
-                                        'Responsável CPF': compRespC,
-                                        cor: compra['COR'] || compra['Cor'] || '',
-                                        material: compra['MATERIAL'] || compra['Material'] || '',
-                                        tratamento: compra['TRATAMENTO'] || compra['Tratamento'] || '',
-                                        referenciaSku: compra['REFERENCIA_SKU'] || compra['referenciaSku'] || compra['CODIGO'] || '',
-                                        detalhes: compra['DETALHES'] || compra['detalhes'] || '',
-                                        ponteAro: compra['PONTE_ARO'] || compra['ponteAro'] || '',
-                                        diagonalMaior: compra['DIAGONAL_MAIOR'] || compra['diagonalMaior'] || '',
-                                        alturaVertical: compra['ALTURA_VERTICAL'] || compra['alturaVertical'] || '',
-                                        ponte: compra['PONTE'] || compra['ponte'] || '',
-                                        aro: compra['ARO'] || compra['aro'] || '',
-                                        itens: compItens,
-                                        ITENS_JSON: compra.ITENS_JSON || JSON.stringify(compItens),
-                                        observacoes: compra['OBSERVACOES'] || compra['OBS'] || compra['Observações'] || compra.observacoes || '',
-                                        odEsf: compra['OD_ESF'] || compra['odEsf'] || '',
-                                        odCil: compra['OD_CIL'] || compra['odCil'] || '',
-                                        odEixo: compra['OD_EIXO'] || compra['odEixo'] || '',
-                                        odDnp: compra['OD_DNP'] || compra['odDnp'] || '',
-                                        odAlt: compra['OD_ALT'] || compra['odAlt'] || '',
-                                        odDp: compra['OD_DP'] || compra['odDp'] || '',
-                                        odOpa: compra['OD_OPA'] || compra['odOpa'] || '',
-                                        oeEsf: compra['OE_ESF'] || compra['oeEsf'] || '',
-                                        oeCil: compra['OE_CIL'] || compra['oeCil'] || '',
-                                        oeEixo: compra['OE_EIXO'] || compra['oeEixo'] || '',
-                                        oeDnp: compra['OE_DNP'] || compra['oeDnp'] || '',
-                                        oeAlt: compra['OE_ALT'] || compra['oeAlt'] || '',
-                                        oeDp: compra['OE_DP'] || compra['oeDp'] || '',
-                                        oeOpa: compra['OE_OPA'] || compra['oeOpa'] || '',
-                                        odPertoEsf: compra['OD_PERTO_ESF'] || compra['odPertoEsf'] || '',
-                                        odPertoCil: compra['OD_PERTO_CIL'] || compra['odPertoCil'] || '',
-                                        odPertoEixo: compra['OD_PERTO_EIXO'] || compra['odPertoEixo'] || '',
-                                        odPertoDnp: compra['OD_PERTO_DNP'] || compra['odPertoDnp'] || '',
-                                        odPertoAlt: compra['OD_PERTO_ALT'] || compra['odPertoAlt'] || '',
-                                        odPertoDp: compra['OD_PERTO_DP'] || compra['odPertoDp'] || '',
-                                        odPertoOpa: compra['OD_PERTO_OPA'] || compra['odPertoOpa'] || '',
-                                        oePertoEsf: compra['OE_PERTO_ESF'] || compra['oePertoEsf'] || '',
-                                        oePertoCil: compra['OE_PERTO_CIL'] || compra['oePertoCil'] || '',
-                                        oePertoEixo: compra['OE_PERTO_EIXO'] || compra['oePertoEixo'] || '',
-                                        oePertoDnp: compra['OE_PERTO_DNP'] || compra['oePertoDnp'] || '',
-                                        oePertoAlt: compra['OE_PERTO_ALT'] || compra['oePertoAlt'] || '',
-                                        oePertoDp: compra['OE_PERTO_DP'] || compra['oePertoDp'] || '',
-                                        oePertoOpa: compra['OE_PERTO_OPA'] || compra['oePertoOpa'] || '',
-                                        adicao: compra['ADICAO'] || compra['adicao'] || '',
-                                        laboratorio: compra['LABORATORIO'] || compra['Laboratório'] || compra['LAB'] || '',
-                                        voucher: compra['VOUCHER'] || compra['voucher'] || '',
-                                        descontoVoucher: resolvedCompFin.descontoVoucher || compra['DESCONTO_VOUCHER'] || 0,
-                                        subtotal: resolvedCompFin.subtotal || compra['SUBTOTAL'] || compra.subtotal || 0,
-                                        desconto: resolvedCompFin.desconto || compra['DESCONTO'] || compra.desconto || 0,
-                                        descontoPercentual: resolvedCompFin.descontoPercentual || compra['DESCONTO_PERCENTUAL'] || compra.descontoPercentual || 0,
-                                        TIPO_DESCONTO: compra['TIPO_DESCONTO'] || compra['tipo_desconto'] || '',
-                                        isCortesia: Boolean(resolvedCompFin.isCortesia || compra.isCortesia || compra.CORTESIA),
-                                        CORTESIA: Boolean(resolvedCompFin.isCortesia || compra.isCortesia || compra.CORTESIA),
-                                        RECEITA_FOTO: compra['RECEITA_FOTO'] || compra['FOTO_RECEITA'] || compra['Foto da Receita'] || ''
-                                      });
                                       setIsPrintingProfile(false);
                                       setTimeout(() => {
                                         window.print();

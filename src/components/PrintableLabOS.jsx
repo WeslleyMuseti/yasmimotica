@@ -31,7 +31,13 @@ const SingleLabSheet = ({ osData, clientData, isMulti = false, index = 1, total 
   };
 
   const dataAtual = new Date().toLocaleDateString('pt-BR');
-  
+  const rawSaleDateLab = osSource.dataVenda || osSource['DATA  DA VENDA'] || osSource['DATA DA VENDA'] || osSource['DATA_VENDA'] || osSource['Data da Venda'] || osSource['data_venda'] || osSource['DATA'] || '';
+  const dataVendaLab = rawSaleDateLab
+    ? (String(rawSaleDateLab).includes('-') && /^\d{4}-\d{2}-\d{2}/.test(String(rawSaleDateLab))
+        ? String(rawSaleDateLab).split('T')[0].split('-').reverse().join('/')
+        : String(rawSaleDateLab))
+    : dataAtual;
+
   const pickRealName = (...candidates) => {
     for (const c of candidates) {
       const s = String(c || '').trim();
@@ -40,34 +46,36 @@ const SingleLabSheet = ({ osData, clientData, isMulti = false, index = 1, total 
     return '';
   };
   const clientName = pickRealName(
+    osSource['TITULAR_NOME'],
+    osSource['TITULAR_COMPRA'],
+    osSource['COMPRADOR_NOME'],
+    osSource['nomeCliente'],
+    osSource['CLIENTE'],
+    osSource['NOME CLIENTE'],
+    osSource.clientName,
     safeClient['TITULAR_NOME'],
-    safeClient['TITULAR_COMPRA'],
-    safeClient['COMPRADOR_NOME'],
     safeClient['Nome Completo'],
     safeClient['NOME'],
-    safeClient['CLIENTE'],
-    osSource['TITULAR_NOME'],
-    osData['nomeCliente'],
-    osData['CLIENTE'],
-    osData.clientName
+    safeClient['CLIENTE']
   );
   const rawPacienteNome = String(
-    osData.pacienteNome || osData.PACIENTE || osData.NOME_BENEFICIARIO || osData.nomePessoa ||
+    osSource.pacienteNome || osSource.PACIENTE || osSource.NOME_BENEFICIARIO || osSource.nomePessoa ||
     safeClient.pacienteNome || safeClient.PACIENTE || safeClient.NOME_BENEFICIARIO || safeClient.nomePessoa || ''
   ).trim();
   const pacienteNome = isPlaceholderBeneficiary(rawPacienteNome) ? '' : rawPacienteNome;
-  const resolvedLabResp = resolveDistinctResponsible(osData, safeClient);
+  const resolvedLabResp = resolveDistinctResponsible(osSource, safeClient);
   const respName = resolvedLabResp.respName;
   const hasDistinctResp = resolvedLabResp.hasDistinctResp;
 
-  const otica = resolveOSUnit(osData, safeClient);
-  const rawDisplayOS = String(osData.numeroOS || osData['OS DA VENDA'] || osData['OS'] || '---').replace(/^#+/, '').trim();
+  const otica = resolveOSUnit(osSource, safeClient);
+  const rawDisplayOS = String(osSource.numeroOS || osSource['OS DA VENDA'] || osSource['OS'] || osSource['VENDA_OS'] || '---').replace(/^#+/, '').trim();
   const displayOS = (rawDisplayOS && rawDisplayOS !== '---')
-    ? enforceCityOSPrefix(rawDisplayOS, otica, [], { preserveExistingValidFormat: true })
+    ? enforceCityOSPrefix(rawDisplayOS, otica, [], { preserveExistingValidFormat: true, neverResetToSequence: true })
     : '---';
 
   const rawEntrega = osSource.dataEntrega || osSource.dtEntrega || osSource['PREVISAO_ENTREGA'] || osSource['DATA_ENTREGA'] || osSource['DATA ENTREGA ÓCULOS'] || osSource['Previsão Entrega'] || '';
   const dataEntrega = rawEntrega ? (String(rawEntrega).includes('-') && /^\d{4}-\d{2}-\d{2}/.test(String(rawEntrega)) ? String(rawEntrega).split('T')[0].split('-').reverse().join('/') : String(rawEntrega)) : '';
+  const medicoLab = String(osSource.medico || osSource['MEDICO'] || osSource['Médico'] || '').trim();
 
   const hasOwnProducts = Boolean(osSource.lente || osSource['LENTE'] || osSource.armacao || osSource['ARMAÇÃO'] || osSource['ARMACAO']);
   const lente = String(osSource.lente || osSource['LENTE'] || (!hasOwnProducts ? (safeClient['Lente'] || safeClient['Marca de Lente'] || '') : '')).trim();
@@ -87,32 +95,47 @@ const SingleLabSheet = ({ osData, clientData, isMulti = false, index = 1, total 
     (!observacoes || rawDetalhes.toLowerCase() !== observacoes.toLowerCase())
   ) ? rawDetalhes : '';
 
-  const isPrimaryLabOS = Number(osData.osIndex) === 1 || /-1$/.test(rawDisplayOS) || (isMulti && index === 1);
-  const resolvedFin = resolveOSFinancials(osData, safeClient);
+  const isPrimaryLabOS = Number(osSource.osIndex) === 1 || /-\s*1$/.test(rawDisplayOS) || (isMulti && index === 1);
+  const resolvedFin = resolveOSFinancials(osSource, safeClient);
   const isCortesiaLab = Boolean(resolvedFin.isCortesia);
+  const isVoucherFullLab = Boolean(resolvedFin.isVoucherFullDiscount);
   const isSecondaryLab = !isPrimaryLabOS && Boolean(
-    osData.isSecondaryOS ||
-    (isMulti && index > 1 && (osData.financeiroUnificado || (!isCortesiaLab && resolvedFin.total === 0)))
+    osSource.isSecondaryOS ||
+    osSource.financeiroUnificado ||
+    (isMulti && index > 1 && (!isCortesiaLab && !isVoucherFullLab && resolvedFin.total === 0))
   );
 
-  const valorTotal = isSecondaryLab ? '0,00 (OS 1)' : (isCortesiaLab ? '0,00 (CORTESIA)' : resolvedFin.totalFmt);
+  const valorTotal = isSecondaryLab ? '0,00 (OS 1)' : (isCortesiaLab ? '0,00 (CORTESIA)' : (isVoucherFullLab ? '0,00 (VOUCHER 100%)' : resolvedFin.totalFmt));
   const valorEntrada = isSecondaryLab ? 'Faturado OS 1' : resolvedFin.entradaFmt;
   const valorRestante = isSecondaryLab ? '0,00' : resolvedFin.restanteFmt;
+  const rawFormaLab = osSource.formasPagamento || osSource.formaPagamento || osSource['FORMAS_PAGAMENTO'] || osSource['FORMA_PAGTO'] || osSource['MEIO_PAGAMENTO'] || '';
   const formaPgto = isSecondaryLab
     ? 'Cobrança Unificada na OS 1'
     : isCortesiaLab
     ? '🎁 Cortesia (100% de Desconto)'
-    : (osData.formasPagamento ? String(osData.formasPagamento).replace(/(?:FORMA DE PAGAMENTO|FORMA_PAGTO|FORMA_PAGAMENTO|MEIO_PAGAMENTO)\s*:\s*/gi, '').split('\n')[0].trim() : '');
+    : isVoucherFullLab
+    ? '🎟️ Quitado 100% por Voucher'
+    : (rawFormaLab ? String(rawFormaLab).replace(/(?:FORMA DE PAGAMENTO|FORMA_PAGTO|FORMA_PAGAMENTO|MEIO_PAGAMENTO)\s*:\s*/gi, '').split(/\n+/).map(s => s.trim()).filter(Boolean).join(' | ') : '');
 
   // Prescrição (sem vazar grau antigo de safeClient em OS nova e sem copiar Longe para Perto quando não há Perto/Adição)
   const hasOwnRx = Boolean(
     osSource.odEsf || osSource['OD_ESF'] || osSource.oeEsf || osSource['OE_ESF'] ||
     osSource.odCil || osSource['OD_CIL'] || osSource.oeCil || osSource['OE_CIL'] ||
+    osSource.odEixo || osSource['OD_EIXO'] || osSource.oeEixo || osSource['OE_EIXO'] ||
+    osSource.odDnp || osSource['OD_DNP'] || osSource.oeDnp || osSource['OE_DNP'] ||
+    osSource.odAlt || osSource['OD_ALT'] || osSource.oeAlt || osSource['OE_ALT'] ||
+    osSource.odDp || osSource['OD_DP'] || osSource.oeDp || osSource['OE_DP'] ||
+    osSource.odOpa || osSource['OD_OPA'] || osSource.oeOpa || osSource['OE_OPA'] ||
     osSource.odPertoEsf || osSource['OD_PERTO_ESF'] || osSource.oePertoEsf || osSource['OE_PERTO_ESF'] ||
     osSource.adicao || osSource['ADICAO'] || osSource['Adição']
   );
   const hasOnlyFrameLab = Boolean(tipoArmacao && !lente);
-  const allowClientRxFallback = !hasOwnRx && !hasOnlyFrameLab;
+  const rawItensLab = Array.isArray(osSource.itens) ? osSource.itens : [];
+  const hasOnlyAccessoryLab = rawItensLab.length > 0 && rawItensLab.every(it => {
+    const t = String(it?.type || it?.tipo || '').toLowerCase();
+    return ['acessorios', 'brindes', 'avulso', 'geral', 'servicos'].includes(t);
+  });
+  const allowClientRxFallback = !hasOwnRx && !hasOnlyFrameLab && !hasOnlyAccessoryLab;
   const labRx = (camel, upper, altUpper) =>
     osSource[camel] || osSource[upper] || (altUpper ? osSource[altUpper] : '') ||
     (allowClientRxFallback ? (safeClient[upper] || safeClient[camel] || (altUpper ? safeClient[altUpper] : '') || '') : '');
@@ -128,12 +151,20 @@ const SingleLabSheet = ({ osData, clientData, isMulti = false, index = 1, total 
   const oeAlt = labRx('oeAlt', 'OE_ALT');
   const odDnp = labRx('odDnp', 'OD_DNP');
   const oeDnp = labRx('oeDnp', 'OE_DNP');
+  const odDp = labRx('odDp', 'OD_DP');
+  const oeDp = labRx('oeDp', 'OE_DP');
+  const odOpa = labRx('odOpa', 'OD_OPA');
+  const oeOpa = labRx('oeOpa', 'OE_OPA');
   const odPertoEsf = labRx('odPertoEsf', 'OD_PERTO_ESF');
   const odPertoCilRaw = labRx('odPertoCil', 'OD_PERTO_CIL');
   const odPertoEixoRaw = labRx('odPertoEixo', 'OD_PERTO_EIXO');
+  const odPertoDnp = labRx('odPertoDnp', 'OD_PERTO_DNP');
+  const odPertoAlt = labRx('odPertoAlt', 'OD_PERTO_ALT');
   const oePertoEsf = labRx('oePertoEsf', 'OE_PERTO_ESF');
   const oePertoCilRaw = labRx('oePertoCil', 'OE_PERTO_CIL');
   const oePertoEixoRaw = labRx('oePertoEixo', 'OE_PERTO_EIXO');
+  const oePertoDnp = labRx('oePertoDnp', 'OE_PERTO_DNP');
+  const oePertoAlt = labRx('oePertoAlt', 'OE_PERTO_ALT');
   const hasNearOrAdicao = Boolean(adicao || odPertoEsf || oePertoEsf || odPertoCilRaw || oePertoCilRaw);
   const odPertoCil = odPertoCilRaw || (hasNearOrAdicao ? odCil : '');
   const odPertoEixo = odPertoEixoRaw || (hasNearOrAdicao ? odEixo : '');
@@ -165,8 +196,13 @@ const SingleLabSheet = ({ osData, clientData, isMulti = false, index = 1, total 
             OS Nº {displayOS}{isMulti ? ` (${index}/${total})` : ''}
           </div>
             <p className="text-xs font-bold mt-1 text-slate-700">
-              Data: {dataAtual}
+              Venda: {dataVendaLab} | Emissão: {dataAtual}
             </p>
+            {medicoLab && (
+              <p className="text-[11px] font-bold text-slate-700 mt-0.5">
+                Médico: {medicoLab}
+              </p>
+            )}
             {dataEntrega && (
               <p className="text-xs font-black text-rose-700 mt-0.5">
                 Previsão de Entrega: {dataEntrega}
@@ -281,6 +317,19 @@ const SingleLabSheet = ({ osData, clientData, isMulti = false, index = 1, total 
                 <td className="border border-slate-400 py-2 px-3 font-bold text-slate-900 bg-slate-50/70 text-sm">OE: {oeAlt || '---'}</td>
                 <td className="border border-slate-400 py-2 px-3 font-bold text-slate-900 bg-slate-50/70 text-sm">OE: {oeDnp || '---'}</td>
               </tr>
+              {(odDp || oeDp || odOpa || oeOpa || odPertoDnp || oePertoDnp || odPertoAlt || oePertoAlt) && (
+                <tr className="bg-slate-50/50 text-xs">
+                  <td className="border border-slate-400 py-1.5 px-2 font-bold text-slate-700" colSpan={2}>
+                    DP: <span className="text-slate-900">OD {odDp || '---'} / OE {oeDp || '---'}</span>
+                  </td>
+                  <td className="border border-slate-400 py-1.5 px-2 font-bold text-slate-700" colSpan={2}>
+                    OPA: <span className="text-slate-900">OD {odOpa || '---'} / OE {oeOpa || '---'}</span>
+                  </td>
+                  <td className="border border-slate-400 py-1.5 px-2 font-bold text-slate-700" colSpan={2}>
+                    Perto DNP/Alt: <span className="text-slate-900">OD {odPertoDnp || '---'}/{odPertoAlt || '---'} · OE {oePertoDnp || '---'}/{oePertoAlt || '---'}</span>
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -440,17 +489,25 @@ const PrintableLabOS = ({ osData, clientData }) => {
       `}} />
 
       <div id="print-section" className="hidden print:block bg-white text-slate-900 font-sans text-xs leading-tight select-none w-full max-w-[196mm] mx-auto pb-4">
-        {list.map((item, idx) => (
-          <div key={idx} className={list.length > 1 ? "lab-sheet-page" : ""}>
-            <SingleLabSheet
-              osData={item}
-              clientData={item.clientData || clientData}
-              isMulti={list.length > 1}
-              index={item.osIndex || (idx + 1)}
-              total={item.totalOS || list.length}
-            />
-          </div>
-        ))}
+        {list.map((item, idx) => {
+          const parentUnit = osData?.unidade || osData?.selectedCity || osData?.CIDADE || osData?.LOJA;
+          const mergedItem = {
+            ...item,
+            unidade: item?.unidade || item?.selectedCity || parentUnit,
+            selectedCity: item?.selectedCity || item?.unidade || parentUnit
+          };
+          return (
+            <div key={idx} className={list.length > 1 ? "lab-sheet-page" : ""}>
+              <SingleLabSheet
+                osData={mergedItem}
+                clientData={item.clientData || safeClient}
+                isMulti={list.length > 1}
+                index={item.osIndex || (idx + 1)}
+                total={item.totalOS || list.length}
+              />
+            </div>
+          );
+        })}
       </div>
     </>
   );

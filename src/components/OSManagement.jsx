@@ -325,7 +325,8 @@ export const cleanPaymentMethodForOS = (val) => {
   // Limpa possíveis pontuações soltas nas extremidades
   cleaned = cleaned.replace(/^[\s,+|:\-]+|[\s,+|:\-]+$/g, '').trim();
 
-  return cleaned || 'Boleto';
+  if (cleaned) return cleaned;
+  return /boleto|carn[eê]/i.test(String(standardized)) ? 'Boleto' : String(standardized).trim();
 };
 
 export const extractOrderInstallments = (order) => {
@@ -364,20 +365,13 @@ export const extractOrderInstallments = (order) => {
       const numParcelas = parseInt(matchX[1], 10) || 1;
       const valorUnitario = parseCurrency(matchX[2]);
       if (numParcelas >= 1 && valorUnitario > 0) {
-        const baseDate = new Date();
         const generated = [];
         for (let i = 1; i <= numParcelas; i++) {
-          let calculatedDate = dateMap[i];
-          if (!calculatedDate) {
-            const d = new Date(baseDate);
-            d.setDate(d.getDate() + 30 * i);
-            calculatedDate = d.toISOString().split('T')[0];
-          }
           generated.push({
             numero: i,
             totalParcelas: numParcelas,
             valor: formatMoney(valorUnitario),
-            vencimento: calculatedDate
+            vencimento: dateMap[i] || ''
           });
         }
         return generated;
@@ -385,13 +379,11 @@ export const extractOrderInstallments = (order) => {
     } else {
       const restVal = parseCurrency(order.restante) || Math.max(0, parseCurrency(order.valorTotal) - parseCurrency(order.valorEntrada));
       if (restVal > 0) {
-        const baseDate = new Date();
-        baseDate.setDate(baseDate.getDate() + 30);
         return [{
           numero: 1,
           totalParcelas: 1,
           valor: formatMoney(restVal),
-          vencimento: dateMap[1] || toIsoDate(order.dtEntrega) || baseDate.toISOString().split('T')[0]
+          vencimento: dateMap[1] || toIsoDate(order.dtEntrega) || ''
         }];
       }
     }
@@ -2649,12 +2641,12 @@ const OSManagement = ({
       medico: order.raw["MEDICO"] || order.medico || "",
       lente: order.lente || order.raw["LENTE"] || "",
       armacao: order.armacao || order.raw["ARMAÇÃO"] || "",
-      itens: order.itens || order.raw?.itens || targetClient?.itens || [],
-      detalhes: order.detalhes || order.raw?.["DETALHES"] || order.raw?.["detalhes"] || order.raw?.["DETALHE DO PRODUTO"] || targetClient?.["DETALHES"] || "",
-      cor: order.cor || order.raw?.["COR"] || order.raw?.["Cor"] || targetClient?.["Cor"] || "",
-      tratamento: order.tratamento || order.raw?.["TRATAMENTO"] || order.raw?.["Tratamento"] || targetClient?.["Tratamento"] || "",
-      material: order.material || order.raw?.["MATERIAL"] || order.raw?.["Material"] || targetClient?.["MATERIAL"] || "",
-      referenciaSku: order.referenciaSku || order.raw?.["REFERENCIA_SKU"] || order.raw?.["CODIGO"] || targetClient?.["REFERENCIA_SKU"] || "",
+      itens: order.itens || order.raw?.itens || [],
+      detalhes: order.detalhes || order.raw?.["DETALHES"] || order.raw?.["detalhes"] || order.raw?.["DETALHE DO PRODUTO"] || "",
+      cor: order.cor || order.raw?.["COR"] || order.raw?.["Cor"] || "",
+      tratamento: order.tratamento || order.raw?.["TRATAMENTO"] || order.raw?.["Tratamento"] || "",
+      material: order.material || order.raw?.["MATERIAL"] || order.raw?.["Material"] || "",
+      referenciaSku: order.referenciaSku || order.raw?.["REFERENCIA_SKU"] || order.raw?.["CODIGO"] || "",
       valorArmacao: order.valorArmacao || order.raw?.["VALOR ARMAÇÃO"] || order.raw?.["VALOR_ARMACAO"] || "",
       valorLente: order.valorLente || order.raw?.["VALOR LENTE"] || order.raw?.["VALOR_LENTE"] || "",
       valorTotal: order.valorTotal || order.raw?.["VALOR TOTAL"] || "0,00",
@@ -2740,11 +2732,11 @@ const OSManagement = ({
       OD_ALT: order.odAlt || order.raw["OD_ALT"] || "",
       OE_DNP: order.oeDnp || order.raw["OE_DNP"] || "",
       OE_ALT: order.oeAlt || order.raw["OE_ALT"] || "",
-      PONTE_ARO: order.ponteAro || order.raw?.["PONTE_ARO"] || order.clientData?.["PONTE_ARO"] || "",
-      DIAGONAL_MAIOR: order.diagonalMaior || order.raw?.["DIAGONAL_MAIOR"] || order.clientData?.["DIAGONAL_MAIOR"] || "",
-      ALTURA_VERTICAL: order.alturaVertical || order.raw?.["ALTURA_VERTICAL"] || order.clientData?.["ALTURA_VERTICAL"] || "",
-      PONTE: order.ponte || order.raw?.["PONTE"] || order.clientData?.["PONTE"] || "",
-      ARO: order.aro || order.raw?.["ARO"] || order.clientData?.["ARO"] || ""
+      PONTE_ARO: order.ponteAro || order.raw?.["PONTE_ARO"] || "",
+      DIAGONAL_MAIOR: order.diagonalMaior || order.raw?.["DIAGONAL_MAIOR"] || "",
+      ALTURA_VERTICAL: order.alturaVertical || order.raw?.["ALTURA_VERTICAL"] || "",
+      PONTE: order.ponte || order.raw?.["PONTE"] || "",
+      ARO: order.aro || order.raw?.["ARO"] || ""
     });
   };
 
@@ -2826,8 +2818,14 @@ const OSManagement = ({
       valorTotal: order.valorTotal,
       valorEntrada: order.valorEntrada || updatedRaw["VALOR ENTRADA"] || "0,00",
       restante: order.restante || updatedRaw["RESTANTE"] || "0,00",
+      dataVenda: order.dtVenda || updatedRaw["DATA  DA VENDA"] || updatedRaw["DATA DA VENDA"] || updatedRaw["DATA"] || "",
       dataEntrega: order.dtEntrega,
-      formasPagamento: cleanBoletoDisplay(updatedRaw["FORMAS_PAGAMENTO"] || updatedRaw["MEIO_PAGAMENTO"] || ""),
+      formasPagamento: cleanBoletoDisplay(updatedRaw["FORMAS_PAGAMENTO"] || updatedRaw["FORMA_PAGTO"] || updatedRaw["MEIO_PAGAMENTO"] || ""),
+      isCortesia: Boolean(order.isCortesia || order.CORTESIA || updatedRaw.isCortesia || updatedRaw.CORTESIA),
+      CORTESIA: Boolean(order.isCortesia || order.CORTESIA || updatedRaw.isCortesia || updatedRaw.CORTESIA),
+      voucher: order.voucher || updatedRaw["VOUCHER"] || updatedRaw.voucher || "",
+      descontoVoucher: order.descontoVoucher || updatedRaw["DESCONTO_VOUCHER"] || updatedRaw.descontoVoucher || 0,
+      itens: order.itens || updatedRaw.itens || [],
       observacoes: updatedRaw["OBSERVACOES"] || order.observacoes || order.obsEntrega || "",
       odEsf: updatedRaw["OD_ESF"] || "",
       odCil: updatedRaw["OD_CIL"] || "",
@@ -2935,8 +2933,9 @@ const OSManagement = ({
       || {};
 
     const primaryParcelas = extractOrderInstallments(primary);
-    const primaryRespName = primary.responsavelNome || primary.raw?.["RESPONSAVEL_NOME"] || primary.raw?.["RESPONSAVEL_LEGAL"] || targetClient["Responsável Legal"] || targetClient["RESPONSAVEL_LEGAL"] || "";
-    const primaryRespCpf = primary.responsavelCpf || primary.raw?.["RESPONSAVEL_CPF"] || targetClient["Responsável CPF"] || targetClient["RESPONSAVEL_CPF"] || "";
+    const resolvedPrimaryMultiResp = resolveDistinctResponsible(primary, targetClient);
+    const primaryRespName = resolvedPrimaryMultiResp.respName;
+    const primaryRespCpf = resolvedPrimaryMultiResp.respCpf;
 
     const primaryTitularName = primary.titularClientName || targetClient["Nome Completo"] || targetClient["NOME"] || primary.raw?.['CLIENTE'] || primary.clientName || primary.raw?.['NOME'];
     const cData = {
@@ -2984,9 +2983,11 @@ const OSManagement = ({
 
       const pacName = o.pacienteNome || o.raw?.["PACIENTE"] || o.raw?.["NOME_BENEFICIARIO"] || o.raw?.["nomePessoa"] || "";
       const orderParcelas = extractOrderInstallments(o);
+      const isRespClearedOnO = o.raw?.RESPONSAVEL_CLEARED === true || o.RESPONSAVEL_CLEARED === true;
       const resolvedMultiResp = resolveDistinctResponsible(o, orderTargetClient);
-      const respName = resolvedMultiResp.respName || primaryRespName;
-      const respCpf = resolvedMultiResp.respCpf || primaryRespCpf;
+      const respName = isRespClearedOnO ? "" : (resolvedMultiResp.respName || primaryRespName);
+      const respCpf = isRespClearedOnO ? "" : (resolvedMultiResp.respCpf || primaryRespCpf);
+      const isFirstMulti = idx === 0;
 
       return {
         ...o.raw,
@@ -3005,29 +3006,31 @@ const OSManagement = ({
         medico: o.medico || o.raw?.["MEDICO"] || "",
         lente: o.lente || o.raw?.["LENTE"] || "",
         armacao: o.armacao || o.raw?.["ARMAÇÃO"] || "",
-        itens: o.itens || o.raw?.itens || orderTargetClient?.itens || [],
-        detalhes: o.detalhes || o.raw?.["DETALHES"] || o.raw?.["detalhes"] || o.raw?.["DETALHE DO PRODUTO"] || orderTargetClient?.["DETALHES"] || "",
-        cor: o.cor || o.raw?.["COR"] || o.raw?.["Cor"] || orderTargetClient?.["Cor"] || "",
-        tratamento: o.tratamento || o.raw?.["TRATAMENTO"] || o.raw?.["Tratamento"] || orderTargetClient?.["Tratamento"] || "",
-        material: o.material || o.raw?.["MATERIAL"] || o.raw?.["Material"] || orderTargetClient?.["MATERIAL"] || "",
-        referenciaSku: o.referenciaSku || o.raw?.["REFERENCIA_SKU"] || o.raw?.["CODIGO"] || orderTargetClient?.["REFERENCIA_SKU"] || "",
+        itens: o.itens || o.raw?.itens || [],
+        detalhes: o.detalhes || o.raw?.["DETALHES"] || o.raw?.["detalhes"] || o.raw?.["DETALHE DO PRODUTO"] || "",
+        cor: o.cor || o.raw?.["COR"] || o.raw?.["Cor"] || "",
+        tratamento: o.tratamento || o.raw?.["TRATAMENTO"] || o.raw?.["Tratamento"] || "",
+        material: o.material || o.raw?.["MATERIAL"] || o.raw?.["Material"] || "",
+        referenciaSku: o.referenciaSku || o.raw?.["REFERENCIA_SKU"] || o.raw?.["CODIGO"] || "",
         valorArmacao: o.valorArmacao || o.raw?.["VALOR ARMAÇÃO"] || o.raw?.["VALOR_ARMACAO"] || "",
         valorLente: o.valorLente || o.raw?.["VALOR LENTE"] || o.raw?.["VALOR_LENTE"] || "",
-        valorTotal: o.valorTotal || o.raw?.["VALOR TOTAL"] || "0,00",
-        valorEntrada: o.valorEntrada || o.raw?.["VALOR ENTRADA"] || "0,00",
-        restante: o.restante || o.raw?.["RESTANTE"] || "0,00",
-        "VALOR TOTAL": o.valorTotal || o.raw?.["VALOR TOTAL"] || "0,00",
-        "VALOR ENTRADA": o.valorEntrada || o.raw?.["VALOR ENTRADA"] || "0,00",
-        "RESTANTE": o.restante || o.raw?.["RESTANTE"] || "0,00",
-        FORMA_ENTRADA: o.formaEntrada || o.raw?.["FORMA_ENTRADA"] || primary.formaEntrada || "",
-        formaPagamentoEntrada: o.formaEntrada || o.raw?.["formaPagamentoEntrada"] || primary.formaEntrada || "",
-        FORMA_RESTANTE: o.formaRestante || o.raw?.["FORMA_RESTANTE"] || primary.formaRestante || "",
-        formaPagamentoRestante: o.formaRestante || o.raw?.["formaPagamentoRestante"] || primary.formaRestante || "",
+        valorTotal: isFirstMulti ? (o.valorTotal || o.raw?.["VALOR TOTAL"] || "0,00") : "0,00",
+        valorEntrada: isFirstMulti ? (o.valorEntrada || o.raw?.["VALOR ENTRADA"] || "0,00") : "0,00",
+        restante: isFirstMulti ? (o.restante || o.raw?.["RESTANTE"] || "0,00") : "0,00",
+        "VALOR TOTAL": isFirstMulti ? (o.valorTotal || o.raw?.["VALOR TOTAL"] || "0,00") : "0,00",
+        "VALOR ENTRADA": isFirstMulti ? (o.valorEntrada || o.raw?.["VALOR ENTRADA"] || "0,00") : "0,00",
+        "RESTANTE": isFirstMulti ? (o.restante || o.raw?.["RESTANTE"] || "0,00") : "0,00",
+        FORMA_ENTRADA: isFirstMulti ? (o.formaEntrada || o.raw?.["FORMA_ENTRADA"] || "") : "",
+        formaPagamentoEntrada: isFirstMulti ? (o.formaEntrada || o.raw?.["formaPagamentoEntrada"] || "") : "",
+        FORMA_RESTANTE: isFirstMulti ? (o.formaRestante || o.raw?.["FORMA_RESTANTE"] || "") : "",
+        formaPagamentoRestante: isFirstMulti ? (o.formaRestante || o.raw?.["formaPagamentoRestante"] || "") : "",
         dataVenda: o.dtVenda || o.raw?.["DATA  DA VENDA"] || o.raw?.["DATA DA VENDA"] || o.raw?.["DATA"] || "",
         dataEntrega: o.dtEntrega,
-        formasPagamento: cleanPaymentMethodForOS(o.raw?.["FORMAS_PAGAMENTO"] || o.raw?.["MEIO_PAGAMENTO"] || o.formasPagamento || ""),
-        parcelas: orderParcelas,
-        PARCELAS_JSON: JSON.stringify(orderParcelas),
+        formasPagamento: isFirstMulti ? cleanPaymentMethodForOS(o.raw?.["FORMAS_PAGAMENTO"] || o.raw?.["MEIO_PAGAMENTO"] || o.formasPagamento || "") : `Cobrança Unificada`,
+        parcelas: isFirstMulti ? orderParcelas : [],
+        PARCELAS_JSON: JSON.stringify(isFirstMulti ? orderParcelas : []),
+        isSecondaryOS: !isFirstMulti,
+        financeiroUnificado: true,
         observacoes: o.observacoes || o.raw?.["OBSERVACOES"] || o.obsEntrega || "",
         odEsf: o.odEsf || o.raw?.["OD_ESF"] || "",
         odCil: o.odCil || o.raw?.["OD_CIL"] || "",
@@ -3116,8 +3119,9 @@ const OSManagement = ({
       || primary.matchedClient
       || {};
 
-    const primaryRespName = primary.responsavelNome || primary.raw?.["RESPONSAVEL_NOME"] || primary.raw?.["RESPONSAVEL_LEGAL"] || targetClient["Responsável Legal"] || targetClient["RESPONSAVEL_LEGAL"] || "";
-    const primaryRespCpf = primary.responsavelCpf || primary.raw?.["RESPONSAVEL_CPF"] || targetClient["Responsável CPF"] || targetClient["RESPONSAVEL_CPF"] || "";
+    const resolvedLabPrimaryResp = resolveDistinctResponsible(primary, targetClient);
+    const primaryRespName = resolvedLabPrimaryResp.respName;
+    const primaryRespCpf = resolvedLabPrimaryResp.respCpf;
 
     const cData = {
       ...primary.raw,
@@ -3152,8 +3156,10 @@ const OSManagement = ({
         || targetClient;
 
       const pacName = o.pacienteNome || o.raw?.["PACIENTE"] || o.raw?.["NOME_BENEFICIARIO"] || o.raw?.["nomePessoa"] || "";
-      const respName = o.responsavelNome || o.raw?.["RESPONSAVEL_NOME"] || o.raw?.["RESPONSAVEL_LEGAL"] || orderTargetClient?.["Responsável Legal"] || orderTargetClient?.["RESPONSAVEL_LEGAL"] || primaryRespName;
-      const respCpf = o.responsavelCpf || o.raw?.["RESPONSAVEL_CPF"] || orderTargetClient?.["Responsável CPF"] || orderTargetClient?.["RESPONSAVEL_CPF"] || primaryRespCpf;
+      const isLabRespCleared = o.raw?.RESPONSAVEL_CLEARED === true || o.RESPONSAVEL_CLEARED === true;
+      const resolvedLabRespItem = resolveDistinctResponsible(o, orderTargetClient);
+      const respName = isLabRespCleared ? "" : (resolvedLabRespItem.respName || primaryRespName);
+      const respCpf = isLabRespCleared ? "" : (resolvedLabRespItem.respCpf || primaryRespCpf);
 
       const pAro = o.raw?.["PONTE_ARO"] || o.ponteAro || "";
       const dMaior = o.raw?.["DIAGONAL_MAIOR"] || o.diagonalMaior || "";
@@ -3178,40 +3184,51 @@ const OSManagement = ({
         medico: o.medico || o.raw?.["MEDICO"] || "",
         lente: o.lente || o.raw?.["LENTE"] || "",
         armacao: o.armacao || o.raw?.["ARMAÇÃO"] || "",
-        itens: o.itens || o.raw?.itens || orderTargetClient?.itens || [],
-        detalhes: o.detalhes || o.raw?.["DETALHES"] || o.raw?.["detalhes"] || o.raw?.["DETALHE DO PRODUTO"] || orderTargetClient?.["DETALHES"] || "",
-        cor: o.cor || o.raw?.["COR"] || o.raw?.["Cor"] || orderTargetClient?.["Cor"] || "",
-        tratamento: o.tratamento || o.raw?.["TRATAMENTO"] || o.raw?.["Tratamento"] || orderTargetClient?.["Tratamento"] || "",
-        material: o.material || o.raw?.["MATERIAL"] || o.raw?.["Material"] || orderTargetClient?.["MATERIAL"] || "",
-        referenciaSku: o.referenciaSku || o.raw?.["REFERENCIA_SKU"] || o.raw?.["CODIGO"] || orderTargetClient?.["REFERENCIA_SKU"] || "",
+        itens: o.itens || o.raw?.itens || [],
+        detalhes: o.detalhes || o.raw?.["DETALHES"] || o.raw?.["detalhes"] || o.raw?.["DETALHE DO PRODUTO"] || "",
+        cor: o.cor || o.raw?.["COR"] || o.raw?.["Cor"] || "",
+        tratamento: o.tratamento || o.raw?.["TRATAMENTO"] || o.raw?.["Tratamento"] || "",
+        material: o.material || o.raw?.["MATERIAL"] || o.raw?.["Material"] || "",
+        referenciaSku: o.referenciaSku || o.raw?.["REFERENCIA_SKU"] || o.raw?.["CODIGO"] || "",
         valorArmacao: o.valorArmacao || o.raw?.["VALOR ARMAÇÃO"] || o.raw?.["VALOR_ARMACAO"] || "",
         valorLente: o.valorLente || o.raw?.["VALOR LENTE"] || o.raw?.["VALOR_LENTE"] || "",
-        valorTotal: o.valorTotal,
-        valorEntrada: o.valorEntrada || o.raw?.["VALOR ENTRADA"] || "0,00",
-        restante: o.restante || o.raw?.["RESTANTE"] || "0,00",
+        valorTotal: idx === 0 ? o.valorTotal : "0,00",
+        valorEntrada: idx === 0 ? (o.valorEntrada || o.raw?.["VALOR ENTRADA"] || "0,00") : "0,00",
+        restante: idx === 0 ? (o.restante || o.raw?.["RESTANTE"] || "0,00") : "0,00",
+        dataVenda: o.dtVenda || o.raw?.["DATA  DA VENDA"] || o.raw?.["DATA DA VENDA"] || o.raw?.["DATA"] || "",
         dataEntrega: o.dtEntrega,
-        formasPagamento: cleanBoletoDisplay(o.raw?.["FORMAS_PAGAMENTO"] || o.raw?.["MEIO_PAGAMENTO"] || ""),
+        formasPagamento: idx === 0 ? cleanBoletoDisplay(o.raw?.["FORMAS_PAGAMENTO"] || o.raw?.["FORMA_PAGTO"] || o.raw?.["MEIO_PAGAMENTO"] || "") : "Cobrança Unificada",
+        isSecondaryOS: idx > 0,
+        financeiroUnificado: true,
         observacoes: o.observacoes || o.raw?.["OBSERVACOES"] || o.obsEntrega || "",
         odEsf: o.odEsf || o.raw?.["OD_ESF"] || "",
         odCil: o.odCil || o.raw?.["OD_CIL"] || "",
         odEixo: o.odEixo || o.raw?.["OD_EIXO"] || "",
         odDnp: o.odDnp || o.raw?.["OD_DNP"] || "",
         odAlt: o.odAlt || o.raw?.["OD_ALT"] || "",
+        odDp: o.odDp || o.raw?.["OD_DP"] || "",
+        odOpa: o.odOpa || o.raw?.["OD_OPA"] || "",
         oeEsf: o.oeEsf || o.raw?.["OE_ESF"] || "",
         oeCil: o.oeCil || o.raw?.["OE_CIL"] || "",
         oeEixo: o.oeEixo || o.raw?.["OE_EIXO"] || "",
         oeDnp: o.oeDnp || o.raw?.["OE_DNP"] || "",
         oeAlt: o.oeAlt || o.raw?.["OE_ALT"] || "",
+        oeDp: o.oeDp || o.raw?.["OE_DP"] || "",
+        oeOpa: o.oeOpa || o.raw?.["OE_OPA"] || "",
         odPertoEsf: o.odPertoEsf || o.raw?.["OD_PERTO_ESF"] || "",
         odPertoCil: o.odPertoCil || o.raw?.["OD_PERTO_CIL"] || "",
         odPertoEixo: o.odPertoEixo || o.raw?.["OD_PERTO_EIXO"] || "",
         odPertoDnp: o.odPertoDnp || o.raw?.["OD_PERTO_DNP"] || "",
         odPertoAlt: o.odPertoAlt || o.raw?.["OD_PERTO_ALT"] || "",
+        odPertoDp: o.odPertoDp || o.raw?.["OD_PERTO_DP"] || "",
+        odPertoOpa: o.odPertoOpa || o.raw?.["OD_PERTO_OPA"] || "",
         oePertoEsf: o.oePertoEsf || o.raw?.["OE_PERTO_ESF"] || "",
         oePertoCil: o.oePertoCil || o.raw?.["OE_PERTO_CIL"] || "",
         oePertoEixo: o.oePertoEixo || o.raw?.["OE_PERTO_EIXO"] || "",
         oePertoDnp: o.oePertoDnp || o.raw?.["OE_PERTO_DNP"] || "",
         oePertoAlt: o.oePertoAlt || o.raw?.["OE_PERTO_ALT"] || "",
+        oePertoDp: o.oePertoDp || o.raw?.["OE_PERTO_DP"] || "",
+        oePertoOpa: o.oePertoOpa || o.raw?.["OE_PERTO_OPA"] || "",
         adicao: o.adicao || o.raw?.["ADICAO"] || "",
         ponteAro: pAro,
         diagonalMaior: dMaior,
@@ -3343,13 +3360,14 @@ const OSManagement = ({
       else if (Array.isArray(order.raw?.itens)) orderItens = order.raw.itens;
       else if (order.raw?.ITENS_JSON) {
         orderItens = typeof order.raw.ITENS_JSON === 'string' ? JSON.parse(order.raw.ITENS_JSON) : order.raw.ITENS_JSON;
-      } else if (targetClient?.itens) {
-        orderItens = targetClient.itens;
       }
     } catch (_) {
       orderItens = [];
     }
 
+    const receiptPayments = Array.isArray(order.raw?.pagamentosLista) && order.raw.pagamentosLista.length > 0
+      ? order.raw.pagamentosLista
+      : (Array.isArray(order.raw?.payments) ? order.raw.payments : []);
     const receiptTitularName = order.titularClientName || targetClient["Nome Completo"] || order.raw?.["CLIENTE"] || order.clientName;
     const receiptPayload = {
       ...order.raw,
@@ -3364,13 +3382,35 @@ const OSManagement = ({
       TELEFONE: order.clientPhone || targetClient["WhatsApp"] || targetClient["TELEFONE"],
       cidade: order.unit,
       CIDADE: order.unit,
+      UNIDADE: order.unit,
+      unidade: order.unit,
       vendedor: order.raw?.["VENDEDOR"] || order.vendedor || currentUser?.username || 'Yasmin Ótica',
       VENDEDOR: order.raw?.["VENDEDOR"] || order.vendedor || currentUser?.username || 'Yasmin Ótica',
       valorTotal: order.valorTotal || order.raw?.["VALOR TOTAL"] || '0,00',
       valorEntrada: order.valorEntrada || order.raw?.["VALOR ENTRADA"] || '0,00',
       restante: order.restante || order.raw?.["RESTANTE"] || '0,00',
+      'VALOR TOTAL': order.valorTotal || order.raw?.["VALOR TOTAL"] || '0,00',
+      'VALOR ENTRADA': order.valorEntrada || order.raw?.["VALOR ENTRADA"] || '0,00',
+      'RESTANTE': order.restante || order.raw?.["RESTANTE"] || '0,00',
+      FORMA_ENTRADA: order.formaEntrada || order.raw?.["FORMA_ENTRADA"] || '',
+      formaPagamentoEntrada: order.formaEntrada || order.raw?.["formaPagamentoEntrada"] || '',
+      FORMA_RESTANTE: order.formaRestante || order.raw?.["FORMA_RESTANTE"] || '',
+      formaPagamentoRestante: order.formaRestante || order.raw?.["formaPagamentoRestante"] || '',
       formaPagamento: order.raw?.["FORMAS_PAGAMENTO"] || order.formasPagamento || '',
       FORMAS_PAGAMENTO: order.raw?.["FORMAS_PAGAMENTO"] || order.formasPagamento || '',
+      pagamentosLista: receiptPayments,
+      payments: receiptPayments,
+      subtotal: parseCurrency(order.subtotal ?? order.raw?.["SUBTOTAL"] ?? order.raw?.subtotal ?? 0),
+      desconto: parseCurrency(order.desconto ?? order.raw?.["DESCONTO"] ?? order.raw?.desconto ?? 0),
+      descontoVoucher: parseCurrency(order.descontoVoucher ?? order.raw?.["DESCONTO_VOUCHER"] ?? order.raw?.descontoVoucher ?? 0),
+      descontoPercentual: parseCurrency(order.descontoPercentual ?? order.raw?.["DESCONTO_PERCENTUAL"] ?? order.raw?.descontoPercentual ?? 0),
+      TIPO_DESCONTO: order.TIPO_DESCONTO || order.raw?.["TIPO_DESCONTO"] || '',
+      isCortesia: Boolean(order.isCortesia || order.CORTESIA || order.raw?.isCortesia || order.raw?.CORTESIA),
+      CORTESIA: Boolean(order.isCortesia || order.CORTESIA || order.raw?.isCortesia || order.raw?.CORTESIA),
+      voucher: order.voucher || order.raw?.["VOUCHER"] || order.raw?.voucher || '',
+      VOUCHER: order.voucher || order.raw?.["VOUCHER"] || order.raw?.voucher || '',
+      trocoTotal: parseCurrency(order.raw?.trocoTotal ?? order.raw?.TROCO ?? 0),
+      TROCO: parseCurrency(order.raw?.TROCO ?? order.raw?.trocoTotal ?? 0),
       pacienteNome: pacName,
       PACIENTE: pacName,
       responsavelNome: respName,

@@ -14121,7 +14121,7 @@ async function runTests() {
     if (!labelSrc.includes('isClientNameLeak')) {
       throw new Error('PrintableLabel.jsx deve impedir vazamento de nome do cliente como modelo de produto');
     }
-    if (!cliProfSrc.includes('resolveOSUnit(compra, currentClient)')) {
+    if (!cliProfSrc.includes('resolveOSUnit(compra, currentClient)') && !cliProfSrc.includes('resolveOSUnit(row, currentClient)')) {
       throw new Error('ClientProfileModal.jsx deve usar resolveOSUnit ao imprimir OS');
     }
     console.log('  ✅ Test 149 Passed: Fase 2 (Edição de OS, Responsável, Semáforo, Titular e Impressões) validada!\n');
@@ -14278,7 +14278,186 @@ async function runTests() {
     console.log(`  ✅ Test 151 Passed: Fase 4 e validação AST dos ${allModifiedFiles.length} arquivos modificados concluídas!\n`);
   }
 
-  console.log('🎉 ALL 151 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 152: PDV->OS->Print Fase 1 — reparcelamentoUtils.js & index.css ───
+  {
+    console.log('▶ Test 152: PDV->OS->Print Fase 1 — parseCurrencyValue, resolveOSFinancials, resolveOSUnit, enforceCityOSPrefix e CSS @media print');
+    const reparcMod = await import('./src/reparcelamentoUtils.js');
+    const {
+      parseCurrencyValue,
+      resolveOSFinancials,
+      resolveOSUnit,
+      hasOSSubIndex,
+      stripOSSubIndex,
+      enforceCityOSPrefix,
+      resolveDistinctResponsible
+    } = reparcMod;
+
+    // 1. parseCurrencyValue com ponto de milhar sem vírgula
+    if (parseCurrencyValue('1.200') !== 1200) {
+      throw new Error(`parseCurrencyValue('1.200') deveria ser 1200, retornou ${parseCurrencyValue('1.200')}`);
+    }
+    if (parseCurrencyValue('R$ 2.500,50') !== 2500.5) {
+      throw new Error(`parseCurrencyValue('R$ 2.500,50') falhou`);
+    }
+
+    // 2. resolveOSFinancials não vaza campos transacionais de clientData secundário e respeita isSecondaryUnified
+    const finSecClient = resolveOSFinancials(
+      { valorTotal: '500,00', valorEntrada: '500,00', restante: '0,00', formasPagamento: 'PIX' },
+      { id: 'cli_1', 'Nome Completo': 'João', isCortesia: true, CORTESIA: true, VOUCHER: 'OLD-01', DESCONTO_VOUCHER: 100 }
+    );
+    if (finSecClient.isCortesia || finSecClient.total !== 500) {
+      throw new Error(`resolveOSFinancials vazou cortesia de clientData: ${JSON.stringify(finSecClient)}`);
+    }
+    const finSecondary = resolveOSFinancials(
+      { isSecondaryOS: true, financeiroUnificado: true, osIndex: 2, valorTotal: '400,00' },
+      {}
+    );
+    if (finSecondary.total !== 0 || finSecondary.entrada !== 0 || finSecondary.restante !== 0) {
+      throw new Error(`resolveOSFinancials deveria zerar OS secundária unificada: ${JSON.stringify(finSecondary)}`);
+    }
+
+    // 3. resolveOSFinancials não força restante=total quando não é boleto declarado e não apaga desconto
+    const finNonBoleto = resolveOSFinancials(
+      { valorTotal: '300,00', valorEntrada: '', restante: '', formasPagamento: 'A Combinar' },
+      {}
+    );
+    if (finNonBoleto.restante !== 0) {
+      throw new Error(`resolveOSFinancials forçou restante=total sem boleto declarado: ${JSON.stringify(finNonBoleto)}`);
+    }
+    const finWithDiscount = resolveOSFinancials(
+      { valorTotal: '450,00', subtotal: '500,00', desconto: '50,00', valorEntrada: '500,00', restante: '0,00' },
+      {}
+    );
+    if (finWithDiscount.desconto !== 50 || finWithDiscount.total !== 450) {
+      throw new Error(`resolveOSFinancials apagou desconto ao comparar entrada+restante: ${JSON.stringify(finWithDiscount)}`);
+    }
+
+    // 4. resolveOSUnit reconhece prefixo oficial e novas cidades (Juquiá, Miracatu, Barra do Turvo, Itariri, Pedro de Toledo)
+    if (resolveOSUnit({ numeroOS: 'REG-042', CIDADE: 'Venda Externa' }, {}) !== 'Registro') {
+      throw new Error('resolveOSUnit deveria priorizar prefixo REG-042');
+    }
+    if (resolveOSUnit({ UNIDADE: 'Miracatu' }, {}) !== 'Miracatu') {
+      throw new Error('resolveOSUnit deveria reconhecer Miracatu');
+    }
+
+    // 5. hasOSSubIndex / stripOSSubIndex e enforceCityOSPrefix com neverResetToSequence
+    if (!hasOSSubIndex('CAJ-050 - 1') || stripOSSubIndex('CAJ-050 - 1') !== 'CAJ-050') {
+      throw new Error('hasOSSubIndex/stripOSSubIndex falhou com espaços ao redor do hífen');
+    }
+    if (stripOSSubIndex('OS-2026-001') !== 'OS-2026-001') {
+      throw new Error('stripOSSubIndex corrompeu formato OS-YYYY-NNN');
+    }
+    if (enforceCityOSPrefix('CAJ-0050', 'Cajati', [], { preserveExistingValidFormat: true, neverResetToSequence: true }) !== 'CAJ-0050') {
+      throw new Error('enforceCityOSPrefix deveria preservar CAJ-0050');
+    }
+
+    // 6. CSS @media print sem page-break-after: avoid em recibos longos
+    const cssSrc152 = fs.readFileSync(path.join(__dirname, 'src/index.css'), 'utf-8');
+    if (!cssSrc152.includes('#print-section > div.os-sheet-page') || !cssSrc152.includes(':not(.os-sheet-page):not(.lab-sheet-page)')) {
+      throw new Error('src/index.css deve escopar quebras de página de OS/Lab corretamente');
+    }
+
+    console.log('  ✅ Test 152 Passed: Fase 1 (reparcelamentoUtils.js & index.css) 100% validada!\n');
+  }
+
+  // ─── TEST 153: PDV->OS->Print Fase 2 — OSGeneratorModal.jsx & POSRegister.jsx ───
+  {
+    console.log('▶ Test 153: PDV->OS->Print Fase 2 — OSGeneratorModal.jsx & POSRegister.jsx');
+    const osGen153 = fs.readFileSync(path.join(__dirname, 'src/components/OSGeneratorModal.jsx'), 'utf-8');
+    const pos153 = fs.readFileSync(path.join(__dirname, 'src/components/POSRegister.jsx'), 'utf-8');
+
+    if (!osGen153.includes('const voucherRemovedRef = useRef(false);')) {
+      throw new Error('OSGeneratorModal.jsx deve declarar voucherRemovedRef');
+    }
+    if (!osGen153.includes('addCalendarMonthsLocal')) {
+      throw new Error('OSGeneratorModal.jsx deve usar addCalendarMonthsLocal em vez de +30 dias');
+    }
+    if (osGen153.includes("clientData['odDnp']") && osGen153.includes("oeDnp: i === 0 ? (saleData?.OE_DNP || saleData?.oeDnp || clientData['OE_DNP'] || clientData['odDnp']")) {
+      throw new Error('OSGeneratorModal.jsx ainda contém typo clientData[odDnp] em oeDnp');
+    }
+    if (!pos153.includes('lastSavedOSPrintDataRef') || !pos153.includes('buildOrderItems') || !pos153.includes('hasParcelRatio')) {
+      throw new Error('POSRegister.jsx deve conter lastSavedOSPrintDataRef, buildOrderItems e hasParcelRatio');
+    }
+    if (!pos153.includes("setCashClosingPdfData(null);") || !pos153.includes("setCashContabilSheetData(null);")) {
+      throw new Error('POSRegister.jsx deve limpar estados de impressão de fechamento antes de imprimir OS/Comprovante');
+    }
+    if (pos153.includes("(!userFixedCity && selectedCityStock === 'Venda Externa')")) {
+      throw new Error('POSRegister.jsx não deve deixar filtro do catálogo sequestrar a cidade da venda');
+    }
+    if (!pos153.includes("spray|limpa\\s*lente|estojo|flanela")) {
+      throw new Error('POSRegister.jsx deve excluir acessórios/brindes de isLensCartItem/isFrameCartItem');
+    }
+
+    console.log('  ✅ Test 153 Passed: Fase 2 (OSGeneratorModal.jsx & POSRegister.jsx) 100% validada!\n');
+  }
+
+  // ─── TEST 154: PDV->OS->Print Fase 3 — PrintableOS, PrintableLabOS & PrintableReceipt ───
+  {
+    console.log('▶ Test 154: PDV->OS->Print Fase 3 — PrintableOS.jsx, PrintableLabOS.jsx & PrintableReceipt.jsx');
+    const pOs154 = fs.readFileSync(path.join(__dirname, 'src/components/PrintableOS.jsx'), 'utf-8');
+    const pLab154 = fs.readFileSync(path.join(__dirname, 'src/components/PrintableLabOS.jsx'), 'utf-8');
+    const pRec154 = fs.readFileSync(path.join(__dirname, 'src/components/PrintableReceipt.jsx'), 'utf-8');
+
+    if (!pOs154.includes('neverResetToSequence: true') || !pOs154.includes('clientRegistration') || !pOs154.includes('displayTrocoNum')) {
+      throw new Error('PrintableOS.jsx deve usar neverResetToSequence, separar clientRegistration e suportar displayTrocoNum');
+    }
+    if (!pOs154.includes('hasOnlyAccessoryOrService')) {
+      throw new Error('PrintableOS.jsx deve bloquear fallback de receita em OS de acessório/serviço');
+    }
+    if (!pLab154.includes('neverResetToSequence: true') || !pLab154.includes('dataVendaLab') || !pLab154.includes('Perto DNP/Alt:')) {
+      throw new Error('PrintableLabOS.jsx deve preservar OS real, exibir data da venda e medidas DP/OPA/Perto');
+    }
+    if (!pRec154.includes('resolveOSFinancials') || !pRec154.includes('resolveDistinctResponsible') || !pRec154.includes('formatDateLocal')) {
+      throw new Error('PrintableReceipt.jsx deve usar resolveOSFinancials, resolveDistinctResponsible e formatDateLocal');
+    }
+
+    console.log('  ✅ Test 154 Passed: Fase 3 (Impressões A4, Lab e Comprovante) 100% validada!\n');
+  }
+
+  // ─── TEST 155: PDV->OS->Print Fase 4 — OSManagement.jsx & ClientProfileModal.jsx ───
+  {
+    console.log('▶ Test 155: PDV->OS->Print Fase 4 — OSManagement.jsx & ClientProfileModal.jsx');
+    const osMgmt155 = fs.readFileSync(path.join(__dirname, 'src/components/OSManagement.jsx'), 'utf-8');
+    const cliProf155 = fs.readFileSync(path.join(__dirname, 'src/components/ClientProfileModal.jsx'), 'utf-8');
+
+    if (osMgmt155.includes("return cleaned || 'Boleto';")) {
+      throw new Error('OSManagement.jsx cleanPaymentMethodForOS não deve retornar Boleto para métodos não-boleto');
+    }
+    if (!osMgmt155.includes('resolvedPrimaryMultiResp') || !osMgmt155.includes('isRespClearedOnO')) {
+      throw new Error('OSManagement.jsx deve respeitar resolveDistinctResponsible e RESPONSAVEL_CLEARED no Multi-OS');
+    }
+    if (!cliProf155.includes('mapCompraToPrintOS') || !cliProf155.includes('multiOrders: mappedMulti')) {
+      throw new Error('ClientProfileModal.jsx deve agrupar OSs vinculadas em multiOrders ao reimprimir Multi-OS');
+    }
+
+    console.log('  ✅ Test 155 Passed: Fase 4 (OSManagement.jsx & ClientProfileModal.jsx) 100% validada!\n');
+  }
+
+  // ─── TEST 156: Validação AST Completa do Pipeline PDV -> OS -> Impressão ───
+  {
+    console.log('▶ Test 156: Validação AST de Todos os Arquivos do Pipeline PDV -> OS -> Impressão');
+    const parserMod156 = await import('@babel/parser');
+    const parser156 = parserMod156.default || parserMod156;
+    const pipelineFiles = [
+      'src/reparcelamentoUtils.js',
+      'src/components/OSGeneratorModal.jsx',
+      'src/components/POSRegister.jsx',
+      'src/components/PrintableOS.jsx',
+      'src/components/PrintableLabOS.jsx',
+      'src/components/PrintableReceipt.jsx',
+      'src/components/OSManagement.jsx',
+      'src/components/ClientProfileModal.jsx'
+    ];
+    for (const f of pipelineFiles) {
+      const ast = parser156.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') {
+        throw new Error(`Falha de sintaxe AST em ${f}`);
+      }
+    }
+    console.log(`  ✅ Test 156 Passed: Todos os ${pipelineFiles.length} arquivos do pipeline validados via AST!\n`);
+  }
+
+  console.log('🎉 ALL 156 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

@@ -1,4 +1,28 @@
 import React from 'react';
+import {
+  resolveOSFinancials,
+  resolveDistinctResponsible,
+  resolveOSUnit
+} from '../reparcelamentoUtils';
+
+const isPlaceholderBeneficiary = (val) => /^benefici[aá]rio\s+[oó]culos/i.test(String(val || '').trim());
+
+const formatDateLocal = (raw) => {
+  if (!raw) return '';
+  if (raw instanceof Date) return isNaN(raw.getTime()) ? '' : raw.toLocaleDateString('pt-BR');
+  const str = String(raw).trim();
+  if (!str) return '';
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(str)) return str;
+  const isoDateOnly = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoDateOnly) {
+    return `${isoDateOnly[3]}/${isoDateOnly[2]}/${isoDateOnly[1]}`;
+  }
+  if (/^\d{4}-\d{2}-\d{2}T/.test(str)) {
+    const d = new Date(str);
+    if (!isNaN(d.getTime())) return d.toLocaleDateString('pt-BR');
+  }
+  return str;
+};
 
 const cleanVal = (v) => {
   if (v === null || v === undefined || v === '') return 0;
@@ -35,69 +59,41 @@ const PrintableReceipt = ({ saleData, clientData }) => {
       .replace(/(^|[^\p{L}])Carn[eê]s?(?!\p{L})/gui, '$1Boleto');
   };
 
-  const isCortesiaSale = Boolean(
-    saleData.isCortesia === true ||
-    saleData.CORTESIA === true ||
-    String(saleData.TIPO_DESCONTO || saleData.descontoTipo || '').toUpperCase() === 'CORTESIA' ||
-    String(saleData.formaPagamento || saleData.FORMAS_PAGAMENTO || saleData['FORMA_PAGTO'] || '').toLowerCase().includes('cortesia')
-  );
-
-  const totalVendaNum = isCortesiaSale
-    ? 0
-    : cleanVal(
-        saleData.valorTotal ??
-        saleData['VALOR TOTAL'] ??
-        saleData['VALOR DA VENDA'] ??
-        saleData['VALOR_TOTAL'] ??
-        saleData.valor ??
-        saleData['VALOR'] ??
-        saleData.subtotal ??
-        0
-      );
-
-  const subtotalNum = cleanVal(
-    saleData.subtotal ||
-    saleData['SUBTOTAL'] ||
-    (totalVendaNum + cleanVal(saleData.descontoVoucher || saleData['DESCONTO_VOUCHER'] || 0) + cleanVal(saleData.desconto || saleData['DESCONTO'] || 0)) ||
-    totalVendaNum
-  );
-
-  const valorEntradaNum = cleanVal(
-    saleData.valorEntrada ||
-    saleData['VALOR ENTRADA'] ||
-    saleData['SINAL'] ||
-    saleData.sinal ||
-    0
-  );
-
-  const rawRestanteNum = cleanVal(
-    saleData.restante ||
-    saleData['RESTANTE'] ||
-    saleData.saldoRestante ||
-    0
-  );
-
-  const saldoRestanteNum = rawRestanteNum > 0
-    ? rawRestanteNum
-    : (valorEntradaNum > 0 && totalVendaNum > valorEntradaNum ? Math.max(0, totalVendaNum - valorEntradaNum) : 0);
+  const resolvedFin = resolveOSFinancials(saleData, {});
+  const isCortesiaSale = Boolean(resolvedFin.isCortesia);
+  const isVoucherFullSale = Boolean(resolvedFin.isVoucherFullDiscount);
+  const totalVendaNum = resolvedFin.total;
+  const subtotalNum = resolvedFin.subtotal > 0 ? resolvedFin.subtotal : (totalVendaNum + resolvedFin.desconto + resolvedFin.descontoVoucher);
+  const descontoVoucherNum = cleanVal(saleData.descontoVoucher ?? saleData['DESCONTO_VOUCHER'] ?? resolvedFin.descontoVoucher ?? 0);
+  const descontoManualNum = cleanVal(saleData.desconto ?? saleData['DESCONTO'] ?? resolvedFin.desconto ?? 0);
+  const descontoPctNum = cleanVal(saleData.descontoPercentual ?? saleData['DESCONTO_PERCENTUAL'] ?? resolvedFin.descontoPercentual ?? 0);
+  const activeVoucherText = (saleData.voucherRemoved || isCortesiaSale)
+    ? ''
+    : String(saleData.voucher?.CODIGO || saleData.voucher?.codigo || saleData.VOUCHER || saleData.voucher || '').trim();
+  const valorEntradaNum = resolvedFin.entrada;
+  const saldoRestanteNum = resolvedFin.restante;
 
   const trocoTotalNum = cleanVal(
-    saleData.trocoTotal ||
-    saleData['TROCO'] ||
-    saleData['TROCO_TOTAL'] ||
-    saleData.troco ||
+    saleData.trocoTotal ??
+    saleData['TROCO'] ??
+    saleData['TROCO_TOTAL'] ??
+    saleData.troco ??
     0
   );
 
   const receiptDateTimeStr = (() => {
     const raw = saleData.dataHora || saleData.timestamp || saleData.DATA_HORA || saleData['DATA  DA VENDA'] || saleData['DATA DA VENDA'] || saleData.DATA;
+    const fallbackTime = saleData.hora || saleData.HORA || '';
     if (!raw) {
       return `${new Date().toLocaleDateString('pt-BR')} às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
     }
     if (typeof raw === 'string' && raw.includes('/')) {
       if (raw.includes('às') || raw.includes(':')) return raw;
-      const time = saleData.hora || saleData.HORA || '';
-      return time ? `${raw} às ${time}` : raw;
+      return fallbackTime ? `${raw} às ${fallbackTime}` : raw;
+    }
+    if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
+      const localDate = formatDateLocal(raw.trim());
+      return fallbackTime ? `${localDate} às ${fallbackTime}` : localDate;
     }
     const d = new Date(raw);
     if (!isNaN(d.getTime())) {
@@ -109,6 +105,9 @@ const PrintableReceipt = ({ saleData, clientData }) => {
   const effectivePagamentosLista = (() => {
     if (Array.isArray(saleData.pagamentosLista) && saleData.pagamentosLista.length > 0) {
       return saleData.pagamentosLista;
+    }
+    if (Array.isArray(saleData.payments) && saleData.payments.length > 0) {
+      return saleData.payments;
     }
     if (typeof saleData.pagamentosLista === 'string' && saleData.pagamentosLista.trim().startsWith('[')) {
       try {
@@ -136,6 +135,15 @@ const PrintableReceipt = ({ saleData, clientData }) => {
         try { items = JSON.parse(rawItens); } catch (_) { items = []; }
       } else if (Array.isArray(rawItens)) {
         items = rawItens;
+      }
+    }
+    if (Array.isArray(items) && items.length > 0 && (saleData.DATA_EDICAO || saleData.FOI_AJUSTADA)) {
+      const editedArm = String(saleData.armacao || saleData['ARMAÇÃO'] || '').trim().toLowerCase();
+      const editedLen = String(saleData.lente || saleData['LENTE'] || '').trim().toLowerCase();
+      const names = items.filter(Boolean).map(it => String(typeof it === 'string' ? it : (it.nome || it.produto || it.PRODUTO || '')).trim().toLowerCase());
+      if ((editedArm && !names.some(n => n.includes(editedArm) || editedArm.includes(n))) ||
+          (editedLen && !names.some(n => n.includes(editedLen) || editedLen.includes(n)))) {
+        items = [];
       }
     }
     return Array.isArray(items) ? items : [];
@@ -210,40 +218,23 @@ const PrintableReceipt = ({ saleData, clientData }) => {
             <p className="text-[10px] text-gray-700 uppercase">Comprovante de Venda Não Fiscal</p>
             <p className="text-[10px] text-gray-600 mt-1">Data: {receiptDateTimeStr}</p>
             {(() => {
-              const receiptOS = String(saleData.numeroOS || saleData['OS DA VENDA'] || saleData['OS'] || saleData['VENDA_OS'] || '').replace(/^#+/, '');
+              const receiptOS = String(
+                saleData.numeroOS || saleData.osNumber || saleData.osNumero ||
+                saleData['OS DA VENDA'] || saleData['OS'] || saleData['VENDA_OS'] ||
+                saleData['Nº DA OS'] || saleData['Num OS'] || saleData['OS da COMPRA'] || saleData['OS da VENDA'] || ''
+              ).replace(/^#+/, '').trim();
               return receiptOS ? <p className="text-xs font-bold mt-1">Ordem de Serviço: #{receiptOS}</p> : null;
             })()}
           </div>
 
           {/* Dados do Cliente */}
           {(() => {
-            const clientName = safeClient['Nome Completo'] || safeClient['NOME'] || safeClient['Cliente'] || saleData['CLIENTE'] || saleData.clientName || 'Cliente não identificado';
-            const clientCpf = safeClient['CPF / CNPJ'] || safeClient['CPF'] || saleData['CPF'] || saleData.clientCPF || '';
-            const respCleared = saleData.RESPONSAVEL_CLEARED === true;
-            const respName = respCleared ? '' : String(
-              saleData.customRespName ||
-              saleData['RESPONSAVEL_NOME'] ||
-              saleData['RESPONSAVEL_LEGAL'] ||
-              saleData['Responsável Nome'] ||
-              saleData.responsavelNome ||
-              safeClient['Responsável Nome'] ||
-              safeClient['Responsável Legal'] ||
-              safeClient['RESPONSAVEL_LEGAL'] ||
-              safeClient['RESPONSAVEL_NOME'] ||
-              safeClient['responsavelNome'] ||
-              ''
-            ).trim();
-            const respCpf = respCleared ? '' : String(
-              saleData.customRespCpf ||
-              saleData['RESPONSAVEL_CPF'] ||
-              saleData['Responsável CPF'] ||
-              saleData.responsavelCpf ||
-              safeClient['Responsável CPF'] ||
-              safeClient['RESPONSAVEL_CPF'] ||
-              safeClient['responsavelCpf'] ||
-              ''
-            ).trim();
-            const pacName = String(
+            const clientName = saleData['TITULAR_NOME'] || saleData['CLIENTE'] || saleData.clientName || safeClient['Nome Completo'] || safeClient['NOME'] || safeClient['Cliente'] || 'Cliente não identificado';
+            const clientCpf = saleData['CPF'] || saleData['CLIENTE_CPF'] || saleData.clientCPF || safeClient['CPF / CNPJ'] || safeClient['CPF'] || '';
+            const resolvedReceiptResp = resolveDistinctResponsible(saleData, safeClient);
+            const respName = resolvedReceiptResp.respName;
+            const respCpf = resolvedReceiptResp.respCpf;
+            const rawPacName = String(
               saleData.pacienteNome ||
               saleData.PACIENTE ||
               saleData.NOME_BENEFICIARIO ||
@@ -252,7 +243,9 @@ const PrintableReceipt = ({ saleData, clientData }) => {
               safeClient.PACIENTE ||
               ''
             ).trim();
-            const phone = safeClient['WhatsApp'] || safeClient['TELEFONE'] || saleData.TELEFONE || '';
+            const pacName = isPlaceholderBeneficiary(rawPacName) ? '' : rawPacName;
+            const phone = saleData.TELEFONE || safeClient['WhatsApp'] || safeClient['TELEFONE'] || '';
+            const receiptUnit = resolveOSUnit(saleData, safeClient);
 
             return (
               <div className="border-b border-black pb-3 mb-3 text-[11px] space-y-0.5">
@@ -270,8 +263,8 @@ const PrintableReceipt = ({ saleData, clientData }) => {
                 {phone && (
                   <p><strong>WhatsApp:</strong> {phone}</p>
                 )}
-                {(saleData.cidade || saleData.CIDADE) && (
-                  <p><strong>Unidade / Loja:</strong> {saleData.cidade || saleData.CIDADE}</p>
+                {receiptUnit && (
+                  <p><strong>Unidade / Loja:</strong> {receiptUnit}</p>
                 )}
                 {(saleData.vendedor || saleData.VENDEDOR) && (
                   <p><strong>Atendente:</strong> {saleData.vendedor || saleData.VENDEDOR}</p>
@@ -331,20 +324,22 @@ const PrintableReceipt = ({ saleData, clientData }) => {
               <span>Subtotal:</span>
               <span>{fmtMoeda(subtotalNum)}</span>
             </div>
-            {(saleData.descontoVoucher > 0 || saleData['DESCONTO_VOUCHER'] > 0) && (
+            {descontoVoucherNum > 0 && !isCortesiaSale && (
               <div className="flex justify-between text-gray-700">
-                <span>Cupom {saleData.voucher?.CODIGO || saleData.voucher?.codigo || saleData.VOUCHER || saleData.voucher ? `(${saleData.voucher?.CODIGO || saleData.voucher?.codigo || saleData.VOUCHER || saleData.voucher})` : ''}:</span>
-                <span>- {fmtMoeda(saleData.descontoVoucher || saleData['DESCONTO_VOUCHER'])}</span>
+                <span>Cupom{activeVoucherText ? ` (${activeVoucherText})` : ''}:</span>
+                <span>- {fmtMoeda(descontoVoucherNum)}</span>
               </div>
             )}
-            {(saleData.desconto > 0 || saleData['DESCONTO'] > 0 || saleData.isCortesia || saleData.CORTESIA) && (
+            {(descontoManualNum > 0 || isCortesiaSale || isVoucherFullSale) && (
               <div className="flex justify-between text-gray-700 font-bold">
                 <span>
-                  {saleData.isCortesia || saleData.CORTESIA || saleData.TIPO_DESCONTO === 'CORTESIA'
+                  {isCortesiaSale
                     ? '🎁 Cortesia (100% Desconto):'
-                    : `Desconto do Produto${saleData.descontoTipo === 'PORCENTAGEM' || saleData.TIPO_DESCONTO === 'PORCENTAGEM' || (saleData.descontoPercentual || saleData.DESCONTO_PERCENTUAL) > 0 ? ` (${saleData.descontoPercentual || saleData.DESCONTO_PERCENTUAL}%)` : ''}:`}
+                    : isVoucherFullSale && descontoManualNum <= 0
+                    ? `🎟️ Quitado por Voucher 100%${activeVoucherText ? ` (${activeVoucherText})` : ''}:`
+                    : `Desconto do Produto${descontoPctNum > 0 ? ` (${descontoPctNum}%)` : ''}:`}
                 </span>
-                <span>- {fmtMoeda(saleData.desconto || saleData['DESCONTO'] || subtotalNum)}</span>
+                <span>- {fmtMoeda(isCortesiaSale ? subtotalNum : (descontoManualNum > 0 ? descontoManualNum : subtotalNum))}</span>
               </div>
             )}
             <div className="flex justify-between font-black text-sm pt-1 border-t border-dashed border-gray-400">
@@ -410,8 +405,8 @@ const PrintableReceipt = ({ saleData, clientData }) => {
                 {(saleData.boletoTitularTipo || saleData.BOLETO_TITULAR_TIPO) && (
                   <span className="font-bold text-[9px] uppercase">
                     Titular: {(saleData.boletoTitularTipo || saleData.BOLETO_TITULAR_TIPO) === 'responsavel'
-                      ? `Responsável (${saleData.boletoPagadorNome || saleData.BOLETO_PAGADOR_NOME || 'Responsável'})`
-                      : `Cliente (${saleData.boletoPagadorNome || saleData.BOLETO_PAGADOR_NOME || saleData.CLIENTE || 'Cliente'})`
+                      ? `Responsável (${saleData.boletoPagadorNome || saleData.BOLETO_PAGADOR_NOME || 'Responsável'}${(saleData.boletoPagadorCpf || saleData.BOLETO_PAGADOR_CPF) ? ` - CPF: ${saleData.boletoPagadorCpf || saleData.BOLETO_PAGADOR_CPF}` : ''})`
+                      : `Cliente (${saleData.boletoPagadorNome || saleData.BOLETO_PAGADOR_NOME || saleData.CLIENTE || 'Cliente'}${(saleData.boletoPagadorCpf || saleData.BOLETO_PAGADOR_CPF) ? ` - CPF: ${saleData.boletoPagadorCpf || saleData.BOLETO_PAGADOR_CPF}` : ''})`
                     }
                   </span>
                 )}
@@ -419,7 +414,7 @@ const PrintableReceipt = ({ saleData, clientData }) => {
               <div className="grid grid-cols-2 gap-1">
                 {effectiveParcelas.map((parc, idx) => (
                   <div key={idx} className="flex justify-between pr-2">
-                    <span>{parc.numero}ª {parc.vencimento}:</span>
+                    <span>{parc.numero || idx + 1}ª {formatDateLocal(parc.vencimento)}:</span>
                     <span>{fmtMoeda(parc.valor)}</span>
                   </div>
                 ))}

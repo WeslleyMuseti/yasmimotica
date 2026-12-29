@@ -10,6 +10,13 @@ const parseCurrencyPrint = (val) => {
   if (!str) return 0;
   if (str.includes(',')) {
     str = str.replace(/\./g, '').replace(',', '.');
+  } else if (str.includes('.')) {
+    const parts = str.split('.');
+    if (parts.length === 2 && parts[1].length === 3 && parts[0].length >= 1) {
+      str = parts.join('');
+    } else if (parts.length > 2) {
+      str = str.replace(/\./g, '');
+    }
   }
   const num = parseFloat(str);
   return isNaN(num) ? 0 : num;
@@ -17,15 +24,7 @@ const parseCurrencyPrint = (val) => {
 
 const formatCurrencyPrint = (val) => {
   if (val === null || val === undefined || val === '') return '0,00';
-  if (typeof val === 'number') {
-    return isNaN(val) ? '0,00' : val.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
-  let str = String(val).replace(/R\$\s?/g, '').trim();
-  if (!str) return '0,00';
-  if (str.includes(',')) {
-    str = str.replace(/\./g, '').replace(',', '.');
-  }
-  const num = parseFloat(str);
+  const num = parseCurrencyPrint(val);
   return isNaN(num) ? '0,00' : num.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 };
 
@@ -47,8 +46,7 @@ const formatDatePrint = (dStr) => {
 const isPlaceholderBeneficiary = (val) => /^benefici[aá]rio\s+[oó]culos/i.test(String(val || '').trim());
 
 const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total = 1 }) => {
-  const safeClient = {
-    ...(osData?.raw || {}),
+  const clientRegistration = {
     ...(osData?.clientData || {}),
     ...(osData?.matchedClient || {}),
     ...(clientData || {})
@@ -57,19 +55,45 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
     ...(osData?.raw || {}),
     ...(osData || {})
   };
+  const safeClient = {
+    ...clientRegistration,
+    ...(osData?.raw || {})
+  };
 
-  const rawOsNumberCheck = String(osData.numeroOS || osData['OS DA VENDA'] || osData['OS'] || osData['VENDA_OS'] || safeClient['OS DA VENDA'] || safeClient['OS'] || '').trim();
-  const isPrimaryOSNumber = Number(osData.osIndex) === 1 || /-1$/.test(rawOsNumberCheck) || (isMulti && index === 1);
-  const isCortesiaRaw = Boolean(osData.isCortesia || osData.CORTESIA || osData.raw?.isCortesia || osData.raw?.CORTESIA || String(osData.formasPagamento || osData.FORMAS_PAGAMENTO || '').toLowerCase().includes('cortesia'));
-  const isSecondary = !isPrimaryOSNumber && Boolean(
-    osData.isSecondaryOS ||
-    (isMulti && index > 1 && (osData.financeiroUnificado || (!isCortesiaRaw && parseCurrencyPrint(osData.valorTotal) === 0)))
+  const rawOsNumberCheck = String(osSource.numeroOS || osSource['OS DA VENDA'] || osSource['OS'] || osSource['VENDA_OS'] || clientRegistration['OS DA VENDA'] || clientRegistration['OS'] || '').trim();
+  const isPrimaryOSNumber = Number(osSource.osIndex) === 1 || /-\s*1$/.test(rawOsNumberCheck) || (isMulti && index === 1);
+  const rawFpCheck = String(osSource.formasPagamento || osSource.formaPagamento || osSource.FORMAS_PAGAMENTO || osSource.FORMA_PAGTO || '').toLowerCase();
+  const isCortesiaRaw = Boolean(
+    osSource.isCortesia === true ||
+    osSource.CORTESIA === true ||
+    String(osSource.TIPO_DESCONTO || osSource.tipo_desconto || osSource.descontoTipo || '').toUpperCase() === 'CORTESIA' ||
+    rawFpCheck.includes('cortesia') ||
+    rawFpCheck.includes('voucher 100%') ||
+    rawFpCheck.includes('desconto 100%')
   );
-  const saleDate = osData.dataVenda || osData['DATA  DA VENDA'] || osData['DATA DA VENDA'] || osData['DATA_VENDA'] || osData['Data da Venda'] || osData['DATA'] || osData['Data'] || safeClient['DATA  DA VENDA'] || safeClient['DATA'] || '';
-  const saleTime = osData.hora || osData.HORA || safeClient.hora || safeClient.HORA || (typeof saleDate === 'string' && saleDate.includes(':') ? saleDate.split(/\s+/)[1] : (osData.DATA_HORA && typeof osData.DATA_HORA === 'string' && osData.DATA_HORA.includes(':') ? osData.DATA_HORA.split(/\s+/)[1] : ''));
+  const isSecondary = !isPrimaryOSNumber && Boolean(
+    osSource.isSecondaryOS ||
+    osSource.financeiroUnificado ||
+    (isMulti && index > 1 && (!isCortesiaRaw && parseCurrencyPrint(osSource.valorTotal ?? osSource['VALOR TOTAL']) === 0))
+  );
+  const saleDate = osSource.dataVenda || osSource['DATA  DA VENDA'] || osSource['DATA DA VENDA'] || osSource['DATA_VENDA'] || osSource['Data da Venda'] || osSource['data_venda'] || osSource['DATA'] || osSource['Data'] || '';
+  const saleTime = (() => {
+    const direct = osSource.hora || osSource.HORA || '';
+    if (direct) return String(direct).trim();
+    const dh = String(osSource.DATA_HORA || osSource.dataHora || '').trim();
+    if (dh.includes('T')) {
+      const d = new Date(dh);
+      if (!isNaN(d.getTime())) return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    }
+    if (dh.includes(':')) return dh.split(/\s+/)[1] || '';
+    if (typeof saleDate === 'string' && saleDate.includes(':')) return saleDate.split(/\s+/)[1] || '';
+    return '';
+  })();
+  const osDataEntrega = osSource.dataEntrega || osSource.dtEntrega || osSource['PREVISAO_ENTREGA'] || osSource['DATA_ENTREGA'] || osSource['DATA ENTREGA ÓCULOS'] || osSource['Previsão Entrega'] || '';
+  const osObservacoes = String(osSource.observacoes ?? osSource['OBSERVACOES'] ?? osSource['OBS'] ?? osSource['Observações'] ?? '').trim();
 
   // ─── UNIDADE DA LOJA ONDE A OS FOI EMITIDA ───────────────────────
-  const osUnit = resolveOSUnit(osData, safeClient);
+  const osUnit = resolveOSUnit(osSource, clientRegistration);
 
   // ─── DADOS COMPLETOS DO CLIENTE TITULAR ─────────────────────────
   const pickRealName = (...candidates) => {
@@ -80,17 +104,18 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
     return 'Cliente';
   };
   const clientName = pickRealName(
-    safeClient['TITULAR_NOME'],
-    safeClient['TITULAR_COMPRA'],
-    safeClient['COMPRADOR_NOME'],
-    safeClient['Nome Completo'],
-    safeClient['NOME'],
-    safeClient['CLIENTE'],
-    safeClient['Nome'],
-    osData['TITULAR_NOME'],
-    osData['nomeCliente'],
-    osData['CLIENTE'],
-    osData.clientName
+    osSource['TITULAR_NOME'],
+    osSource['TITULAR_COMPRA'],
+    osSource['COMPRADOR_NOME'],
+    osSource['nomeCliente'],
+    osSource['CLIENTE'],
+    osSource['NOME CLIENTE'],
+    osSource.clientName,
+    clientRegistration['TITULAR_NOME'],
+    clientRegistration['Nome Completo'],
+    clientRegistration['NOME'],
+    clientRegistration['CLIENTE'],
+    clientRegistration['Nome']
   );
   const clientZap = safeClient['WhatsApp'] || safeClient['TELEFONE'] || safeClient['Telefone'] || safeClient['Celular'] || safeClient['FONE'] || safeClient['Telefone Cliente'] || 'Não informado';
   const clientCpf = safeClient['CPF / CNPJ'] || safeClient['CPF'] || safeClient['CNPJ'] || safeClient['CLIENTE_CPF'] || safeClient['Cpf'] || osData.clientCPF || 'Não informado';
@@ -156,13 +181,25 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
   const beneficiaryName = isPlaceholderBeneficiary(rawBeneficiaryName) ? '' : rawBeneficiaryName;
 
   // ─── DADOS COMPLETOS DO RESPONSÁVEL LEGAL ─────────────────────
-  const resolvedResp = resolveDistinctResponsible(osData, safeClient);
+  const resolvedResp = resolveDistinctResponsible(osSource, clientRegistration);
   const respName = resolvedResp.respName;
   const respCpf = resolvedResp.respCpf;
-  const respRg = safeClient['Responsável RG'] || safeClient['RESPONSAVEL_RG'] || safeClient['RG Responsável'] || safeClient['responsavelRg'] || osData['Responsável RG'] || osData['RESPONSAVEL_RG'] || '';
-  const respNascRaw = safeClient['Responsável Data de Nascimento'] || safeClient['RESPONSAVEL_DATA_NASCIMENTO'] || safeClient['Nascimento Responsável'] || safeClient['responsavelNascimento'] || osData['Responsável Data de Nascimento'] || '';
+  const regRespName = String(
+    clientRegistration['Responsável Nome'] ||
+    clientRegistration['Responsável Legal'] ||
+    clientRegistration['RESPONSAVEL_LEGAL'] ||
+    clientRegistration['RESPONSAVEL_NOME'] ||
+    clientRegistration['responsavelNome'] ||
+    ''
+  ).trim();
+  const isSameRespAsRegistration = Boolean(
+    respName && regRespName && respName.trim().toLowerCase() === regRespName.toLowerCase()
+  );
+  const respSrc = isSameRespAsRegistration ? { ...clientRegistration, ...osSource } : osSource;
+  const respRg = respSrc['Responsável RG'] || respSrc['RESPONSAVEL_RG'] || respSrc['RG Responsável'] || respSrc['responsavelRg'] || '';
+  const respNascRaw = respSrc['Responsável Data de Nascimento'] || respSrc['RESPONSAVEL_DATA_NASCIMENTO'] || respSrc['Nascimento Responsável'] || respSrc['responsavelNascimento'] || '';
   const respNasc = respNascRaw ? formatDatePrint(respNascRaw) : '';
-  const respZap = safeClient['Responsável WhatsApp'] || safeClient['RESPONSAVEL_WHATSAPP'] || safeClient['RESPONSAVEL_TELEFONE'] || safeClient['WhatsApp Responsável'] || safeClient['Telefone Responsável'] || safeClient['responsavelWhatsApp'] || osData['Responsável WhatsApp'] || '';
+  const respZap = respSrc['Responsável WhatsApp'] || respSrc['RESPONSAVEL_WHATSAPP'] || respSrc['RESPONSAVEL_TELEFONE'] || respSrc['WhatsApp Responsável'] || respSrc['Telefone Responsável'] || respSrc['responsavelWhatsApp'] || '';
 
   // 🛡️ Exibe Responsável Legal sempre que houver um responsável distinto do cliente titular
   const hasDistinctResp = Boolean(
@@ -170,12 +207,12 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
     (!clientName || respName.trim().toLowerCase() !== clientName.trim().toLowerCase())
   );
 
-  const respRua = safeClient['Responsável Rua'] || safeClient['RESPONSAVEL_RUA'] || '';
-  const respNum = safeClient['Responsável Número'] || safeClient['RESPONSAVEL_NUMERO'] || '';
-  const respBairro = safeClient['Responsável Bairro'] || safeClient['RESPONSAVEL_BAIRRO'] || '';
-  const respCidade = safeClient['Responsável Cidade'] || safeClient['RESPONSAVEL_CIDADE'] || '';
-  const respEstado = safeClient['Responsável Estado'] || safeClient['RESPONSAVEL_ESTADO'] || '';
-  const respCep = safeClient['Responsável CEP'] || safeClient['RESPONSAVEL_CEP'] || '';
+  const respRua = respSrc['Responsável Rua'] || respSrc['RESPONSAVEL_RUA'] || '';
+  const respNum = respSrc['Responsável Número'] || respSrc['RESPONSAVEL_NUMERO'] || '';
+  const respBairro = respSrc['Responsável Bairro'] || respSrc['RESPONSAVEL_BAIRRO'] || '';
+  const respCidade = respSrc['Responsável Cidade'] || respSrc['RESPONSAVEL_CIDADE'] || '';
+  const respEstado = respSrc['Responsável Estado'] || respSrc['RESPONSAVEL_ESTADO'] || '';
+  const respCep = respSrc['Responsável CEP'] || respSrc['RESPONSAVEL_CEP'] || '';
 
   const respAddressParts = [
     respRua && respNum ? `${respRua}, nº ${respNum}` : (respRua || (respNum ? `Nº ${respNum}` : '')),
@@ -186,45 +223,47 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
   const respAddress = respAddressParts.length > 0 ? respAddressParts.join(' - ') : '';
 
   const respRef1 = formatRef(
-    safeClient['Responsável Nome Referência 1'] || safeClient['Responsável Nome Ref. 1'] || safeClient['RESPONSAVEL_NOME_REF_1'],
-    safeClient['Responsável Referência 1'] || safeClient['Responsável Ref. 1'] || safeClient['RESPONSAVEL_REF_1'] || safeClient['RESPONSAVEL_TELEFONE_REF_1'],
-    safeClient['Responsável Parentesco Ref. 1'] || safeClient['RESPONSAVEL_PARENTESCO_1']
+    respSrc['Responsável Nome Referência 1'] || respSrc['Responsável Nome Ref. 1'] || respSrc['RESPONSAVEL_NOME_REF_1'],
+    respSrc['Responsável Referência 1'] || respSrc['Responsável Ref. 1'] || respSrc['RESPONSAVEL_REF_1'] || respSrc['RESPONSAVEL_TELEFONE_REF_1'],
+    respSrc['Responsável Parentesco Ref. 1'] || respSrc['RESPONSAVEL_PARENTESCO_1']
   );
   const respRef2 = formatRef(
-    safeClient['Responsável Nome Referência 2'] || safeClient['Responsável Nome Ref. 2'] || safeClient['RESPONSAVEL_NOME_REF_2'],
-    safeClient['Responsável Referência 2'] || safeClient['Responsável Ref. 2'] || safeClient['RESPONSAVEL_REF_2'] || safeClient['RESPONSAVEL_TELEFONE_REF_2'],
-    safeClient['Responsável Parentesco Ref. 2'] || safeClient['RESPONSAVEL_PARENTESCO_2']
+    respSrc['Responsável Nome Referência 2'] || respSrc['Responsável Nome Ref. 2'] || respSrc['RESPONSAVEL_NOME_REF_2'],
+    respSrc['Responsável Referência 2'] || respSrc['Responsável Ref. 2'] || respSrc['RESPONSAVEL_REF_2'] || respSrc['RESPONSAVEL_TELEFONE_REF_2'],
+    respSrc['Responsável Parentesco Ref. 2'] || respSrc['RESPONSAVEL_PARENTESCO_2']
   );
 
-  const respInstagram = safeClient['Responsável Instagram'] || safeClient['RESPONSAVEL_INSTAGRAM'] || '';
-  const respFacebook = safeClient['Responsável Facebook'] || safeClient['RESPONSAVEL_FACEBOOK'] || '';
-  const respTikTok = safeClient['Responsável TikTok'] || safeClient['RESPONSAVEL_TIKTOK'] || '';
+  const respInstagram = respSrc['Responsável Instagram'] || respSrc['RESPONSAVEL_INSTAGRAM'] || '';
+  const respFacebook = respSrc['Responsável Facebook'] || respSrc['RESPONSAVEL_FACEBOOK'] || '';
+  const respTikTok = respSrc['Responsável TikTok'] || respSrc['RESPONSAVEL_TIKTOK'] || '';
 
   // Valores canônicos com suporte total à regra de consistência financeira universal
   const resolvedFin = useMemo(() => {
-    return resolveOSFinancials(osData, safeClient);
-  }, [osData, safeClient]);
+    return resolveOSFinancials(osSource, clientRegistration);
+  }, [osData, clientData]);
 
-  const displayTotal = resolvedFin.totalFmt;
-  const displayEntrada = resolvedFin.entradaFmt;
-  const displayRestante = resolvedFin.restanteFmt;
-  const isCortesiaOS = Boolean(resolvedFin.isCortesia);
-  const isVoucherFullOS = Boolean(resolvedFin.isVoucherFullDiscount);
-  const displaySubtotalNum = resolvedFin.subtotal || 0;
-  const displayDescontoNum = resolvedFin.desconto || 0;
-  const displayDescontoVoucherNum = resolvedFin.descontoVoucher || 0;
-  const displayDescontoTotalNum = resolvedFin.descontoTotal || 0;
-  const displayDescontoPct = resolvedFin.descontoPercentual || 0;
-  const rawDisplayOSNumber = String(osData.numeroOS || osData['OS DA VENDA'] || osData['OS'] || osData['VENDA_OS'] || safeClient['OS DA VENDA'] || safeClient['OS'] || '---').replace(/^#+/, '').trim();
+  const displayTotal = isSecondary ? '0,00' : resolvedFin.totalFmt;
+  const displayEntrada = isSecondary ? '0,00' : resolvedFin.entradaFmt;
+  const displayRestante = isSecondary ? '0,00' : resolvedFin.restanteFmt;
+  const isCortesiaOS = !isSecondary && Boolean(resolvedFin.isCortesia);
+  const isVoucherFullOS = !isSecondary && Boolean(resolvedFin.isVoucherFullDiscount);
+  const displaySubtotalNum = isSecondary ? 0 : (resolvedFin.subtotal || 0);
+  const displayDescontoNum = isSecondary ? 0 : (resolvedFin.desconto || 0);
+  const displayDescontoVoucherNum = isSecondary ? 0 : (resolvedFin.descontoVoucher || 0);
+  const displayDescontoTotalNum = isSecondary ? 0 : (resolvedFin.descontoTotal || 0);
+  const displayDescontoPct = isSecondary ? 0 : (resolvedFin.descontoPercentual || 0);
+  const displayTrocoNum = isSecondary ? 0 : parseCurrencyPrint(osSource.trocoTotal ?? osSource.TROCO ?? osSource.TROCO_TOTAL ?? 0);
+  const activeVoucherCode = (osSource.voucherRemoved || isCortesiaOS) ? '' : String(osSource.voucher || osSource.VOUCHER || '').trim();
+  const rawDisplayOSNumber = String(osSource.numeroOS || osSource['OS DA VENDA'] || osSource['OS'] || osSource['VENDA_OS'] || clientRegistration['OS DA VENDA'] || clientRegistration['OS'] || '---').replace(/^#+/, '').trim();
   const displayOSNumber = (rawDisplayOSNumber && rawDisplayOSNumber !== '---')
-    ? enforceCityOSPrefix(rawDisplayOSNumber, osUnit, [], { preserveExistingValidFormat: true })
+    ? enforceCityOSPrefix(rawDisplayOSNumber, osUnit, [], { preserveExistingValidFormat: true, neverResetToSequence: true })
     : '---';
 
   // ─── PADRÃO DE ITENS DO PEDIDO (PRODUTOS & SERVIÇOS) ─────────────
   const orderItems = useMemo(() => {
     const totalSaleNum = parseCurrencyPrint(displayTotal);
-    const valArmacao = parseCurrencyPrint(osData.valorArmacao || osData.raw?.['VALOR ARMAÇÃO'] || osData.raw?.['VALOR_ARMACAO'] || osData.raw?.valorArmacao || safeClient['VALOR ARMAÇÃO'] || 0);
-    const valLente = parseCurrencyPrint(osData.valorLente || osData.raw?.['VALOR LENTE'] || osData.raw?.['VALOR_LENTE'] || osData.raw?.valorLente || safeClient['VALOR LENTE'] || 0);
+    const valArmacao = parseCurrencyPrint(osSource.valorArmacao || osSource['VALOR ARMAÇÃO'] || osSource['VALOR_ARMACAO'] || 0);
+    const valLente = parseCurrencyPrint(osSource.valorLente || osSource['VALOR LENTE'] || osSource['VALOR_LENTE'] || 0);
 
     const rawGeneralDetails = String(osData.detalhes || osData.detalhesProduto || osData.raw?.['DETALHES'] || osData.raw?.['detalhes'] || osData.raw?.['DETALHE DO PRODUTO'] || osData.raw?.['DETALHES DO PRODUTO'] || osData.raw?.['DETALHES_PRODUTO'] || '').trim();
     const rawOsObs = String(osData.observacoes || osData['OBSERVACOES'] || osData.raw?.['OBSERVACOES'] || '').trim();
@@ -248,15 +287,11 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
     if (ar) frameSpecs.push(`Aro: ${ar}`);
     const frameSpecsStr = frameSpecs.length > 0 ? `Medidas: ${frameSpecs.join(' | ')}` : '';
 
-    // 1. Se houver array de itens explícito vindo do PDV ou OS
-    let rawItens = osData.itens || safeClient.itens || (osData.raw && osData.raw.itens) || [];
+    // 1. Se houver array de itens explícito vindo do PDV ou OS (sem puxar itens antigos de outra compra do cliente)
+    let rawItens = osSource.itens || [];
     if (!Array.isArray(rawItens) || rawItens.length === 0) {
-      if (typeof osData.raw?.ITENS_JSON === 'string') {
-        try { rawItens = JSON.parse(osData.raw.ITENS_JSON); } catch (e) {}
-      } else if (typeof osData.ITENS_JSON === 'string') {
-        try { rawItens = JSON.parse(osData.ITENS_JSON); } catch (e) {}
-      } else if (typeof safeClient.ITENS_JSON === 'string') {
-        try { rawItens = JSON.parse(safeClient.ITENS_JSON); } catch (e) {}
+      if (typeof osSource.ITENS_JSON === 'string') {
+        try { rawItens = JSON.parse(osSource.ITENS_JSON); } catch (e) {}
       }
     }
     if (typeof rawItens === 'string' && rawItens.trim().startsWith('[')) {
@@ -317,17 +352,17 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
         if (item.observacoes && !extraDetails.some(d => String(d).toLowerCase().includes(String(item.observacoes).toLowerCase()))) {
           extraDetails.push(String(item.observacoes));
         }
-        if ((item.type === 'armacoes' || item.tipo === 'armacoes' || /arma[cç][aã]o/i.test(String(item.nome || item.descricao || ''))) && frameSpecsStr) {
+        if ((tipo === 'Armação' || item.type === 'armacoes' || item.tipo === 'armacoes' || /arma[cç][aã]o/i.test(String(item.nome || item.descricao || ''))) && frameSpecsStr) {
           if (!frameSpecs[0] || !extraDetails.some(d => String(d).includes(frameSpecs[0]))) {
             extraDetails.push(frameSpecsStr);
           }
         }
-        if (extraDetails.length === 0 && generalDetails && tipo !== 'Brinde / Cortesia' && tipo !== 'Serviço / Avulso' && rawItens.length === 1) {
+        if (extraDetails.length === 0 && generalDetails && tipo !== 'Brinde / Cortesia' && tipo !== 'Serviço / Avulso' && (rawItens.length === 1 || tipo === 'Armação' || tipo === 'Lente Oftálmica')) {
           extraDetails.push(String(generalDetails));
         }
 
-        const precoUnit = parseCurrencyPrint(item.preco ?? item.valor ?? 0);
-        const qtd = Number(item.qtd) || 1;
+        const precoUnit = tipo === 'Brinde / Cortesia' ? 0 : parseCurrencyPrint(item.preco ?? item.valor ?? item.PRECO ?? item.VALOR ?? item.preco_venda ?? item.PRECO_VENDA ?? 0);
+        const qtd = Number(item.qtd || item.quantidade || item.QTD) || 1;
         const total = qtd * precoUnit;
         return {
           tipo,
@@ -410,21 +445,21 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
       });
     }
 
-    if (items.length === 0 && (osData.produto || safeClient['PRODUTO'])) {
+    if (items.length === 0 && (osSource.produto || osSource['PRODUTO'])) {
       const extra = [];
       if (generalDetails) extra.push(generalDetails);
-      const ref = osData.referenciaSku || osData.raw?.['REFERENCIA_SKU'] || osData.raw?.['CODIGO'] || safeClient['REFERENCIA_SKU'] || safeClient['CODIGO'];
+      const ref = osSource.referenciaSku || osSource['REFERENCIA_SKU'] || osSource['CODIGO'];
       if (ref) extra.push(`Ref: ${ref}`);
-      const cor = osData.cor || osData.raw?.['COR'] || osData.raw?.['Cor'] || safeClient['Cor'] || safeClient['COR'];
+      const cor = osSource.cor || osSource['COR'] || osSource['Cor'];
       if (cor) extra.push(`Cor: ${cor}`);
-      const trat = osData.tratamento || osData.raw?.['TRATAMENTO'] || osData.raw?.['Tratamento'] || safeClient['Tratamento'] || safeClient['TRATAMENTO'];
+      const trat = osSource.tratamento || osSource['TRATAMENTO'] || osSource['Tratamento'];
       if (trat) extra.push(`Tratamento: ${trat}`);
-      const mat = osData.material || osData.raw?.['MATERIAL'] || osData.raw?.['Material'] || safeClient['MATERIAL'] || safeClient['Material'];
+      const mat = osSource.material || osSource['MATERIAL'] || osSource['Material'];
       if (mat) extra.push(`Material: ${mat}`);
 
       items.push({
         tipo: 'Óculos Completo',
-        nome: osData.produto || safeClient['PRODUTO'],
+        nome: osSource.produto || osSource['PRODUTO'],
         detalhes: extra.join(' | '),
         qtd: 1,
         precoUnit: totalSaleNum > 0 ? totalSaleNum : null,
@@ -453,39 +488,29 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
 
   // ─── CRONOGRAMA DE PARCELAS DO BOLETO ─────────────────────
   const installmentsList = useMemo(() => {
-    let p = osData.parcelas;
+    if (isSecondary) return [];
+    let p = osSource.parcelas;
     if (typeof p === 'string') {
       try { p = JSON.parse(p); } catch (e) {}
     }
-    if (!p && osData.PARCELAS_JSON) {
-      try { p = JSON.parse(osData.PARCELAS_JSON); } catch (e) {}
-    }
-    if (!p && osData.raw?.PARCELAS_JSON) {
-      try { p = JSON.parse(osData.raw.PARCELAS_JSON); } catch (e) {}
-    }
-    if (!p && safeClient.parcelas) {
-      p = safeClient.parcelas;
-      if (typeof p === 'string') {
-        try { p = JSON.parse(p); } catch (e) {}
-      }
-    }
-    if (!p && safeClient.PARCELAS_JSON) {
-      try { p = JSON.parse(safeClient.PARCELAS_JSON); } catch (e) {}
+    if (!Array.isArray(p) && osSource.PARCELAS_JSON) {
+      try { p = JSON.parse(osSource.PARCELAS_JSON); } catch (e) {}
     }
     if (Array.isArray(p) && p.length > 0) {
       return p;
     }
     return [];
-  }, [osData, safeClient]);
+  }, [osData, isSecondary]);
 
   // ─── RESOLUÇÃO DO MÉTODO DE PAGAMENTO DA ENTRADA E DO RESTANTE ────────
   const { resolvedFormaEntrada, resolvedFormaRestante } = useMemo(() => {
-    const rawFP = String(osData.formasPagamento || osData.formaPagamento || safeClient['FORMAS_PAGAMENTO'] || safeClient['FORMA_PAGTO'] || '');
-    const explicitEntrada = String(osData.formaPagamentoEntrada || osData.FORMA_ENTRADA || osData.raw?.FORMA_ENTRADA || safeClient['FORMA_ENTRADA'] || safeClient.formaPagamentoEntrada || '').trim();
-    const explicitRestante = String(osData.formaPagamentoRestante || osData.FORMA_RESTANTE || osData.raw?.FORMA_RESTANTE || safeClient['FORMA_RESTANTE'] || safeClient.formaPagamentoRestante || '').trim();
+    if (isSecondary) return { resolvedFormaEntrada: '', resolvedFormaRestante: '' };
+    const rawFP = String(osSource.formasPagamento || osSource.formaPagamento || osSource['FORMAS_PAGAMENTO'] || osSource['FORMA_PAGTO'] || '');
+    const explicitEntrada = String(osSource.formaPagamentoEntrada || osSource.FORMA_ENTRADA || '').trim();
+    const explicitRestante = String(osSource.formaPagamentoRestante || osSource.FORMA_RESTANTE || '').trim();
 
-    const entradaNum = parseCurrencyPrint(osData.valorEntrada ?? osData['VALOR ENTRADA'] ?? osData['SINAL'] ?? safeClient['VALOR ENTRADA']);
-    const restanteNum = parseCurrencyPrint(osData.restante ?? osData['RESTANTE'] ?? safeClient['RESTANTE']);
+    const entradaNum = resolvedFin.entrada;
+    const restanteNum = resolvedFin.restante;
 
     let entMethod = explicitEntrada;
     let restMethod = explicitRestante;
@@ -531,9 +556,10 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
 
   // ─── PARSER E FORMATAÇÃO ORGANIZADA DAS FORMAS DE PAGAMENTO ────────
   const paymentMethodsList = useMemo(() => {
-    const rawFP = osData.formasPagamento || osData.formaPagamento || safeClient['FORMAS_PAGAMENTO'] || safeClient['FORMA_PAGTO'] || '';
-    const entradaNum = parseCurrencyPrint(osData.valorEntrada ?? osData['VALOR ENTRADA'] ?? osData['SINAL'] ?? safeClient['VALOR ENTRADA']);
-    const restanteNum = parseCurrencyPrint(osData.restante ?? osData['RESTANTE'] ?? safeClient['RESTANTE']);
+    if (isSecondary) return [];
+    const rawFP = osSource.formasPagamento || osSource.formaPagamento || osSource['FORMAS_PAGAMENTO'] || osSource['FORMA_PAGTO'] || osSource['MEIO_PAGAMENTO'] || '';
+    const entradaNum = resolvedFin.entrada;
+    const restanteNum = resolvedFin.restante;
 
     if (!rawFP && installmentsList.length === 0 && !resolvedFormaEntrada && !resolvedFormaRestante) {
       return ['À Vista / Conforme Lançamento'];
@@ -720,6 +746,11 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
           const hasOwnRx = Boolean(
             osSource.odEsf || osSource['OD_ESF'] || osSource.oeEsf || osSource['OE_ESF'] ||
             osSource.odCil || osSource['OD_CIL'] || osSource.oeCil || osSource['OE_CIL'] ||
+            osSource.odEixo || osSource['OD_EIXO'] || osSource.oeEixo || osSource['OE_EIXO'] ||
+            osSource.odDnp || osSource['OD_DNP'] || osSource.oeDnp || osSource['OE_DNP'] ||
+            osSource.odAlt || osSource['OD_ALT'] || osSource.oeAlt || osSource['OE_ALT'] ||
+            osSource.odDp || osSource['OD_DP'] || osSource.oeDp || osSource['OE_DP'] ||
+            osSource.odOpa || osSource['OD_OPA'] || osSource.oeOpa || osSource['OE_OPA'] ||
             osSource.odPertoEsf || osSource['OD_PERTO_ESF'] || osSource.oePertoEsf || osSource['OE_PERTO_ESF'] ||
             osSource.adicao || osSource['ADICAO'] || osSource['Adição']
           );
@@ -727,7 +758,10 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
             (osSource.armacao || osSource['ARMAÇÃO'] || osSource['ARMACAO']) &&
             !(osSource.lente || osSource['LENTE'])
           );
-          const allowClientRxFallback = !hasOwnRx && !hasOnlyFrameOnOS;
+          const hasOnlyAccessoryOrService = Boolean(
+            orderItems.length > 0 && orderItems.every(it => /produto|brinde|servi[cç]o|acess[oó]rio/i.test(String(it.tipo || '')) && !/lente|arma[cç][aã]o/i.test(String(it.nome || '')))
+          );
+          const allowClientRxFallback = !hasOwnRx && !hasOnlyFrameOnOS && !hasOnlyAccessoryOrService;
           const rx = (camel, upper, altUpper) =>
             osSource[camel] || osSource[upper] || (altUpper ? osSource[altUpper] : '') ||
             (allowClientRxFallback ? (safeClient[upper] || safeClient[camel] || (altUpper ? safeClient[altUpper] : '') || '') : '');
@@ -908,28 +942,47 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
               ))}
             </tbody>
             <tfoot>
-              {!isSecondary && (displayDescontoTotalNum > 0 || isCortesiaOS || isVoucherFullOS) && (
-                <tr className="bg-slate-50 text-slate-800 border-t border-slate-300">
-                  <td colSpan={3} className="text-right py-0.5 px-2 border border-slate-300 text-[8px] font-bold">
-                    {displaySubtotalNum > 0 && (
-                      <span className="mr-2 text-slate-600">
-                        Subtotal: <strong className="font-mono text-slate-900">R$ {formatCurrencyPrint(displaySubtotalNum)}</strong>
-                      </span>
-                    )}
-                    <span className="uppercase tracking-wider text-emerald-900 font-black">
-                      {isCortesiaOS
-                        ? '🎁 Desconto do Produto (Cortesia 100%):'
-                        : isVoucherFullOS
-                        ? `🎟️ Desconto Voucher 100%${(osData.voucher || safeClient['VOUCHER']) ? ` (${osData.voucher || safeClient['VOUCHER']})` : ''}:`
-                        : displayDescontoVoucherNum > 0 && displayDescontoNum <= 0
-                        ? `🎟️ Desconto Voucher${displayDescontoPct > 0 ? ` (${displayDescontoPct}%)` : ''}:`
-                        : `Desconto do Produto${displayDescontoPct > 0 ? ` (${displayDescontoPct}%)` : ''}:`}
-                    </span>
-                  </td>
-                  <td colSpan={2} className="text-right py-0.5 px-2 border border-slate-300 text-[8.5px] font-black text-emerald-800 font-mono">
-                    - R$ {formatCurrencyPrint(displayDescontoTotalNum > 0 ? displayDescontoTotalNum : displaySubtotalNum)}
-                  </td>
-                </tr>
+              {!isSecondary && (displayDescontoNum > 0 || displayDescontoVoucherNum > 0 || isCortesiaOS || isVoucherFullOS) && (
+                <>
+                  {displaySubtotalNum > 0 && (
+                    <tr className="bg-slate-50 text-slate-700 border-t border-slate-300">
+                      <td colSpan={3} className="text-right py-0.5 px-2 border border-slate-300 text-[8px] font-bold uppercase">
+                        Subtotal:
+                      </td>
+                      <td colSpan={2} className="text-right py-0.5 px-2 border border-slate-300 text-[8.5px] font-bold text-slate-900 font-mono">
+                        R$ {formatCurrencyPrint(displaySubtotalNum)}
+                      </td>
+                    </tr>
+                  )}
+                  {(isCortesiaOS || displayDescontoNum > 0) && (
+                    <tr className="bg-slate-50 text-slate-800 border-t border-slate-200">
+                      <td colSpan={3} className="text-right py-0.5 px-2 border border-slate-300 text-[8px] font-bold">
+                        <span className="uppercase tracking-wider text-emerald-900 font-black">
+                          {isCortesiaOS
+                            ? '🎁 Desconto do Produto (Cortesia 100%):'
+                            : `Desconto do Produto${displayDescontoPct > 0 ? ` (${displayDescontoPct}%)` : ''}:`}
+                        </span>
+                      </td>
+                      <td colSpan={2} className="text-right py-0.5 px-2 border border-slate-300 text-[8.5px] font-black text-emerald-800 font-mono">
+                        - R$ {formatCurrencyPrint(isCortesiaOS ? (displayDescontoTotalNum > 0 ? displayDescontoTotalNum : displaySubtotalNum) : displayDescontoNum)}
+                      </td>
+                    </tr>
+                  )}
+                  {!isCortesiaOS && (displayDescontoVoucherNum > 0 || isVoucherFullOS) && (
+                    <tr className="bg-emerald-50/40 text-slate-800 border-t border-slate-200">
+                      <td colSpan={3} className="text-right py-0.5 px-2 border border-slate-300 text-[8px] font-bold">
+                        <span className="uppercase tracking-wider text-emerald-900 font-black">
+                          {isVoucherFullOS
+                            ? `🎟️ Desconto Voucher 100%${activeVoucherCode ? ` (${activeVoucherCode})` : ''}:`
+                            : `🎟️ Desconto Voucher${activeVoucherCode ? ` (${activeVoucherCode})` : ''}:`}
+                        </span>
+                      </td>
+                      <td colSpan={2} className="text-right py-0.5 px-2 border border-slate-300 text-[8.5px] font-black text-emerald-800 font-mono">
+                        - R$ {formatCurrencyPrint(displayDescontoVoucherNum > 0 ? displayDescontoVoucherNum : displaySubtotalNum)}
+                      </td>
+                    </tr>
+                  )}
+                </>
               )}
               <tr className="bg-slate-100/90 font-black text-slate-950 border-t-2 border-slate-300">
                 <td colSpan={3} className="text-right py-1 px-2 border border-slate-300 uppercase text-[8.5px] tracking-wider text-slate-800">
@@ -960,7 +1013,7 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
                 </div>
               )}
               <div className="text-[8.5px] font-bold text-rose-800 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
-                Previsão de Entrega: <span className="font-black">{formatDatePrint(osData.dataEntrega)}</span>
+                Previsão de Entrega: <span className="font-black">{formatDatePrint(osDataEntrega)}</span>
               </div>
             </div>
           </div>
@@ -1032,12 +1085,12 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
                     </span>
                   </span>
                 )}
-                {(osData.voucher || safeClient['VOUCHER']) && (
+                {!isSecondary && activeVoucherCode && (
                   <span className="text-[7.5px] font-black text-emerald-800 bg-emerald-100/90 border border-emerald-400 px-2 py-0.5 rounded shadow-xs flex items-center gap-1">
-                    <span>🎟️ Voucher: {osData.voucher || safeClient['VOUCHER']}</span>
-                    {(displayDescontoVoucherNum > 0 || parseCurrencyPrint(osData.descontoVoucher ?? osData.valorDesconto ?? osData.DESCONTO_VOUCHER ?? safeClient['DESCONTO_VOUCHER'] ?? safeClient.descontoVoucher) > 0) && (
+                    <span>🎟️ Voucher: {activeVoucherCode}</span>
+                    {displayDescontoVoucherNum > 0 && (
                       <span className="text-emerald-950 font-bold">
-                        (-R$ {formatCurrencyPrint(displayDescontoVoucherNum > 0 ? displayDescontoVoucherNum : (osData.descontoVoucher ?? osData.valorDesconto ?? osData.DESCONTO_VOUCHER ?? safeClient['DESCONTO_VOUCHER'] ?? safeClient.descontoVoucher))})
+                        (-R$ {formatCurrencyPrint(displayDescontoVoucherNum)})
                       </span>
                     )}
                   </span>
@@ -1056,27 +1109,34 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
                 </div>
               ) : isVoucherFullOS ? (
                 <div className="bg-white border border-emerald-500 rounded px-2 py-0.5 text-emerald-900 font-black text-[8px] flex items-center gap-1 shadow-xs">
-                  <span>🎟️ Quitado 100% por Voucher{(osData.voucher || safeClient['VOUCHER']) ? ` (${osData.voucher || safeClient['VOUCHER']})` : ''} — Valor a Pagar: R$ 0,00</span>
+                  <span>🎟️ Quitado 100% por Voucher{activeVoucherCode ? ` (${activeVoucherCode})` : ''} — Valor a Pagar: R$ 0,00</span>
                 </div>
               ) : (
-                paymentMethodsList.map((methodStr, idx) => (
-                  <div key={idx} className="bg-white border border-slate-300 rounded px-2 py-0.5 text-slate-900 font-bold text-[8px] flex items-center gap-1 shadow-xs">
-                    <span>{methodStr}</span>
-                  </div>
-                ))
+                <>
+                  {paymentMethodsList.map((methodStr, idx) => (
+                    <div key={idx} className="bg-white border border-slate-300 rounded px-2 py-0.5 text-slate-900 font-bold text-[8px] flex items-center gap-1 shadow-xs">
+                      <span>{methodStr}</span>
+                    </div>
+                  ))}
+                  {displayTrocoNum > 0 && (
+                    <div className="bg-emerald-50 border border-emerald-300 rounded px-2 py-0.5 text-emerald-900 font-black text-[8px] flex items-center gap-1 shadow-xs">
+                      <span>Troco: R$ {formatCurrencyPrint(displayTrocoNum)}</span>
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
             {/* Cronograma de Parcelas do Boleto se houver parcelamento */}
-            {!isSecondary && (installmentsList.length > 0 || (osData.boletoTitularTipo || osData.raw?.BOLETO_TITULAR_TIPO)) && (
+            {!isSecondary && (installmentsList.length > 0 || (osSource.boletoTitularTipo || osSource.BOLETO_TITULAR_TIPO)) && (
               <div className="mt-1 pt-1 border-t border-slate-200">
-                {(osData.boletoTitularTipo || osData.raw?.BOLETO_TITULAR_TIPO) && (
+                {(osSource.boletoTitularTipo || osSource.BOLETO_TITULAR_TIPO) && (
                   <div className="mb-1 text-[7.5px] font-bold text-slate-700 bg-indigo-50/70 border border-indigo-200 rounded px-1.5 py-0.5 flex items-center justify-between">
                     <span>Titular / Pagador das Parcelas do Boleto:</span>
                     <span className="font-black text-indigo-950 uppercase">
-                      {(osData.boletoTitularTipo || osData.raw?.BOLETO_TITULAR_TIPO) === 'responsavel'
-                        ? `Responsável: ${osData.boletoPagadorNome || osData.raw?.BOLETO_PAGADOR_NOME || safeClient['Responsável Nome'] || safeClient['Responsável'] || 'Responsável Legal'}${osData.boletoPagadorCpf || osData.raw?.BOLETO_PAGADOR_CPF ? ` (CPF: ${osData.boletoPagadorCpf || osData.raw?.BOLETO_PAGADOR_CPF})` : ''}`
-                        : `Cliente: ${osData.boletoPagadorNome || osData.raw?.BOLETO_PAGADOR_NOME || safeClient['Nome Completo'] || 'Cliente Titular'}${osData.boletoPagadorCpf || osData.raw?.BOLETO_PAGADOR_CPF ? ` (CPF: ${osData.boletoPagadorCpf || osData.raw?.BOLETO_PAGADOR_CPF})` : ''}`
+                      {(osSource.boletoTitularTipo || osSource.BOLETO_TITULAR_TIPO) === 'responsavel'
+                        ? `Responsável: ${osSource.boletoPagadorNome || osSource.BOLETO_PAGADOR_NOME || respName || 'Responsável Legal'}${osSource.boletoPagadorCpf || osSource.BOLETO_PAGADOR_CPF || respCpf ? ` (CPF: ${osSource.boletoPagadorCpf || osSource.BOLETO_PAGADOR_CPF || respCpf})` : ''}`
+                        : `Cliente: ${osSource.boletoPagadorNome || osSource.BOLETO_PAGADOR_NOME || clientName || 'Cliente Titular'}${osSource.boletoPagadorCpf || osSource.BOLETO_PAGADOR_CPF || clientCpf ? ` (CPF: ${osSource.boletoPagadorCpf || osSource.BOLETO_PAGADOR_CPF || clientCpf})` : ''}`
                       }
                     </span>
                   </div>
@@ -1103,10 +1163,10 @@ const SingleOSSheet = ({ osData, clientData, isMulti = false, index = 1, total =
         </div>
 
         {/* ─── 5. OBSERVAÇÕES DE MONTAGEM / LABORATÓRIO ──────────────── */}
-        {osData.observacoes && (
+        {osObservacoes && (
           <div className="mb-1 border border-slate-300 rounded p-1 bg-slate-50/40">
             <h3 className="text-[7.5px] font-black uppercase text-slate-700">Observações de Montagem / Laboratório:</h3>
-            <p className="text-[8px] font-medium text-slate-800 leading-tight">{osData.observacoes}</p>
+            <p className="text-[8px] font-medium text-slate-800 leading-tight">{osObservacoes}</p>
           </div>
         )}
 

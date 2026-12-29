@@ -324,12 +324,8 @@ section {
     display: block !important;
     text-align: center !important;
     z-index: 999999999 !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
     page-break-before: avoid !important;
     break-before: avoid !important;
-    page-break-after: avoid !important;
-    break-after: avoid !important;
   }
 
   #print-cash-voucher-section > div,
@@ -340,10 +336,6 @@ section {
     width: 360px !important;
     max-width: 90% !important;
     box-sizing: border-box !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
-    page-break-after: avoid !important;
-    break-after: avoid !important;
   }
 
   #print-section,
@@ -374,7 +366,21 @@ section {
     table-layout: fixed !important;
   }
 
-  #print-section > div,
+  #print-section > div.os-sheet-page,
+  #print-section > div.lab-sheet-page {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  #print-section > div.os-sheet-page:last-child,
+  #print-section > div.lab-sheet-page:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+
+  #print-section > div:not(.os-sheet-page):not(.lab-sheet-page),
   #print-client-profile > div,
   #print-cash-closing-report .avoid-break,
   #print-cash-movement-sheet .avoid-break,

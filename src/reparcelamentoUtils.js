@@ -8,13 +8,25 @@ export const parseCurrencyValue = (val) => {
   if (str.includes(',')) {
     str = str.replace(/\./g, '').replace(',', '.');
   } else {
-    const dotCount = (str.match(/\./g) || []).length;
-    if (dotCount > 1) {
-      str = str.replace(/\./g, '');
+    const parts = str.split('.');
+    if (parts.length > 2) {
+      str = parts.join('');
+    } else if (parts.length === 2 && parts[1].length === 3 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
+      // Formato milhar pt-BR sem vírgula (ex: "1.200" -> 1200)
+      str = parts.join('');
     }
   }
   const parsed = parseFloat(str);
   return isNaN(parsed) ? 0 : parsed;
+};
+
+const firstNonEmptyValue = (...vals) => {
+  for (const v of vals) {
+    if (v !== null && v !== undefined && String(v).trim() !== '') {
+      return v;
+    }
+  }
+  return null;
 };
 
 export const formatMoneyBr = (val) => {
@@ -40,83 +52,130 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
   const pRaw = p.raw || {};
   const sRaw = s.raw || {};
 
-  // 1. Extração robusta do Total declarado em todos os aliases
-  const rawTotal =
-    p.valorTotal ??
-    p['VALOR TOTAL'] ??
-    p['VALOR DA VENDA'] ??
-    p['VALOR_TOTAL'] ??
-    p['Valor Total'] ??
-    p['VALOR DO ORÇAMENTO'] ??
-    p['VALOR'] ??
-    p.totalVenda ??
-    pRaw.valorTotal ??
-    pRaw['VALOR TOTAL'] ??
-    pRaw['VALOR DA VENDA'] ??
-    pRaw['VALOR_TOTAL'] ??
-    pRaw['Valor Total'] ??
-    pRaw['VALOR'] ??
-    s.valorTotal ??
-    s['VALOR TOTAL'] ??
-    s['VALOR DA VENDA'] ??
-    s['VALOR_TOTAL'] ??
-    s['Valor Total'] ??
-    s['VALOR'] ??
-    sRaw.valorTotal ??
-    sRaw['VALOR TOTAL'] ??
-    sRaw['VALOR DA VENDA'] ??
-    sRaw['VALOR_TOTAL'] ??
-    null;
+  // Identifica se secondarySource é uma ficha de CLIENTES_CADASTRADOS (evita vazar dados de vendas antigas do cliente!)
+  const isSecondaryClientDoc = Boolean(
+    (s['Nome Completo'] || s['Data de Cadastro'] || s['Valor Devido'] || s['Status de Pagamento'] || s['Foto Documento Titular'] || s['Data de Nascimento']) &&
+    !s.saleId && !s.parentSaleId && !s.isMultiOS && !Array.isArray(s.pagamentosLista) && !s.FINANCEIRO_UNIFICADO
+  );
+  const safeS = isSecondaryClientDoc ? {} : s;
+  const safeSRaw = isSecondaryClientDoc ? {} : sRaw;
+
+  // OS secundária em venda Multi-OS com faturamento unificado SEMPRE exibe 0,00 (nunca re-infla com itensSum!)
+  const rawOsNumberCheck = String(p.numeroOS || p['OS DA VENDA'] || p['OS'] || p['VENDA_OS'] || pRaw['OS DA VENDA'] || pRaw['OS'] || '').trim();
+  const isPrimaryIdx = Number(p.osIndex ?? pRaw.osIndex) === 1 || /-1$/.test(rawOsNumberCheck);
+  const isSecondaryUnified = !isPrimaryIdx && Boolean(
+    p.isSecondaryOS === true ||
+    pRaw.isSecondaryOS === true ||
+    (
+      (p.financeiroUnificado === true || p.FINANCEIRO_UNIFICADO === true || pRaw.FINANCEIRO_UNIFICADO === true) &&
+      parseCurrencyValue(firstNonEmptyValue(p.valorTotal, p['VALOR TOTAL'], p['VALOR DA VENDA'], pRaw['VALOR TOTAL'], pRaw['VALOR DA VENDA'])) === 0 &&
+      !p.isCortesia && !p.CORTESIA && !pRaw.isCortesia && !pRaw.CORTESIA
+    )
+  );
+  if (isSecondaryUnified) {
+    return {
+      total: 0,
+      entrada: 0,
+      restante: 0,
+      totalFmt: '0,00',
+      entradaFmt: '0,00',
+      restanteFmt: '0,00',
+      totalCurrency: formatCurrencyBr(0),
+      entradaCurrency: formatCurrencyBr(0),
+      restanteCurrency: formatCurrencyBr(0),
+      subtotal: 0,
+      subtotalFmt: '0,00',
+      desconto: 0,
+      descontoFmt: '0,00',
+      descontoVoucher: 0,
+      descontoVoucherFmt: '0,00',
+      descontoTotal: 0,
+      descontoTotalFmt: '0,00',
+      descontoPercentual: 0,
+      isCortesia: false,
+      isVoucherFullDiscount: false,
+      isFreeOrder: false,
+      isSecondaryUnified: true
+    };
+  }
+
+  // 1. Extração robusta do Total declarado em todos os aliases (pulando null, undefined e "")
+  const rawTotal = firstNonEmptyValue(
+    p.valorTotal,
+    p['VALOR TOTAL'],
+    p['VALOR DA VENDA'],
+    p['VALOR_TOTAL'],
+    p['Valor Total'],
+    p['VALOR DO ORÇAMENTO'],
+    p['VALOR'],
+    p.totalVenda,
+    pRaw.valorTotal,
+    pRaw['VALOR TOTAL'],
+    pRaw['VALOR DA VENDA'],
+    pRaw['VALOR_TOTAL'],
+    pRaw['Valor Total'],
+    pRaw['VALOR'],
+    safeS.valorTotal,
+    safeS['VALOR TOTAL'],
+    safeS['VALOR DA VENDA'],
+    safeS['VALOR_TOTAL'],
+    safeS['Valor Total'],
+    safeS['VALOR'],
+    safeSRaw.valorTotal,
+    safeSRaw['VALOR TOTAL'],
+    safeSRaw['VALOR DA VENDA'],
+    safeSRaw['VALOR_TOTAL']
+  );
 
   // 2. Extração da Entrada declarada
-  const rawEntrada =
-    p.valorEntrada ??
-    p['VALOR ENTRADA'] ??
-    p['VALOR_ENTRADA'] ??
-    p['Valor Entrada'] ??
-    p['SINAL'] ??
-    p.sinal ??
-    p.entrada ??
-    pRaw.valorEntrada ??
-    pRaw['VALOR ENTRADA'] ??
-    pRaw['VALOR_ENTRADA'] ??
-    pRaw['SINAL'] ??
-    s.valorEntrada ??
-    s['VALOR ENTRADA'] ??
-    s['VALOR_ENTRADA'] ??
-    s['Valor Entrada'] ??
-    s['SINAL'] ??
-    sRaw.valorEntrada ??
-    sRaw['VALOR ENTRADA'] ??
-    null;
+  const rawEntrada = firstNonEmptyValue(
+    p.valorEntrada,
+    p['VALOR ENTRADA'],
+    p['VALOR_ENTRADA'],
+    p['Valor Entrada'],
+    p['SINAL'],
+    p.sinal,
+    p.entrada,
+    pRaw.valorEntrada,
+    pRaw['VALOR ENTRADA'],
+    pRaw['VALOR_ENTRADA'],
+    pRaw['SINAL'],
+    safeS.valorEntrada,
+    safeS['VALOR ENTRADA'],
+    safeS['VALOR_ENTRADA'],
+    safeS['Valor Entrada'],
+    safeS['SINAL'],
+    safeSRaw.valorEntrada,
+    safeSRaw['VALOR ENTRADA']
+  );
 
   // 3. Extração do Restante declarado
-  const rawRestante =
-    p.restante ??
-    p['RESTANTE'] ??
-    p['VALOR RESTANTE'] ??
-    p['VALOR_RESTANTE'] ??
-    p['Valor Restante'] ??
-    p.saldo ??
-    pRaw.restante ??
-    pRaw['RESTANTE'] ??
-    pRaw['VALOR RESTANTE'] ??
-    s.restante ??
-    s['RESTANTE'] ??
-    s['VALOR RESTANTE'] ??
-    s['Valor Restante'] ??
-    sRaw.restante ??
-    sRaw['RESTANTE'] ??
-    null;
+  const rawRestante = firstNonEmptyValue(
+    p.restante,
+    p['RESTANTE'],
+    p['VALOR RESTANTE'],
+    p['VALOR_RESTANTE'],
+    p['Valor Restante'],
+    p.saldo,
+    pRaw.restante,
+    pRaw['RESTANTE'],
+    pRaw['VALOR RESTANTE'],
+    safeS.restante,
+    safeS['RESTANTE'],
+    safeS['VALOR RESTANTE'],
+    safeS['Valor Restante'],
+    safeSRaw.restante,
+    safeSRaw['RESTANTE']
+  );
 
   let totalNum = parseCurrencyValue(rawTotal);
   let entradaNum = parseCurrencyValue(rawEntrada);
   let restanteNum = parseCurrencyValue(rawRestante);
 
-  // 4. Soma de Itens do pedido (se existirem)
-  let rawItens = p.itens || pRaw.itens || s.itens || sRaw.itens || [];
+  // 4. Soma de Itens do pedido (se existirem — nunca herda itens antigos de clientData)
+  let rawItens = p.itens || pRaw.itens || safeS.itens || safeSRaw.itens || [];
   if (!Array.isArray(rawItens) || rawItens.length === 0) {
-    const rawItensJson = p.ITENS_JSON || pRaw.ITENS_JSON || s.ITENS_JSON || sRaw.ITENS_JSON;
+    const rawItensJson = p.ITENS_JSON || pRaw.ITENS_JSON || safeS.ITENS_JSON || safeSRaw.ITENS_JSON;
     if (typeof rawItensJson === 'string') {
       try { rawItens = JSON.parse(rawItensJson); } catch (e) {}
     }
@@ -126,24 +185,24 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
   if (Array.isArray(rawItens) && rawItens.length > 0) {
     itensSum = rawItens.reduce((acc, it) => {
       if (!it) return acc;
-      const preco = parseCurrencyValue(it.preco ?? it.valor ?? it.precoUnit ?? 0);
-      const qtd = Number(it.qtd) || 1;
+      const preco = parseCurrencyValue(it.preco ?? it.valor ?? it.precoUnit ?? it.PRECO ?? it.VALOR ?? 0);
+      const qtd = Number(it.qtd ?? it.quantidade ?? it.QTD) || 1;
       const tot = parseCurrencyValue(it.total ?? (preco * qtd));
       return acc + (tot > 0 ? tot : (preco * qtd));
     }, 0);
   }
 
-  const valArmacao = parseCurrencyValue(p.valorArmacao || pRaw['VALOR ARMAÇÃO'] || pRaw['VALOR_ARMACAO'] || s['VALOR ARMAÇÃO'] || 0);
-  const valLente = parseCurrencyValue(p.valorLente || pRaw['VALOR LENTE'] || pRaw['VALOR_LENTE'] || s['VALOR LENTE'] || 0);
+  const valArmacao = parseCurrencyValue(firstNonEmptyValue(p.valorArmacao, pRaw['VALOR ARMAÇÃO'], pRaw['VALOR_ARMACAO'], safeS['VALOR ARMAÇÃO'], 0));
+  const valLente = parseCurrencyValue(firstNonEmptyValue(p.valorLente, pRaw['VALOR LENTE'], pRaw['VALOR_LENTE'], safeS['VALOR LENTE'], 0));
   const armLenteSum = valArmacao + valLente;
   if (armLenteSum > itensSum) {
     itensSum = armLenteSum;
   }
 
-  // 5. Soma de parcelas (se existirem)
-  let rawParcelas = p.parcelas || pRaw.parcelas || s.parcelas || sRaw.parcelas || [];
+  // 5. Soma de parcelas (se existirem — nunca herda parcelas antigas de clientData)
+  let rawParcelas = p.parcelas || pRaw.parcelas || safeS.parcelas || safeSRaw.parcelas || [];
   if (!Array.isArray(rawParcelas) || rawParcelas.length === 0) {
-    const rawParcJson = p.PARCELAS_JSON || pRaw.PARCELAS_JSON || s.PARCELAS_JSON || sRaw.PARCELAS_JSON;
+    const rawParcJson = p.PARCELAS_JSON || pRaw.PARCELAS_JSON || safeS.PARCELAS_JSON || safeSRaw.PARCELAS_JSON;
     if (typeof rawParcJson === 'string') {
       try { rawParcelas = JSON.parse(rawParcJson); } catch (e) {}
     }
@@ -158,17 +217,21 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
 
   // 6. Detecção de forma de pagamento exclusiva Boleto/Carnê
   const formasPgto = String(
-    p.formasPagamento ||
-    p['FORMAS_PAGAMENTO'] ||
-    p['FORMA_PAGTO'] ||
-    p['FORMA DE PAGAMENTO'] ||
-    pRaw['FORMAS_PAGAMENTO'] ||
-    pRaw['FORMA_PAGTO'] ||
-    s['FORMAS_PAGAMENTO'] ||
-    ''
+    firstNonEmptyValue(
+      p.formasPagamento,
+      p['FORMAS_PAGAMENTO'],
+      p['FORMA_PAGTO'],
+      p['FORMA DE PAGAMENTO'],
+      pRaw['FORMAS_PAGAMENTO'],
+      pRaw['FORMA_PAGTO'],
+      safeS['FORMAS_PAGAMENTO'],
+      safeS['FORMA_PAGTO'],
+      ''
+    ) || ''
   ).toLowerCase();
+  const isBoletoDeclared = formasPgto.includes('boleto') || formasPgto.includes('carnê') || formasPgto.includes('carne');
   const isApenasBoleto =
-    (formasPgto.includes('boleto') || formasPgto.includes('carnê') || formasPgto.includes('carne')) &&
+    isBoletoDeclared &&
     !formasPgto.includes('dinheiro') &&
     !formasPgto.includes('pix') &&
     !formasPgto.includes('débito') &&
@@ -178,45 +241,53 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
     !formasPgto.includes('entrada') &&
     !formasPgto.includes('sinal');
 
-  // 6.1 Detecção de Cortesia (100% de desconto) e Descontos do Produto / Voucher
-  const rawSubtotal =
-    p.subtotal ?? p['SUBTOTAL'] ?? p['Subtotal'] ??
-    pRaw.subtotal ?? pRaw['SUBTOTAL'] ??
-    s.subtotal ?? s['SUBTOTAL'] ??
-    sRaw.subtotal ?? sRaw['SUBTOTAL'] ?? null;
-  const rawDescontoManual =
-    p.desconto ?? p['DESCONTO'] ?? p['valorDesconto'] ?? p['VALOR_DESCONTO'] ??
-    pRaw.desconto ?? pRaw['DESCONTO'] ?? pRaw['valorDesconto'] ??
-    s.desconto ?? s['DESCONTO'] ?? s['valorDesconto'] ??
-    sRaw.desconto ?? sRaw['DESCONTO'] ?? null;
-  const rawDescontoVoucher =
-    p.descontoVoucher ?? p['DESCONTO_VOUCHER'] ??
-    pRaw.descontoVoucher ?? pRaw['DESCONTO_VOUCHER'] ??
-    s.descontoVoucher ?? s['DESCONTO_VOUCHER'] ??
-    sRaw.descontoVoucher ?? sRaw['DESCONTO_VOUCHER'] ?? null;
-  const rawDescontoPercentual =
-    p.descontoPercentual ?? p['DESCONTO_PERCENTUAL'] ??
-    pRaw.descontoPercentual ?? pRaw['DESCONTO_PERCENTUAL'] ??
-    s.descontoPercentual ?? s['DESCONTO_PERCENTUAL'] ??
-    sRaw.descontoPercentual ?? sRaw['DESCONTO_PERCENTUAL'] ?? 0;
+  // 6.1 Detecção de Cortesia (100% de desconto) e Descontos do Produto / Voucher (nunca herda de clientData)
+  const rawSubtotal = firstNonEmptyValue(
+    p.subtotal, p['SUBTOTAL'], p['Subtotal'],
+    pRaw.subtotal, pRaw['SUBTOTAL'],
+    safeS.subtotal, safeS['SUBTOTAL'],
+    safeSRaw.subtotal, safeSRaw['SUBTOTAL']
+  );
+  const rawDescontoManual = firstNonEmptyValue(
+    p.desconto, p['DESCONTO'], p['valorDesconto'], p['VALOR_DESCONTO'],
+    pRaw.desconto, pRaw['DESCONTO'], pRaw['valorDesconto'],
+    safeS.desconto, safeS['DESCONTO'], safeS['valorDesconto'],
+    safeSRaw.desconto, safeSRaw['DESCONTO']
+  );
+  const rawDescontoVoucher = firstNonEmptyValue(
+    p.descontoVoucher, p['DESCONTO_VOUCHER'],
+    pRaw.descontoVoucher, pRaw['DESCONTO_VOUCHER'],
+    safeS.descontoVoucher, safeS['DESCONTO_VOUCHER'],
+    safeSRaw.descontoVoucher, safeSRaw['DESCONTO_VOUCHER']
+  );
+  const rawDescontoPercentual = firstNonEmptyValue(
+    p.descontoPercentual, p['DESCONTO_PERCENTUAL'],
+    pRaw.descontoPercentual, pRaw['DESCONTO_PERCENTUAL'],
+    safeS.descontoPercentual, safeS['DESCONTO_PERCENTUAL'],
+    safeSRaw.descontoPercentual, safeSRaw['DESCONTO_PERCENTUAL'],
+    0
+  );
 
   const subtotalDeclared = parseCurrencyValue(rawSubtotal);
   let descontoManualNum = parseCurrencyValue(rawDescontoManual);
-  const descontoVoucherNum = parseCurrencyValue(rawDescontoVoucher);
+  let descontoVoucherNum = parseCurrencyValue(rawDescontoVoucher);
   const descontoPercentualNum = parseCurrencyValue(rawDescontoPercentual);
   let descontoTotalNum = +(descontoManualNum + descontoVoucherNum).toFixed(2);
 
   const explicitCortesiaFlag = Boolean(
     p.isCortesia === true || p.CORTESIA === true || String(p.CORTESIA || '').toLowerCase() === 'sim' ||
     pRaw.isCortesia === true || pRaw.CORTESIA === true || String(pRaw.CORTESIA || '').toLowerCase() === 'sim' ||
-    s.isCortesia === true || s.CORTESIA === true || String(s.CORTESIA || '').toLowerCase() === 'sim' ||
-    sRaw.isCortesia === true || sRaw.CORTESIA === true || String(sRaw.CORTESIA || '').toLowerCase() === 'sim' ||
+    safeS.isCortesia === true || safeS.CORTESIA === true || String(safeS.CORTESIA || '').toLowerCase() === 'sim' ||
+    safeSRaw.isCortesia === true || safeSRaw.CORTESIA === true || String(safeSRaw.CORTESIA || '').toLowerCase() === 'sim' ||
     formasPgto.includes('cortesia')
   );
 
   const rawVoucherCode = String(
-    p.voucher ?? p['VOUCHER'] ?? pRaw.voucher ?? pRaw['VOUCHER'] ??
-    s.voucher ?? s['VOUCHER'] ?? sRaw.voucher ?? sRaw['VOUCHER'] ?? ''
+    firstNonEmptyValue(
+      p.voucher, p['VOUCHER'], pRaw.voucher, pRaw['VOUCHER'],
+      safeS.voucher, safeS['VOUCHER'], safeSRaw.voucher, safeSRaw['VOUCHER'],
+      ''
+    ) || ''
   ).trim();
   const hasVoucherCode = Boolean(rawVoucherCode);
 
@@ -248,13 +319,16 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
     totalNum = 0;
     entradaNum = 0;
     restanteNum = 0;
-    if (descontoTotalNum <= 0 && baseGrossForCortesia > 0) {
-      if (isVoucherFullDiscount) {
-        descontoTotalNum = baseGrossForCortesia;
-      } else {
-        descontoManualNum = baseGrossForCortesia;
-        descontoTotalNum = baseGrossForCortesia;
-      }
+    if (isCortesia) {
+      descontoVoucherNum = 0;
+      descontoManualNum = baseGrossForCortesia > 0 ? baseGrossForCortesia : descontoManualNum;
+      descontoTotalNum = descontoManualNum;
+    } else if (descontoTotalNum <= 0 && baseGrossForCortesia > 0) {
+      descontoVoucherNum = baseGrossForCortesia;
+      descontoTotalNum = baseGrossForCortesia;
+    } else if (baseGrossForCortesia > 0 && descontoTotalNum < baseGrossForCortesia) {
+      descontoTotalNum = baseGrossForCortesia;
+      descontoVoucherNum = baseGrossForCortesia;
     }
   } else {
     // A. Se o total está zerado ou menor que a soma de Entrada + Restante:
@@ -263,12 +337,12 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
       if (entradaPlusRestante > 0) {
         totalNum = entradaPlusRestante;
       } else if (itensSum > 0) {
-        totalNum = itensSum;
+        totalNum = Math.max(0, +(itensSum - descontoTotalNum).toFixed(2));
       } else if (parcelasSum > 0) {
         totalNum = parcelasSum;
       }
-    } else if (entradaPlusRestante > totalNum + 0.01) {
-      // Se entrada + restante superam o total digitado, o total real é a soma de ambos
+    } else if (entradaPlusRestante > totalNum + 0.01 && descontoTotalNum <= 0) {
+      // Se não há desconto explícito e entrada + restante superam o total digitado, o total real é a soma de ambos
       totalNum = entradaPlusRestante;
     }
 
@@ -276,7 +350,7 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
     if (totalNum > 0) {
       // Se não há restante nem entrada especificados:
       if (entradaNum <= 0 && restanteNum <= 0) {
-        if (isApenasBoleto || parcelasSum >= totalNum - 0.05) {
+        if (isApenasBoleto || (isBoletoDeclared && parcelasSum >= totalNum - 0.05)) {
           restanteNum = totalNum;
           entradaNum = 0;
         } else {
@@ -290,7 +364,7 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
           // Se há parcelas ou é a prazo, o restante é a diferença
           if (parcelasSum > 0 || formasPgto.includes('boleto') || formasPgto.includes('restante') || formasPgto.includes('prazo')) {
             restanteNum = Math.max(0, +(totalNum - entradaNum).toFixed(2));
-          } else if (Math.abs(itensSum - entradaNum) < 0.05) {
+          } else if (Math.abs(itensSum - entradaNum) < 0.05 && descontoTotalNum <= 0) {
             // Os itens somam o mesmo que a entrada: total é a entrada
             totalNum = entradaNum;
             restanteNum = 0;
@@ -298,8 +372,14 @@ export const resolveOSFinancials = (primarySource = {}, secondarySource = {}) =>
             restanteNum = Math.max(0, +(totalNum - entradaNum).toFixed(2));
           }
         } else if (totalNum < entradaNum) {
-          totalNum = entradaNum;
-          restanteNum = 0;
+          if (descontoTotalNum > 0) {
+            // Desconto aplicado reduziu o total abaixo da entrada anterior: limita a entrada ao novo total
+            entradaNum = totalNum;
+            restanteNum = 0;
+          } else {
+            totalNum = entradaNum;
+            restanteNum = 0;
+          }
         }
       } else if (restanteNum > 0 && entradaNum <= 0) {
         // Se há restante e entrada não foi informada:
@@ -1444,7 +1524,32 @@ export const resolveOSUnit = (osData = {}, clientData = {}) => {
     ''
   ).toUpperCase().trim().replace(/^#+/, '').replace(/^OS[-_\s]+/i, '');
 
-  // 1. Unidade explicitamente definida como Venda Externa, Registro ou Jacupiranga na OS/Venda tem soberania sobre prefixos legados CAJ-
+  const matchCityName = (raw) => {
+    const c = String(raw || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim()
+      .toLowerCase();
+    if (!c) return '';
+    if (c.includes('extern')) return 'Venda Externa';
+    if (c.includes('registro')) return 'Registro';
+    if (c.includes('jacupiranga')) return 'Jacupiranga';
+    if (c.includes('eldorado')) return 'Eldorado';
+    if (c.includes('pariquera')) return 'Pariquera-Açu';
+    if (c.includes('sete barras')) return 'Sete Barras';
+    if (c.includes('iguape')) return 'Iguape';
+    if (c.includes('cananeia')) return 'Cananéia';
+    if (c.includes('ilha comprida')) return 'Ilha Comprida';
+    if (c.includes('juquia')) return 'Juquiá';
+    if (c.includes('miracatu')) return 'Miracatu';
+    if (c.includes('barra do turvo')) return 'Barra do Turvo';
+    if (c.includes('itariri')) return 'Itariri';
+    if (c.includes('pedro de toledo')) return 'Pedro de Toledo';
+    if (c.includes('cajati')) return 'Cajati';
+    return '';
+  };
+
+  // 1. Unidade explicitamente definida na OS/Venda
   const explicitUnitRaw = String(
     osData?.selectedCity ||
     osData?.unidade ||
@@ -1453,84 +1558,63 @@ export const resolveOSUnit = (osData = {}, clientData = {}) => {
     osData?.loja ||
     ''
   ).trim();
-  if (/extern/i.test(explicitUnitRaw) || /extern/i.test(String(osData?.CIDADE || osData?.Cidade || osData?.cidade || ''))) {
-    return 'Venda Externa';
-  }
-  if (explicitUnitRaw) {
-    if (/registro/i.test(explicitUnitRaw)) return 'Registro';
-    if (/jacupiranga/i.test(explicitUnitRaw)) return 'Jacupiranga';
-    if (/eldorado/i.test(explicitUnitRaw)) return 'Eldorado';
-    if (/pariquera/i.test(explicitUnitRaw)) return 'Pariquera-Açu';
-    if (/sete barras/i.test(explicitUnitRaw)) return 'Sete Barras';
-    if (/iguape/i.test(explicitUnitRaw)) return 'Iguape';
-    if (/cananeia/i.test(explicitUnitRaw)) return 'Cananéia';
-    if (/ilha comprida/i.test(explicitUnitRaw)) return 'Ilha Comprida';
-    if (/cajati/i.test(explicitUnitRaw)) return 'Cajati';
-  }
+  const explicitUnitMatched = matchCityName(explicitUnitRaw);
+  const cidadeOsMatched = matchCityName(osData?.CIDADE || osData?.Cidade || osData?.cidade || '');
 
-  // 2. Prefixo explícito no número da OS (EXT-, REG-, JAC-, CAJ-, ELD-, PAR-, SET-, etc.)
-  if (osNum.startsWith('EXT-') || osNum.startsWith('EXT')) return 'Venda Externa';
-  if (osNum.startsWith('REG-') || osNum.startsWith('REG')) return 'Registro';
-  if (osNum.startsWith('JAC-') || osNum.startsWith('JAC')) return 'Jacupiranga';
-  if (osNum.startsWith('ELD-') || osNum.startsWith('ELD')) return 'Eldorado';
-  if (osNum.startsWith('PAR-') || osNum.startsWith('PAR')) return 'Pariquera-Açu';
-  if (osNum.startsWith('SET-') || osNum.startsWith('SET')) return 'Sete Barras';
-  if (osNum.startsWith('IGU-') || osNum.startsWith('IGU')) return 'Iguape';
-  if (osNum.startsWith('CAN-') || osNum.startsWith('CAN')) return 'Cananéia';
-  if (osNum.startsWith('ILH-') || osNum.startsWith('ILH')) return 'Ilha Comprida';
-  if (osNum.startsWith('CAJ-') || osNum.startsWith('CAJ')) {
-    // Se o cliente/venda está marcado explicitamente como Venda Externa e sem loja física explícita, protege Venda Externa
-    const clientExplicitUnit = String(clientData?.['selectedCity'] || clientData?.['UNIDADE'] || clientData?.['LOJA'] || '').trim();
-    if (!explicitUnitRaw && /extern/i.test(clientExplicitUnit)) return 'Venda Externa';
+  // 2. Prefixo oficial explícito no número da OS tem soberania sobre defaults genéricos (ex: REG-015, JAC-003, JUQ-001, EXT-002)
+  const prefixUnitMap = [
+    ['EXT', 'Venda Externa'],
+    ['REG', 'Registro'],
+    ['JAC', 'Jacupiranga'],
+    ['ELD', 'Eldorado'],
+    ['PAR', 'Pariquera-Açu'],
+    ['SET', 'Sete Barras'],
+    ['IGU', 'Iguape'],
+    ['CAN', 'Cananéia'],
+    ['ILH', 'Ilha Comprida'],
+    ['JUQ', 'Juquiá'],
+    ['MIR', 'Miracatu'],
+    ['BDT', 'Barra do Turvo'],
+    ['ITA', 'Itariri'],
+    ['PDT', 'Pedro de Toledo']
+  ];
+  for (const [pref, unitLabel] of prefixUnitMap) {
+    if (osNum.startsWith(`${pref}-`) || new RegExp(`^${pref}\\d`).test(osNum)) {
+      return unitLabel;
+    }
+  }
+  if (osNum.startsWith('CAJ-') || /^CAJ\d/.test(osNum)) {
+    if (explicitUnitMatched === 'Venda Externa') return 'Venda Externa';
+    if (!explicitUnitMatched) {
+      const clientExplicitUnit = matchCityName(clientData?.['selectedCity'] || clientData?.['UNIDADE'] || clientData?.['LOJA'] || '');
+      if (clientExplicitUnit === 'Venda Externa') return 'Venda Externa';
+    }
     return 'Cajati';
   }
 
-  // 3. Unidade explicitamente gravada na OS / Venda
+  // Se não houver loja física explícita definida nem prefixo oficial, respeita Venda Externa no campo CIDADE
+  if (!explicitUnitMatched && cidadeOsMatched === 'Venda Externa') {
+    return 'Venda Externa';
+  }
+
+  if (explicitUnitMatched) return explicitUnitMatched;
+  if (cidadeOsMatched) return cidadeOsMatched;
+
+  // 3. Unidade explicitamente gravada na OS / Venda (texto customizado)
   const directUnit = osData?.unidade || osData?.selectedCity || osData?.CIDADE || osData?.LOJA || osData?.Cidade;
   if (directUnit && String(directUnit).trim()) {
-    const uClean = String(directUnit).trim();
-    if (/registro/i.test(uClean)) return 'Registro';
-    if (/jacupiranga/i.test(uClean)) return 'Jacupiranga';
-    if (/extern/i.test(uClean)) return 'Venda Externa';
-    if (/eldorado/i.test(uClean)) return 'Eldorado';
-    if (/pariquera/i.test(uClean)) return 'Pariquera-Açu';
-    if (/sete barras/i.test(uClean)) return 'Sete Barras';
-    if (/iguape/i.test(uClean)) return 'Iguape';
-    if (/cananeia/i.test(uClean)) return 'Cananéia';
-    if (/ilha comprida/i.test(uClean)) return 'Ilha Comprida';
-    if (/cajati/i.test(uClean)) return 'Cajati';
-    return uClean;
+    return String(directUnit).trim();
   }
 
   // 4. Unidade da venda vinculada
   const clientSaleUnit = clientData?.['UNIDADE'] || clientData?.['LOJA'] || clientData?.['selectedCity'];
   if (clientSaleUnit && String(clientSaleUnit).trim()) {
-    const uClean = String(clientSaleUnit).trim();
-    if (/registro/i.test(uClean)) return 'Registro';
-    if (/jacupiranga/i.test(uClean)) return 'Jacupiranga';
-    if (/extern/i.test(uClean)) return 'Venda Externa';
-    if (/eldorado/i.test(uClean)) return 'Eldorado';
-    if (/pariquera/i.test(uClean)) return 'Pariquera-Açu';
-    if (/sete barras/i.test(uClean)) return 'Sete Barras';
-    if (/iguape/i.test(uClean)) return 'Iguape';
-    if (/cananeia/i.test(uClean)) return 'Cananéia';
-    if (/ilha comprida/i.test(uClean)) return 'Ilha Comprida';
-    if (/cajati/i.test(uClean)) return 'Cajati';
-    return uClean;
+    return matchCityName(clientSaleUnit) || String(clientSaleUnit).trim();
   }
 
   // 5. Fallback na cidade do cadastro ou padrão Cajati
   const fallbackCity = clientData?.['Cidade'] || clientData?.['CIDADE'] || 'Cajati';
-  if (/registro/i.test(fallbackCity)) return 'Registro';
-  if (/jacupiranga/i.test(fallbackCity)) return 'Jacupiranga';
-  if (/extern/i.test(fallbackCity)) return 'Venda Externa';
-  if (/eldorado/i.test(fallbackCity)) return 'Eldorado';
-  if (/pariquera/i.test(fallbackCity)) return 'Pariquera-Açu';
-  if (/sete barras/i.test(fallbackCity)) return 'Sete Barras';
-  if (/iguape/i.test(fallbackCity)) return 'Iguape';
-  if (/cananeia/i.test(fallbackCity)) return 'Cananéia';
-  if (/ilha comprida/i.test(fallbackCity)) return 'Ilha Comprida';
-  return 'Cajati';
+  return matchCityName(fallbackCity) || 'Cajati';
 };
 
 /**
@@ -1806,20 +1890,22 @@ export const getCityPrefix = (city) => {
 export const hasOSSubIndex = (osStr = '') => {
   const str = String(osStr || '').trim();
   if (!str) return false;
-  return /^(?:#|OS[-_\s]*)?[A-Z]{2,5}[-#_\s]*\d+-\d+$/i.test(str) || /^\d+-\d+$/.test(str);
+  if (/^OS[-_\s]+\d{4}[-_\s]+\d+$/i.test(str)) return false; // Preserva OS-YYYY-NNN
+  return /^(?:#|OS[-_\s]*)?[A-Z]{2,5}[-#_\s]*\d+\s*-\s*\d+$/i.test(str) || /^\d+\s*-\s*\d+$/.test(str);
 };
 
 /**
- * Remove APENAS o sufixo de sub-índice multi-OS (ex: CAJ-050-1 -> CAJ-050),
- * preservando integralmente o número sequencial principal (CAJ-050 permanece CAJ-050).
+ * Remove APENAS o sufixo de sub-índice multi-OS (ex: CAJ-050-1 -> CAJ-050, CAJ-050 - 2 -> CAJ-050),
+ * preservando integralmente o número sequencial principal e formatos OS-YYYY-NNN.
  */
 export const stripOSSubIndex = (osStr = '') => {
   const str = String(osStr || '').trim();
   if (!str) return '';
-  const prefixedMultiMatch = str.match(/^((?:#|OS[-_\s]*)?[A-Z]{2,5}[-#_\s]*\d+)-\d+$/i);
-  if (prefixedMultiMatch) return prefixedMultiMatch[1];
-  const numericMultiMatch = str.match(/^(\d+)-\d+$/);
-  if (numericMultiMatch) return numericMultiMatch[1];
+  if (/^OS[-_\s]+\d{4}[-_\s]+\d+$/i.test(str)) return str; // Preserva OS-YYYY-NNN
+  const prefixedMultiMatch = str.match(/^((?:#|OS[-_\s]*)?[A-Z]{2,5}[-#_\s]*\d+)\s*-\s*\d+$/i);
+  if (prefixedMultiMatch) return prefixedMultiMatch[1].trim();
+  const numericMultiMatch = str.match(/^(\d+)\s*-\s*\d+$/);
+  if (numericMultiMatch) return numericMultiMatch[1].trim();
   return str;
 };
 
@@ -1879,18 +1965,27 @@ export const calculateNextBaseOS = (city, sData = []) => {
 export const enforceCityOSPrefix = (rawOS, city, sData = [], options = {}) => {
   const normalizedCity = normalizeStoreCity(city, 'Cajati');
   const expectedPrefix = getCityPrefix(normalizedCity);
-  const { osIndex = null, totalOS = 1, preserveExistingValidFormat = false } = options || {};
+  const { osIndex = null, totalOS = 1, preserveExistingValidFormat = false, neverResetToSequence = false } = options || {};
 
   const cleanRaw = String(rawOS || '').trim().replace(/^#+/, '').replace(/^OS[-_\s]+/i, '').trim().toUpperCase();
+  if (neverResetToSequence && cleanRaw) {
+    return cleanRaw;
+  }
   if (preserveExistingValidFormat && new RegExp(`^${expectedPrefix}-\\d+(?:-\\d+)?$`, 'i').test(cleanRaw)) {
     return cleanRaw;
   }
 
-  const expectedMatch = cleanRaw.match(new RegExp(`^${expectedPrefix}[-#_\\s]*(\\d+)(?:-(\\d+))?$`, 'i'));
+  const expectedMatch = cleanRaw.match(new RegExp(`^${expectedPrefix}[-#_\\s]*(\\d+)(?:\\s*-\\s*(\\d+))?$`, 'i'));
   if (expectedMatch && expectedMatch[1]) {
-    const seqNum = String(parseInt(expectedMatch[1], 10)).padStart(3, '0');
+    const rawDigits = expectedMatch[1];
+    const seqNum = rawDigits.length >= 3 ? rawDigits : rawDigits.padStart(3, '0');
     const subIdx = totalOS > 1 && osIndex ? osIndex : (expectedMatch[2] ? parseInt(expectedMatch[2], 10) : null);
     return subIdx ? `${expectedPrefix}-${seqNum}-${subIdx}` : `${expectedPrefix}-${seqNum}`;
+  }
+
+  // Na impressão com sData vazio, jamais destruir uma OS legada numérica ou cross-unit substituindo por XXX-001
+  if (preserveExistingValidFormat && (!Array.isArray(sData) || sData.length === 0) && cleanRaw && /\d/.test(cleanRaw)) {
+    return cleanRaw;
   }
 
   const nextBase = calculateNextBaseOS(normalizedCity, sData);
@@ -1918,28 +2013,31 @@ export const resolveDistinctResponsible = (osData = {}, clientData = {}) => {
   const normDigits = (s) => String(s || '').replace(/\D/g, '');
 
   const clientName = String(
+    safeOS['TITULAR_NOME'] ||
+    safeOS['TITULAR_COMPRA'] ||
+    safeOS['COMPRADOR_NOME'] ||
+    safeOS['CLIENTE'] ||
+    safeOS['nomeCliente'] ||
+    safeOS.clientName ||
+    safeRaw['TITULAR_NOME'] ||
+    safeRaw['CLIENTE'] ||
+    safeRaw['NOME'] ||
     safeClient['Nome Completo'] ||
     safeClient['NOME'] ||
     safeClient['CLIENTE'] ||
     safeClient['Nome'] ||
-    safeOS['TITULAR_NOME'] ||
-    safeOS['CLIENTE'] ||
-    safeOS['nomeCliente'] ||
-    safeOS.clientName ||
-    safeRaw['CLIENTE'] ||
-    safeRaw['NOME'] ||
     ''
   ).trim();
   const clientNameNorm = norm(clientName);
 
   const clientCpf = String(
-    safeClient['CPF / CNPJ'] ||
-    safeClient['CPF'] ||
     safeOS['CLIENTE_CPF'] ||
     safeOS['CPF'] ||
     safeOS.clientCPF ||
     safeRaw['CLIENTE_CPF'] ||
     safeRaw['CPF'] ||
+    safeClient['CPF / CNPJ'] ||
+    safeClient['CPF'] ||
     ''
   ).trim();
   const clientCpfDigits = normDigits(clientCpf);
@@ -1965,6 +2063,7 @@ export const resolveDistinctResponsible = (osData = {}, clientData = {}) => {
   // Prioriza o Responsável definido/editado na própria OS acima do cadastro do cliente
   const nameCandidates = [
     safeOS.customRespName,
+    safeRaw.customRespName,
     safeOS.responsavelNome,
     safeOS.RESPONSAVEL_NOME,
     safeOS['Responsável Nome'],
@@ -2010,6 +2109,7 @@ export const resolveDistinctResponsible = (osData = {}, clientData = {}) => {
 
   const cpfCandidates = [
     safeOS.customRespCpf,
+    safeRaw.customRespCpf,
     safeOS.responsavelCpf,
     safeOS.RESPONSAVEL_CPF,
     safeOS['Responsável CPF'],

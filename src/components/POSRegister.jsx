@@ -190,6 +190,7 @@ const POSRegister = ({
     return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
   };
   const lastCartSnapshotRef = useRef([]);
+  const lastSavedOSPrintDataRef = useRef(null);
   const [posSaleDate, setPosSaleDate] = useState(() => getLocalTodayIso());
   const [posSaleTime, setPosSaleTime] = useState(() => {
     const d = new Date();
@@ -302,11 +303,49 @@ const POSRegister = ({
   // 🛡️ Referência estável de clientData para o OSGeneratorModal (evita criar novo objeto inline a cada re-render do PDV)
   const osModalClientData = useMemo(() => {
     if (!savedClientForOS) return null;
+    const cs = completedSale || {};
+    const pickTx = (csVal, clVal) => (csVal !== undefined && csVal !== null && csVal !== '') ? csVal : clVal;
+    const effectiveItens = (Array.isArray(cs.itens) && cs.itens.length > 0)
+      ? cs.itens
+      : (Array.isArray(savedClientForOS.itens) && savedClientForOS.itens.length > 0 ? savedClientForOS.itens : (cart || []));
+    const effectiveParcelas = (Array.isArray(cs.parcelas) && cs.parcelas.length > 0)
+      ? cs.parcelas
+      : (savedClientForOS.parcelas || []);
     return {
       ...savedClientForOS,
-      itens: completedSale?.itens || savedClientForOS?.itens || cart || [],
-      cart: completedSale?.itens || cart || [],
-      saleId: completedSale?.id
+      valorTotal: pickTx(cs.valorTotal ?? cs['VALOR TOTAL'], savedClientForOS.valorTotal),
+      'VALOR TOTAL': pickTx(cs['VALOR TOTAL'] ?? cs.valorTotal, savedClientForOS['VALOR TOTAL']),
+      valorEntrada: pickTx(cs['VALOR ENTRADA'] ?? cs.valorEntrada, savedClientForOS.valorEntrada),
+      'VALOR ENTRADA': pickTx(cs['VALOR ENTRADA'] ?? cs.valorEntrada, savedClientForOS['VALOR ENTRADA']),
+      restante: pickTx(cs.RESTANTE ?? cs.restante, savedClientForOS.restante),
+      RESTANTE: pickTx(cs.RESTANTE ?? cs.restante, savedClientForOS.RESTANTE),
+      formasPagamento: pickTx(cs.FORMAS_PAGAMENTO ?? cs.FORMA_PAGTO ?? cs.formaPagamento, savedClientForOS.formasPagamento),
+      FORMAS_PAGAMENTO: pickTx(cs.FORMAS_PAGAMENTO ?? cs.FORMA_PAGTO ?? cs.formaPagamento, savedClientForOS.FORMAS_PAGAMENTO),
+      FORMA_ENTRADA: pickTx(cs.FORMA_ENTRADA ?? cs.formaPagamentoEntrada, savedClientForOS.FORMA_ENTRADA),
+      formaPagamentoEntrada: pickTx(cs.formaPagamentoEntrada ?? cs.FORMA_ENTRADA, savedClientForOS.formaPagamentoEntrada),
+      FORMA_RESTANTE: pickTx(cs.FORMA_RESTANTE ?? cs.formaPagamentoRestante, savedClientForOS.FORMA_RESTANTE),
+      formaPagamentoRestante: pickTx(cs.formaPagamentoRestante ?? cs.FORMA_RESTANTE, savedClientForOS.formaPagamentoRestante),
+      parcelas: effectiveParcelas,
+      PARCELAS_JSON: JSON.stringify(effectiveParcelas),
+      voucher: cs.voucherRemoved ? '' : pickTx(cs.voucher ?? cs.VOUCHER, savedClientForOS.voucher),
+      VOUCHER: cs.voucherRemoved ? '' : pickTx(cs.VOUCHER ?? cs.voucher, savedClientForOS.VOUCHER),
+      desconto: pickTx(cs.desconto ?? cs.DESCONTO, savedClientForOS.desconto),
+      DESCONTO: pickTx(cs.DESCONTO ?? cs.desconto, savedClientForOS.DESCONTO),
+      descontoVoucher: cs.voucherRemoved ? 0 : pickTx(cs.descontoVoucher ?? cs.DESCONTO_VOUCHER, savedClientForOS.descontoVoucher),
+      DESCONTO_VOUCHER: cs.voucherRemoved ? 0 : pickTx(cs.DESCONTO_VOUCHER ?? cs.descontoVoucher, savedClientForOS.DESCONTO_VOUCHER),
+      descontoTipo: pickTx(cs.descontoTipo ?? cs.TIPO_DESCONTO, savedClientForOS.descontoTipo),
+      TIPO_DESCONTO: pickTx(cs.TIPO_DESCONTO ?? cs.descontoTipo, savedClientForOS.TIPO_DESCONTO),
+      descontoPercentual: pickTx(cs.descontoPercentual ?? cs.DESCONTO_PERCENTUAL, savedClientForOS.descontoPercentual),
+      DESCONTO_PERCENTUAL: pickTx(cs.DESCONTO_PERCENTUAL ?? cs.descontoPercentual, savedClientForOS.DESCONTO_PERCENTUAL),
+      subtotal: pickTx(cs.subtotal ?? cs.SUBTOTAL, savedClientForOS.subtotal),
+      SUBTOTAL: pickTx(cs.SUBTOTAL ?? cs.subtotal, savedClientForOS.SUBTOTAL),
+      isCortesia: cs.isCortesia !== undefined ? Boolean(cs.isCortesia) : Boolean(savedClientForOS.isCortesia),
+      CORTESIA: cs.CORTESIA !== undefined ? Boolean(cs.CORTESIA) : Boolean(savedClientForOS.CORTESIA),
+      observacoes: pickTx(cs.OBSERVACOES ?? cs.observacoes, savedClientForOS.observacoes),
+      OBSERVACOES: pickTx(cs.OBSERVACOES ?? cs.observacoes, savedClientForOS.OBSERVACOES),
+      itens: effectiveItens,
+      cart: effectiveItens,
+      saleId: cs.id
     };
   }, [savedClientForOS, completedSale, cart]);
 
@@ -1650,7 +1689,7 @@ const POSRegister = ({
     const clientName = selectedClient['Nome Completo'] || selectedClient['NOME'] || 'Cliente';
     const hasVendaExternaItem = cart.some(i => isProductFromVendaExterna(i?.rawProduct || i));
     const city = normalizeStoreCity(
-      (isExternalVendor || hasVendaExternaItem || (!userFixedCity && selectedCityStock === 'Venda Externa') || selectedPOSCity === 'Venda Externa')
+      (isExternalVendor || hasVendaExternaItem || selectedPOSCity === 'Venda Externa')
         ? 'Venda Externa'
         : (selectedPOSCity || userFixedCity || currentUser?.city),
       'Cajati'
@@ -1776,9 +1815,18 @@ const POSRegister = ({
     const titularPagadorName = isRespTitular ? effectiveRespName : clientName;
     const titularPagadorCpf = isRespTitular ? (effectiveRespCpf || clientCpf) : clientCpf;
 
-    // Identificar itens de armação e lente vendidos para pré-carregar na OS (sem jamais confundir lente com armação)
+    // Identificar itens de armação e lente vendidos para pré-carregar na OS (sem jamais confundir acessório/brinde/lente com armação)
+    const nonOpticalTypesSet = new Set(['acessorios', 'brindes', 'avulso', 'geral', 'servicos']);
+    const isNonOpticalCartItem = (i) => {
+      if (!i) return true;
+      const t = String(i.type || i.tipo || i.rawProduct?._type || '').trim().toLowerCase();
+      if (nonOpticalTypesSet.has(t)) return true;
+      const nm = String(i.nome || '').toLowerCase();
+      if (/spray|limpa\s*lente|estojo|flanela|cord[aã]o|len[cç]o|brinde|saquinho|caixa|microfibra/i.test(nm)) return true;
+      return false;
+    };
     const isLensCartItem = (i) => Boolean(
-      i && (
+      i && !isNonOpticalCartItem(i) && (
         i.type === 'lentes' ||
         i.rawProduct?._type === 'lentes' ||
         i.rawProduct?.sheetName === 'CAD_LENTES' ||
@@ -1786,7 +1834,7 @@ const POSRegister = ({
       )
     );
     const isFrameCartItem = (i) => Boolean(
-      i && !isLensCartItem(i) && (
+      i && !isNonOpticalCartItem(i) && !isLensCartItem(i) && (
         i.type === 'armacoes' ||
         i.rawProduct?._type === 'armacoes' ||
         i.rawProduct?.sheetName === 'CAD_ARMACOES' ||
@@ -1821,7 +1869,13 @@ const POSRegister = ({
       'OS DA VENDA': preGeneratedOS || '',
       'OS': preGeneratedOS || '',
       'VENDA_OS': preGeneratedOS || '',
+      'OS da COMPRA': preGeneratedOS || '',
+      'OS da VENDA': preGeneratedOS || '',
+      'Nº DA OS': preGeneratedOS || '',
+      'Num OS': preGeneratedOS || '',
       'numeroOS': preGeneratedOS || '',
+      'osNumber': preGeneratedOS || '',
+      'osNumero': preGeneratedOS || '',
       'CLIENTE_ID': clientId,
       'CLIENTE_CPF': clientCpf,
       'CPF': clientCpf,
@@ -1848,14 +1902,27 @@ const POSRegister = ({
       'TRATAMENTO': lenteTratamento,
       'MATERIAL': lenteMaterial,
       'REFERENCIA_SKU': armacaoRef,
-      'BOLETO_TITULAR_TIPO': boletoTitularType,
-      'boletoTitularTipo': boletoTitularType,
-      'BOLETO_PAGADOR_NOME': titularPagadorName,
-      'boletoPagadorNome': titularPagadorName,
-      'BOLETO_PAGADOR_CPF': titularPagadorCpf,
-      'boletoPagadorCpf': titularPagadorCpf,
-      'TITULAR_BOLETO': isRespTitular ? 'Responsável' : 'Cliente',
-      'titularBoleto': isRespTitular ? 'Responsável' : 'Cliente',
+      'trocoTotal': trocoTotal,
+      'TROCO': trocoTotal,
+      ...(hasBoletoInPayments ? {
+        'BOLETO_TITULAR_TIPO': boletoTitularType,
+        'boletoTitularTipo': boletoTitularType,
+        'BOLETO_PAGADOR_NOME': titularPagadorName,
+        'boletoPagadorNome': titularPagadorName,
+        'BOLETO_PAGADOR_CPF': titularPagadorCpf,
+        'boletoPagadorCpf': titularPagadorCpf,
+        'TITULAR_BOLETO': isRespTitular ? 'Responsável' : 'Cliente',
+        'titularBoleto': isRespTitular ? 'Responsável' : 'Cliente',
+      } : {
+        'BOLETO_TITULAR_TIPO': '',
+        'boletoTitularTipo': '',
+        'BOLETO_PAGADOR_NOME': '',
+        'boletoPagadorNome': '',
+        'BOLETO_PAGADOR_CPF': '',
+        'boletoPagadorCpf': '',
+        'TITULAR_BOLETO': '',
+        'titularBoleto': '',
+      }),
       ...(effectiveRespName ? {
         'RESPONSAVEL_LEGAL': effectiveRespName,
         'RESPONSAVEL_NOME': effectiveRespName,
@@ -1869,13 +1936,16 @@ const POSRegister = ({
       } : {}),
       'SUBTOTAL': subtotal,
       'subtotal': subtotal,
-      'VALOR TOTAL': effectiveTotalFinal,
-      'VALOR DA VENDA': effectiveTotalFinal,
+      'VALOR TOTAL': valorTotalFmt,
+      'VALOR DA VENDA': valorTotalFmt,
+      'VALOR': valorTotalFmt,
       'VALOR ENTRADA': valorEntradaFmt,
       'SINAL': valorEntradaFmt,
       'RESTANTE': restanteFmt,
       'FORMA_PAGTO': formaPagamentoTexto,
       'FORMAS_PAGAMENTO': formaPagamentoTexto,
+      'MEIO_PAGAMENTO': formaPagamentoTexto,
+      'formaPagamento': formaPagamentoTexto,
       'FORMA_ENTRADA': derivedFormaEntrada,
       'formaPagamentoEntrada': derivedFormaEntrada,
       'FORMA_RESTANTE': derivedFormaRestante,
@@ -1901,9 +1971,15 @@ const POSRegister = ({
     const clientForOS = {
       ...selectedClient,
       'numeroOS': preGeneratedOS || '',
+      'osNumber': preGeneratedOS || '',
+      'osNumero': preGeneratedOS || '',
       'OS DA VENDA': preGeneratedOS || '',
       'OS': preGeneratedOS || '',
       'VENDA_OS': preGeneratedOS || '',
+      'OS da COMPRA': preGeneratedOS || '',
+      'OS da VENDA': preGeneratedOS || '',
+      'Nº DA OS': preGeneratedOS || '',
+      'Num OS': preGeneratedOS || '',
       'SUBTOTAL': subtotal,
       'subtotal': subtotal,
       'VOUCHER': appliedVouchers.map(v => v.sequentialCode || v.CODIGO || v.codigo).join(', '),
@@ -1935,14 +2011,25 @@ const POSRegister = ({
       'corArmacao': armacaoCor,
       'tratamentoLente': lenteTratamento,
       'materialLente': lenteMaterial,
-      'BOLETO_TITULAR_TIPO': boletoTitularType,
-      'boletoTitularTipo': boletoTitularType,
-      'BOLETO_PAGADOR_NOME': titularPagadorName,
-      'boletoPagadorNome': titularPagadorName,
-      'BOLETO_PAGADOR_CPF': titularPagadorCpf,
-      'boletoPagadorCpf': titularPagadorCpf,
-      'TITULAR_BOLETO': isRespTitular ? 'Responsável' : 'Cliente',
-      'titularBoleto': isRespTitular ? 'Responsável' : 'Cliente',
+      ...(hasBoletoInPayments ? {
+        'BOLETO_TITULAR_TIPO': boletoTitularType,
+        'boletoTitularTipo': boletoTitularType,
+        'BOLETO_PAGADOR_NOME': titularPagadorName,
+        'boletoPagadorNome': titularPagadorName,
+        'BOLETO_PAGADOR_CPF': titularPagadorCpf,
+        'boletoPagadorCpf': titularPagadorCpf,
+        'TITULAR_BOLETO': isRespTitular ? 'Responsável' : 'Cliente',
+        'titularBoleto': isRespTitular ? 'Responsável' : 'Cliente',
+      } : {
+        'BOLETO_TITULAR_TIPO': '',
+        'boletoTitularTipo': '',
+        'BOLETO_PAGADOR_NOME': '',
+        'boletoPagadorNome': '',
+        'BOLETO_PAGADOR_CPF': '',
+        'boletoPagadorCpf': '',
+        'TITULAR_BOLETO': '',
+        'titularBoleto': '',
+      }),
       ...(effectiveRespName ? {
         'Responsável Nome': effectiveRespName,
         'Responsável CPF': effectiveRespCpf,
@@ -1989,20 +2076,35 @@ const POSRegister = ({
     const finalSaleData = {
       ...newSale,
       itens: [...cart],
-      'numeroOS': preGeneratedOS || '',
       'OS DA VENDA': preGeneratedOS || '',
       'OS': preGeneratedOS || '',
       'VENDA_OS': preGeneratedOS || '',
+      'OS da COMPRA': preGeneratedOS || '',
+      'OS da VENDA': preGeneratedOS || '',
+      'Nº DA OS': preGeneratedOS || '',
+      'Num OS': preGeneratedOS || '',
       numeroOS: preGeneratedOS || '',
+      osNumber: preGeneratedOS || '',
       osNumero: preGeneratedOS || '',
-      BOLETO_TITULAR_TIPO: boletoTitularType,
-      boletoTitularTipo: boletoTitularType,
-      BOLETO_PAGADOR_NOME: titularPagadorName,
-      boletoPagadorNome: titularPagadorName,
-      BOLETO_PAGADOR_CPF: titularPagadorCpf,
-      boletoPagadorCpf: titularPagadorCpf,
-      TITULAR_BOLETO: isRespTitular ? 'Responsável' : 'Cliente',
-      titularBoleto: isRespTitular ? 'Responsável' : 'Cliente',
+      ...(hasBoletoInPayments ? {
+        BOLETO_TITULAR_TIPO: boletoTitularType,
+        boletoTitularTipo: boletoTitularType,
+        BOLETO_PAGADOR_NOME: titularPagadorName,
+        boletoPagadorNome: titularPagadorName,
+        BOLETO_PAGADOR_CPF: titularPagadorCpf,
+        boletoPagadorCpf: titularPagadorCpf,
+        TITULAR_BOLETO: isRespTitular ? 'Responsável' : 'Cliente',
+        titularBoleto: isRespTitular ? 'Responsável' : 'Cliente',
+      } : {
+        BOLETO_TITULAR_TIPO: '',
+        boletoTitularTipo: '',
+        BOLETO_PAGADOR_NOME: '',
+        boletoPagadorNome: '',
+        BOLETO_PAGADOR_CPF: '',
+        boletoPagadorCpf: '',
+        TITULAR_BOLETO: '',
+        titularBoleto: '',
+      }),
       subtotal,
       SUBTOTAL: subtotal,
       desconto: discount,
@@ -2377,14 +2479,81 @@ const POSRegister = ({
       const clientCpf = String(savedClientForOS['CPF / CNPJ'] || savedClientForOS['CPF'] || '').trim();
       const salesSheetName = (data && data['Registro_Vendas']) ? 'Registro_Vendas' : 'BD MARKETING';
 
-      // Fallbacks seguros derivados do carrinho ou da venda em andamento (nunca confundir lente com armação)
+      // Fallbacks seguros derivados do carrinho ou da venda em andamento (nunca confundir acessório/brinde/lente com armação)
       const effectiveCartFallback = (Array.isArray(completedSale?.itens) && completedSale.itens.length > 0)
         ? completedSale.itens
         : (Array.isArray(cart) && cart.length > 0 ? cart : (lastCartSnapshotRef.current || []));
       const fallbackCartDetails = Array.isArray(effectiveCartFallback) ? effectiveCartFallback.map(i => i?.detalhes || i?.descricao).filter(Boolean).join(' | ') : '';
-      const isLensItemFb = (i) => Boolean(i && (i.type === 'lentes' || i.rawProduct?._type === 'lentes' || (/lente/i.test(i.nome || '') && !/arma[cç][aã]o/i.test(i.nome || ''))));
-      const fallbackArmacao = Array.isArray(effectiveCartFallback) ? effectiveCartFallback.find(i => i && !isLensItemFb(i) && (i.type === 'armacoes' || i.rawProduct?._type === 'armacoes' || /arma[cç][aã]o/i.test(i.nome || ''))) : null;
+      const nonOpticalTypesFb = new Set(['acessorios', 'brindes', 'avulso', 'geral', 'servicos']);
+      const isNonOpticalFb = (i) => {
+        if (!i) return true;
+        const t = String(i.type || i.tipo || i.rawProduct?._type || '').trim().toLowerCase();
+        if (nonOpticalTypesFb.has(t)) return true;
+        return /spray|limpa\s*lente|estojo|flanela|cord[aã]o|len[cç]o|brinde|saquinho|caixa|microfibra/i.test(String(i.nome || '').toLowerCase());
+      };
+      const isLensItemFb = (i) => Boolean(i && !isNonOpticalFb(i) && (i.type === 'lentes' || i.tipo === 'lentes' || i.rawProduct?._type === 'lentes' || (/lente/i.test(i.nome || '') && !/arma[cç][aã]o/i.test(i.nome || ''))));
+      const isFrameItemFb = (i) => Boolean(i && !isNonOpticalFb(i) && !isLensItemFb(i) && (i.type === 'armacoes' || i.tipo === 'armacoes' || i.rawProduct?._type === 'armacoes' || /arma[cç][aã]o/i.test(i.nome || '')));
+      const fallbackArmacao = Array.isArray(effectiveCartFallback) ? effectiveCartFallback.find(isFrameItemFb) : null;
       const fallbackLente = Array.isArray(effectiveCartFallback) ? effectiveCartFallback.find(isLensItemFb) : null;
+      const fallbackAccessories = Array.isArray(effectiveCartFallback) ? effectiveCartFallback.filter(i => i && !isFrameItemFb(i) && !isLensItemFb(i)) : [];
+      const fallbackFramesList = Array.isArray(effectiveCartFallback) ? effectiveCartFallback.filter(isFrameItemFb) : [];
+      const fallbackLensesList = Array.isArray(effectiveCartFallback) ? effectiveCartFallback.filter(isLensItemFb) : [];
+      const buildOrderItems = (orderObj, orderIdx = 0, includeAccessories = true) => {
+        const result = [];
+        const srcFrame = fallbackFramesList[orderIdx] || null;
+        const srcLens = fallbackLensesList[orderIdx] || null;
+        const frameName = String(orderObj.armacao || '').trim();
+        const lensName = String(orderObj.lente || '').trim();
+        if (frameName) {
+          const sameFrame = srcFrame && String(srcFrame.nome || '').trim().toLowerCase() === frameName.toLowerCase();
+          result.push({
+            ...(sameFrame ? srcFrame : {}),
+            tipo: 'armacoes',
+            type: 'armacoes',
+            nome: frameName,
+            cor: orderObj.cor !== undefined ? String(orderObj.cor || '') : (sameFrame ? (srcFrame.cor || '') : ''),
+            material: orderObj.material !== undefined ? String(orderObj.material || '') : (sameFrame ? (srcFrame.material || '') : ''),
+            referenciaSku: orderObj.referenciaSku !== undefined ? String(orderObj.referenciaSku || '') : (sameFrame ? (srcFrame.referenciaSku || '') : ''),
+            detalhes: orderObj.detalhes !== undefined ? String(orderObj.detalhes || '') : (sameFrame ? (srcFrame.detalhes || '') : ''),
+            qtd: (sameFrame && srcFrame.qtd) ? srcFrame.qtd : 1,
+            preco: orderObj.valorArmacao !== undefined && orderObj.valorArmacao !== '' ? cleanVal(orderObj.valorArmacao) : (sameFrame ? (srcFrame.preco ?? srcFrame.valor ?? 0) : 0)
+          });
+        }
+        if (lensName) {
+          const sameLens = srcLens && String(srcLens.nome || '').trim().toLowerCase() === lensName.toLowerCase();
+          result.push({
+            ...(sameLens ? srcLens : {}),
+            tipo: 'lentes',
+            type: 'lentes',
+            nome: lensName,
+            tratamento: orderObj.tratamento !== undefined ? String(orderObj.tratamento || '') : (sameLens ? (srcLens.tratamento || '') : ''),
+            material: orderObj.material !== undefined ? String(orderObj.material || '') : (sameLens ? (srcLens.material || '') : ''),
+            detalhes: orderObj.detalhes !== undefined ? String(orderObj.detalhes || '') : (sameLens ? (srcLens.detalhes || '') : ''),
+            qtd: (sameLens && srcLens.qtd) ? srcLens.qtd : 1,
+            preco: orderObj.valorLente !== undefined && orderObj.valorLente !== '' ? cleanVal(orderObj.valorLente) : (sameLens ? (srcLens.preco ?? srcLens.valor ?? 0) : 0)
+          });
+        }
+        if (includeAccessories && fallbackAccessories.length > 0) {
+          for (const acc of fallbackAccessories) {
+            result.push({ ...acc });
+          }
+        }
+        return result;
+      };
+      const toIsoDueStrShared = (v) => {
+        const s = String(v || '').trim();
+        if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+        if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) {
+          const [dd, mm, yy] = s.split('/');
+          return `${yy}-${mm}-${dd}`;
+        }
+        return s;
+      };
+      const hasParcelRatio = (docText, numP, totP) => {
+        if (!docText) return false;
+        const re = new RegExp(`(?:^|\\D)${numP}\\s*/\\s*${totP}(?:\\D|$)`);
+        return re.test(String(docText));
+      };
       const fallbackArmacaoCor = fallbackArmacao?.cor || fallbackArmacao?.rawProduct?.['COR'] || fallbackArmacao?.rawProduct?.['Cor'] || '';
       const fallbackArmacaoRef = fallbackArmacao?.referenciaSku || fallbackArmacao?.rawProduct?.['REFERENCIA_SKU'] || fallbackArmacao?.rawProduct?.['CODIGO'] || '';
       const fallbackLenteTratamento = fallbackLente?.tratamento || fallbackLente?.rawProduct?.['TRATAMENTO'] || fallbackLente?.rawProduct?.['Tratamento'] || '';
@@ -2448,14 +2617,56 @@ const POSRegister = ({
         const resolvedFormaEntrada = singleData.formaPagamentoEntrada || singleData.FORMA_ENTRADA || completedSale?.['FORMA_ENTRADA'] || completedSale?.formaPagamentoEntrada || '';
         const resolvedFormaRestante = isFreeOrder ? '' : (singleData.formaPagamentoRestante || singleData.FORMA_RESTANTE || completedSale?.['FORMA_RESTANTE'] || completedSale?.formaPagamentoRestante || '');
 
-        const resolvedBoletoTitular = singleData.boletoTitularTipo || completedSale?.BOLETO_TITULAR_TIPO || boletoTitularType || 'cliente';
-        const isRespTitular = resolvedBoletoTitular === 'responsavel' && Boolean(effectiveRespName);
-        const resolvedPagadorNome = singleData.boletoPagadorNome || completedSale?.BOLETO_PAGADOR_NOME || completedSale?.boletoPagadorNome || (isRespTitular ? effectiveRespName : clientName);
-        const resolvedPagadorCpf = singleData.boletoPagadorCpf || completedSale?.BOLETO_PAGADOR_CPF || completedSale?.boletoPagadorCpf || (isRespTitular ? effectiveRespCpf : clientCpf);
-        const resolvedSingleVoucher = singleData.voucher || singleData.VOUCHER || completedSale?.VOUCHER || completedSale?.voucher || '';
+        const resolvedSingleParcelas = Array.isArray(singleData.parcelas)
+          ? singleData.parcelas
+          : (savedClientForOS?.parcelas || completedSale?.parcelas || []);
+        const resolvedSingleVoucherRemoved = Boolean(singleData.voucherRemoved);
+        const resolvedSingleVoucher = (resolvedSingleVoucherRemoved || resolvedFin.isCortesia)
+          ? ''
+          : (singleData.voucher !== undefined ? String(singleData.voucher || '') : (singleData.VOUCHER || completedSale?.VOUCHER || completedSale?.voucher || ''));
         const resolvedSinglePayments = Array.isArray(singleData.pagamentosLista) && singleData.pagamentosLista.length > 0
           ? singleData.pagamentosLista
           : (Array.isArray(singleData.payments) && singleData.payments.length > 0 ? singleData.payments : (completedSale?.pagamentosLista || []));
+        const hasAnyBoletoSingle = resolvedSingleParcelas.length > 0 || resolvedSinglePayments.some(p => {
+          const m = String(p?.metodo || p?.method || '').toLowerCase();
+          return m === 'boleto' || m === 'carne';
+        }) || /boleto|carn[eê]/i.test(String(singleData.formasPagamento || ''));
+        const resolvedBoletoTitular = hasAnyBoletoSingle
+          ? (singleData.boletoTitularTipo || completedSale?.BOLETO_TITULAR_TIPO || boletoTitularType || 'cliente')
+          : '';
+        const isRespTitular = hasAnyBoletoSingle && resolvedBoletoTitular === 'responsavel' && Boolean(effectiveRespName);
+        const resolvedPagadorNome = hasAnyBoletoSingle
+          ? (singleData.boletoPagadorNome || (isRespTitular ? effectiveRespName : clientName))
+          : '';
+        const resolvedPagadorCpf = hasAnyBoletoSingle
+          ? (singleData.boletoPagadorCpf || (isRespTitular ? effectiveRespCpf : clientCpf))
+          : '';
+        const singleMergedItens = buildOrderItems(singleData, 0, true);
+        const singleFormasTexto = resolvedFin.isCortesia
+          ? '🎁 Cortesia (100% Desconto)'
+          : (singleData.formasPagamento || completedSale?.['FORMAS_PAGAMENTO'] || completedSale?.['FORMA_PAGTO'] || '');
+        const singleDescontoTipo = resolvedFin.isCortesia
+          ? 'CORTESIA'
+          : (singleData.descontoTipo || singleData.tipo_desconto || singleData.TIPO_DESCONTO || completedSale?.TIPO_DESCONTO || completedSale?.descontoTipo || '');
+        const singleTroco = resolvedFin.isCortesia
+          ? 0
+          : (singleData.trocoTotal !== undefined ? cleanVal(singleData.trocoTotal) : resolvedSinglePayments.reduce((acc, p) => acc + (cleanVal(p?.troco) || 0), 0));
+        const singleCor = singleData.cor !== undefined ? String(singleData.cor || '') : (completedSale?.COR || completedSale?.cor || fallbackArmacaoCor || '');
+        const singleTrat = singleData.tratamento !== undefined ? String(singleData.tratamento || '') : (completedSale?.TRATAMENTO || completedSale?.tratamento || fallbackLenteTratamento || '');
+        const singleMat = singleData.material !== undefined ? String(singleData.material || '') : (completedSale?.MATERIAL || completedSale?.material || fallbackLenteMaterial || '');
+        const singleRef = singleData.referenciaSku !== undefined ? String(singleData.referenciaSku || '') : (completedSale?.REFERENCIA_SKU || completedSale?.referenciaSku || fallbackArmacaoRef || '');
+        const singleDetalhes = singleData.detalhes !== undefined ? String(singleData.detalhes || '') : (completedSale?.DETALHES || completedSale?.detalhes || fallbackCartDetails || '');
+        const singleObs = singleData.observacoes !== undefined ? String(singleData.observacoes || '') : (completedSale?.OBSERVACOES || completedSale?.observacoes || '');
+        const singleEditedSpecs = Boolean(
+          String(singleData.armacao || '').trim().toLowerCase() !== String(fallbackArmacao?.nome || '').trim().toLowerCase() ||
+          String(singleData.lente || '').trim().toLowerCase() !== String(fallbackLente?.nome || '').trim().toLowerCase() ||
+          singleCor !== fallbackArmacaoCor ||
+          singleTrat !== fallbackLenteTratamento ||
+          singleMat !== fallbackLenteMaterial ||
+          singleRef !== fallbackArmacaoRef ||
+          singleDetalhes !== fallbackCartDetails
+        );
+        const nowEditStamp = singleEditedSpecs ? new Date().toISOString() : (completedSale?.DATA_EDICAO || '');
 
         const mergedSaleData = {
           ...(completedSale || {}),
@@ -2464,37 +2675,42 @@ const POSRegister = ({
           'CPF': clientCpf,
           'VOUCHER': resolvedSingleVoucher,
           'voucher': resolvedSingleVoucher,
+          'voucherRemoved': resolvedSingleVoucherRemoved,
           'payments': resolvedSinglePayments,
           'pagamentosLista': resolvedSinglePayments,
           'pagamentos_json': JSON.stringify(resolvedSinglePayments),
-          'itens': effectiveCartFallback,
-          'ITENS_JSON': JSON.stringify(effectiveCartFallback),
-          'DETALHES': singleData.detalhes || completedSale?.DETALHES || completedSale?.detalhes || fallbackCartDetails || '',
-          'detalhes': singleData.detalhes || completedSale?.detalhes || completedSale?.DETALHES || fallbackCartDetails || '',
-          'COR': singleData.cor || completedSale?.COR || completedSale?.cor || fallbackArmacaoCor || '',
-          'TRATAMENTO': singleData.tratamento || completedSale?.TRATAMENTO || completedSale?.tratamento || fallbackLenteTratamento || '',
-          'MATERIAL': singleData.material || completedSale?.MATERIAL || completedSale?.material || fallbackLenteMaterial || '',
-          'REFERENCIA_SKU': singleData.referenciaSku || completedSale?.REFERENCIA_SKU || completedSale?.referenciaSku || fallbackArmacaoRef || '',
+          'trocoTotal': singleTroco,
+          'TROCO': singleTroco,
+          'itens': singleMergedItens.length > 0 ? singleMergedItens : effectiveCartFallback,
+          'ITENS_JSON': JSON.stringify(singleMergedItens.length > 0 ? singleMergedItens : effectiveCartFallback),
+          ...(nowEditStamp ? { 'DATA_EDICAO': nowEditStamp, 'FOI_AJUSTADA': singleEditedSpecs || Boolean(completedSale?.FOI_AJUSTADA) } : {}),
+          'DETALHES': singleDetalhes,
+          'detalhes': singleDetalhes,
+          'COR': singleCor,
+          'TRATAMENTO': singleTrat,
+          'MATERIAL': singleMat,
+          'REFERENCIA_SKU': singleRef,
           'BOLETO_TITULAR_TIPO': resolvedBoletoTitular,
           'boletoTitularTipo': resolvedBoletoTitular,
           'BOLETO_PAGADOR_NOME': resolvedPagadorNome,
           'boletoPagadorNome': resolvedPagadorNome,
           'BOLETO_PAGADOR_CPF': resolvedPagadorCpf,
           'boletoPagadorCpf': resolvedPagadorCpf,
-          'TITULAR_BOLETO': isRespTitular ? 'Responsável' : 'Cliente',
-          'titularBoleto': isRespTitular ? 'Responsável' : 'Cliente',
+          'TITULAR_BOLETO': hasAnyBoletoSingle ? (isRespTitular ? 'Responsável' : 'Cliente') : '',
+          'titularBoleto': hasAnyBoletoSingle ? (isRespTitular ? 'Responsável' : 'Cliente') : '',
         'DATA': singleSaleDate,
         'DATA  DA VENDA': singleSaleDate,
         'DATA DA VENDA': singleSaleDate,
         'DATA_VENDA': singleSaleDate,
         'Data da Venda': singleSaleDate,
         'data_venda': singleSaleDate,
+        'dataVenda': singleSaleDate,
         'dataHora': singleSaleIso,
         'timestamp': singleSaleTimestamp,
         'DATA_HORA': singleSaleDataHoraFmt,
         'HORA': singleSaleHoraFmt,
         'hora': singleSaleHoraFmt,
-        'PRODUTO': [singleData.armacao, singleData.lente].filter(Boolean).join(' + ') || completedSale?.PRODUTO || 'Óculos com Grau',
+        'PRODUTO': [singleData.armacao, singleData.lente].filter(Boolean).join(' + ') || (singleMergedItens.map(i => i.nome).filter(Boolean).join(' + ')) || completedSale?.PRODUTO || 'Óculos com Grau',
         'LENTE': singleData.lente || '',
         'ARMAÇÃO': singleData.armacao || '',
         'LABORATORIO': singleData.laboratorio || '',
@@ -2502,19 +2718,25 @@ const POSRegister = ({
         'subtotal': resolvedFin.subtotal ?? completedSale?.subtotal ?? completedSale?.SUBTOTAL ?? 0,
         'DESCONTO': resolvedFin.desconto ?? singleData.desconto ?? completedSale?.DESCONTO ?? completedSale?.desconto ?? 0,
         'desconto': resolvedFin.desconto ?? singleData.desconto ?? completedSale?.desconto ?? completedSale?.DESCONTO ?? 0,
-        'DESCONTO_VOUCHER': resolvedFin.descontoVoucher ?? singleData.descontoVoucher ?? completedSale?.DESCONTO_VOUCHER ?? completedSale?.descontoVoucher ?? 0,
-        'descontoVoucher': resolvedFin.descontoVoucher ?? singleData.descontoVoucher ?? completedSale?.descontoVoucher ?? completedSale?.DESCONTO_VOUCHER ?? 0,
+        'DESCONTO_VOUCHER': (resolvedSingleVoucherRemoved || resolvedFin.isCortesia) ? 0 : (resolvedFin.descontoVoucher ?? singleData.descontoVoucher ?? completedSale?.DESCONTO_VOUCHER ?? completedSale?.descontoVoucher ?? 0),
+        'descontoVoucher': (resolvedSingleVoucherRemoved || resolvedFin.isCortesia) ? 0 : (resolvedFin.descontoVoucher ?? singleData.descontoVoucher ?? completedSale?.descontoVoucher ?? completedSale?.DESCONTO_VOUCHER ?? 0),
         'DESCONTO_PERCENTUAL': resolvedFin.descontoPercentual ?? singleData.descontoPercentual ?? completedSale?.DESCONTO_PERCENTUAL ?? completedSale?.descontoPercentual ?? 0,
         'descontoPercentual': resolvedFin.descontoPercentual ?? singleData.descontoPercentual ?? completedSale?.descontoPercentual ?? completedSale?.DESCONTO_PERCENTUAL ?? 0,
-        'TIPO_DESCONTO': resolvedFin.isCortesia ? 'CORTESIA' : (singleData.TIPO_DESCONTO || completedSale?.TIPO_DESCONTO || completedSale?.descontoTipo || ''),
-        'isCortesia': Boolean(resolvedFin.isCortesia || singleData.isCortesia || singleData.CORTESIA || completedSale?.isCortesia || completedSale?.CORTESIA),
-        'CORTESIA': Boolean(resolvedFin.isCortesia || singleData.isCortesia || singleData.CORTESIA || completedSale?.isCortesia || completedSale?.CORTESIA),
+        'TIPO_DESCONTO': singleDescontoTipo,
+        'tipo_desconto': singleDescontoTipo,
+        'descontoTipo': singleDescontoTipo,
+        'isCortesia': Boolean(resolvedFin.isCortesia || singleData.isCortesia || singleData.CORTESIA),
+        'CORTESIA': Boolean(resolvedFin.isCortesia || singleData.isCortesia || singleData.CORTESIA),
         'VALOR TOTAL': resolvedFin.totalFmt,
         'VALOR DA VENDA': resolvedFin.totalFmt,
+        'VALOR': resolvedFin.totalFmt,
         'VALOR ENTRADA': resolvedFin.entradaFmt,
         'SINAL': resolvedFin.entradaFmt,
         'RESTANTE': resolvedFin.restanteFmt,
-        'FORMAS_PAGAMENTO': resolvedFin.isCortesia ? '🎁 Cortesia (100% Desconto)' : (singleData.formasPagamento || completedSale?.['FORMA_PAGTO'] || ''),
+        'FORMAS_PAGAMENTO': singleFormasTexto,
+        'FORMA_PAGTO': singleFormasTexto,
+        'MEIO_PAGAMENTO': singleFormasTexto,
+        'formaPagamento': singleFormasTexto,
         'FORMA_ENTRADA': resolvedFormaEntrada,
         'formaPagamentoEntrada': resolvedFormaEntrada,
         'FORMA_RESTANTE': resolvedFormaRestante,
@@ -2533,11 +2755,8 @@ const POSRegister = ({
         'STATUS_OS': 'Aguardando Confirmação',
         'PAGAMENTO_CONFERIDO': 'Não',
         'DUPLICATAS_GERADAS': false,
-        'PARCELAS_JSON': JSON.stringify(
-          (singleData.parcelas && singleData.parcelas.length > 0)
-            ? singleData.parcelas
-            : (savedClientForOS?.parcelas || completedSale?.parcelas || [])
-        ),
+        'parcelas': resolvedSingleParcelas,
+        'PARCELAS_JSON': JSON.stringify(resolvedSingleParcelas),
         'PREVISAO_ENTREGA': singleData.dataEntrega || todayStr,
         'NOME CLIENTE': clientName,
         'CLIENTE': clientName,
@@ -2615,7 +2834,7 @@ const POSRegister = ({
         'FOTO_RECEITA': '',
         'Foto da Receita': '',
         'fotoReceita': '',
-        'OBSERVACOES': singleData.observacoes || completedSale?.OBSERVACOES || ''
+        'OBSERVACOES': singleObs
       };
 
       // 🛡️ Busca se a venda já existe em salesData para atualizar em vez de duplicar
@@ -2637,6 +2856,49 @@ const POSRegister = ({
         await onAddSale(mergedSaleData);
         setCompletedSale(mergedSaleData);
       }
+      setSavedClientForOS(prev => prev ? {
+        ...prev,
+        numeroOS: singleData.numeroOS,
+        osNumber: singleData.numeroOS,
+        osNumero: singleData.numeroOS,
+        'OS DA VENDA': singleData.numeroOS,
+        'OS': singleData.numeroOS,
+        'VENDA_OS': singleData.numeroOS,
+        'OS da COMPRA': singleData.numeroOS,
+        'OS da VENDA': singleData.numeroOS,
+        'Nº DA OS': singleData.numeroOS,
+        'Num OS': singleData.numeroOS,
+        'Modelo de Armação': singleData.armacao || '',
+        'Marca de Lente': singleData.lente || '',
+        valorTotal: resolvedFin.totalFmt,
+        'VALOR TOTAL': resolvedFin.totalFmt,
+        valorEntrada: resolvedFin.entradaFmt,
+        'VALOR ENTRADA': resolvedFin.entradaFmt,
+        restante: resolvedFin.restanteFmt,
+        RESTANTE: resolvedFin.restanteFmt,
+        formasPagamento: singleFormasTexto,
+        FORMAS_PAGAMENTO: singleFormasTexto,
+        FORMA_ENTRADA: resolvedFormaEntrada,
+        formaPagamentoEntrada: resolvedFormaEntrada,
+        FORMA_RESTANTE: resolvedFormaRestante,
+        formaPagamentoRestante: resolvedFormaRestante,
+        parcelas: resolvedSingleParcelas,
+        PARCELAS_JSON: JSON.stringify(resolvedSingleParcelas),
+        voucher: resolvedSingleVoucher,
+        VOUCHER: resolvedSingleVoucher,
+        desconto: mergedSaleData.DESCONTO,
+        DESCONTO: mergedSaleData.DESCONTO,
+        descontoVoucher: mergedSaleData.DESCONTO_VOUCHER,
+        DESCONTO_VOUCHER: mergedSaleData.DESCONTO_VOUCHER,
+        descontoTipo: singleDescontoTipo,
+        TIPO_DESCONTO: singleDescontoTipo,
+        isCortesia: mergedSaleData.isCortesia,
+        CORTESIA: mergedSaleData.CORTESIA,
+        observacoes: singleObs,
+        OBSERVACOES: singleObs,
+        itens: mergedSaleData.itens,
+        ITENS_JSON: mergedSaleData.ITENS_JSON
+      } : prev);
 
       // 🛡️ Sincronizar o número da OS, armação e lente diretamente no cadastro do cliente (CLIENTES_CADASTRADOS)
       if (onUpdateRow && savedClientForOS && Array.isArray(clientsData) && clientsData.length > 0) {
@@ -2676,31 +2938,37 @@ const POSRegister = ({
             })
           );
           if (matchingMovements.length > 0) {
-            const syncedMov = buildSyncedCashMovementFromSale(
-              {
-                ...mergedSaleData,
-                id: mergedSaleData.id || completedSale.id,
-                DATA: singleSaleDate,
-                'DATA  DA VENDA': singleSaleDate,
-                dataHora: singleSaleIso,
-                timestamp: singleSaleTimestamp,
-                DATA_HORA: singleSaleDataHoraFmt,
-                hora: singleSaleHoraFmt,
-                HORA: singleSaleHoraFmt,
-                UNIDADE: resolvedSingleUnit,
-                CIDADE: resolvedSingleUnit,
-                LOJA: resolvedSingleUnit,
-                CLIENTE: clientName
-              },
-              matchingMovements[0]
-            );
-            await withTimeout(onUpdateRow('FLUXO_CAIXA', matchingMovements[0], syncedMov), 2000);
-            if (matchingMovements.length > 1 && onDeleteRow) {
-              for (const extraMov of matchingMovements.slice(1)) {
-                await withTimeout(onDeleteRow('FLUXO_CAIXA', extraMov), 1500).catch(() => {});
+            if ((resolvedFin.isFreeOrder || resolvedFin.entrada <= 0) && onDeleteRow) {
+              for (const movToDel of matchingMovements) {
+                await withTimeout(onDeleteRow('FLUXO_CAIXA', movToDel), 1500).catch(() => {});
+              }
+            } else {
+              const syncedMov = buildSyncedCashMovementFromSale(
+                {
+                  ...mergedSaleData,
+                  id: mergedSaleData.id || completedSale.id,
+                  DATA: singleSaleDate,
+                  'DATA  DA VENDA': singleSaleDate,
+                  dataHora: singleSaleIso,
+                  timestamp: singleSaleTimestamp,
+                  DATA_HORA: singleSaleDataHoraFmt,
+                  hora: singleSaleHoraFmt,
+                  HORA: singleSaleHoraFmt,
+                  UNIDADE: resolvedSingleUnit,
+                  CIDADE: resolvedSingleUnit,
+                  LOJA: resolvedSingleUnit,
+                  CLIENTE: clientName
+                },
+                matchingMovements[0]
+              );
+              await withTimeout(onUpdateRow('FLUXO_CAIXA', matchingMovements[0], syncedMov), 2000);
+              if (matchingMovements.length > 1 && onDeleteRow) {
+                for (const extraMov of matchingMovements.slice(1)) {
+                  await withTimeout(onDeleteRow('FLUXO_CAIXA', extraMov), 1500).catch(() => {});
+                }
               }
             }
-          } else if (matchingMovements.length === 0 && onAddRow && !resolvedFin.isCortesia && resolvedFin.entrada > 0) {
+          } else if (matchingMovements.length === 0 && onAddRow && !resolvedFin.isFreeOrder && resolvedFin.entrada > 0) {
             const newCashMov = buildSyncedCashMovementFromSale({
               ...mergedSaleData,
               id: mergedSaleData.id || completedSale.id,
@@ -2859,7 +3127,7 @@ const POSRegister = ({
               const rCli = String(r.CLIENTE || r.PAGADOR || r['NOME CLIENTE'] || '').trim().toLowerCase();
               const sameCli = rCli === String(clientName).trim().toLowerCase() || rCli === String(resolvedPagadorNome || '').trim().toLowerCase();
               const rDueIso = toIsoDueStr(r.DATA_VENCIMENTO || r.VENCIMENTO);
-              const sameParcel = rDoc.includes(`${numP}/${totP}`) || (dueIso && rDueIso === dueIso);
+              const sameParcel = hasParcelRatio(rDoc, numP, totP) || (dueIso && rDueIso === dueIso);
               return sameCli && sameParcel && (!rOS || rOS === 'PDV' || rOS === normOS || (oldSaleOS && rOS === oldSaleOS) || (r.CLIENTE_ID && r.CLIENTE_ID === clientId));
             });
 
@@ -2954,8 +3222,10 @@ const POSRegister = ({
       }
 
       setCashVoucherPrintData(null);
+      setCashClosingPdfData(null);
+      setCashContabilSheetData(null);
       setReceiptPrintData(null);
-      setOsPrintData({
+      const nextSinglePrintData = {
         ...singleData,
         valorTotal: resolvedFin.totalFmt,
         valorEntrada: resolvedFin.entradaFmt,
@@ -2967,8 +3237,28 @@ const POSRegister = ({
         formaPagamentoEntrada: resolvedFormaEntrada,
         FORMA_RESTANTE: resolvedFormaRestante,
         formaPagamentoRestante: resolvedFormaRestante,
-        itens: completedSale?.itens || cart
-      });
+        FORMAS_PAGAMENTO: singleFormasTexto,
+        formasPagamento: singleFormasTexto,
+        parcelas: resolvedSingleParcelas,
+        voucher: resolvedSingleVoucher,
+        VOUCHER: resolvedSingleVoucher,
+        voucherRemoved: resolvedSingleVoucherRemoved,
+        DESCONTO_VOUCHER: mergedSaleData.DESCONTO_VOUCHER,
+        descontoVoucher: mergedSaleData.descontoVoucher,
+        DESCONTO: mergedSaleData.DESCONTO,
+        desconto: mergedSaleData.desconto,
+        TIPO_DESCONTO: singleDescontoTipo,
+        descontoTipo: singleDescontoTipo,
+        isCortesia: mergedSaleData.isCortesia,
+        CORTESIA: mergedSaleData.CORTESIA,
+        trocoTotal: singleTroco,
+        TROCO: singleTroco,
+        itens: mergedSaleData.itens,
+        DATA_EDICAO: mergedSaleData.DATA_EDICAO || '',
+        raw: mergedSaleData
+      };
+      lastSavedOSPrintDataRef.current = nextSinglePrintData;
+      setOsPrintData(nextSinglePrintData);
       setIsOSModalOpen(false);
 
       setTimeout(() => {
@@ -3007,13 +3297,59 @@ const POSRegister = ({
     const multiSaleHoraFmt = primaryOS.HORA || primaryOS.hora || osGeneratedData?.HORA || completedSale?.HORA || completedSale?.hora || new Date(multiSaleIso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
     const multiFormaEntrada = osGeneratedData.formaPagamentoEntrada || osGeneratedData.FORMA_ENTRADA || primaryOS.formaPagamentoEntrada || primaryOS.FORMA_ENTRADA || completedSale?.['FORMA_ENTRADA'] || '';
     const multiFormaRestante = osGeneratedData.formaPagamentoRestante || osGeneratedData.FORMA_RESTANTE || primaryOS.formaPagamentoRestante || primaryOS.FORMA_RESTANTE || completedSale?.['FORMA_RESTANTE'] || '';
-    const resolvedMultiVoucher = osGeneratedData?.voucher || osGeneratedData?.VOUCHER || primaryOS.voucher || primaryOS.VOUCHER || completedSale?.VOUCHER || completedSale?.voucher || '';
+    const resolvedMultiFin = resolveOSFinancials(osGeneratedData || primaryOS, completedSale);
+    const resolvedMultiParcelas = (primaryOS.parcelas && primaryOS.parcelas.length > 0)
+      ? primaryOS.parcelas
+      : (Array.isArray(osGeneratedData?.parcelas) ? osGeneratedData.parcelas : (savedClientForOS?.parcelas || completedSale?.parcelas || []));
+    const resolvedMultiVoucherRemoved = Boolean(osGeneratedData?.voucherRemoved || primaryOS.voucherRemoved);
+    const resolvedMultiVoucher = (resolvedMultiVoucherRemoved || resolvedMultiFin.isCortesia)
+      ? ''
+      : (osGeneratedData?.voucher !== undefined ? String(osGeneratedData.voucher || '') : (osGeneratedData?.VOUCHER || primaryOS.voucher || primaryOS.VOUCHER || completedSale?.VOUCHER || completedSale?.voucher || ''));
     const resolvedMultiPayments = Array.isArray(osGeneratedData?.pagamentosLista) && osGeneratedData.pagamentosLista.length > 0
       ? osGeneratedData.pagamentosLista
       : (Array.isArray(osGeneratedData?.payments) && osGeneratedData.payments.length > 0 ? osGeneratedData.payments : (completedSale?.pagamentosLista || []));
+    const multiFormasTexto = resolvedMultiFin.isCortesia
+      ? '🎁 Cortesia (100% Desconto)'
+      : (osGeneratedData.formasPagamento || primaryOS.formasPagamento || completedSale?.['FORMAS_PAGAMENTO'] || completedSale?.['FORMA_PAGTO'] || '');
+    const multiDescontoTipo = resolvedMultiFin.isCortesia
+      ? 'CORTESIA'
+      : (osGeneratedData?.descontoTipo || osGeneratedData?.tipo_desconto || osGeneratedData?.TIPO_DESCONTO || completedSale?.TIPO_DESCONTO || completedSale?.descontoTipo || '');
+    const multiTroco = resolvedMultiFin.isCortesia
+      ? 0
+      : (osGeneratedData?.trocoTotal !== undefined ? cleanVal(osGeneratedData.trocoTotal) : resolvedMultiPayments.reduce((acc, p) => acc + (cleanVal(p?.troco) || 0), 0));
+    const hasAnyBoletoMulti = resolvedMultiParcelas.length > 0 || resolvedMultiPayments.some(p => {
+      const m = String(p?.metodo || p?.method || '').toLowerCase();
+      return m === 'boleto' || m === 'carne';
+    }) || /boleto|carn[eê]/i.test(String(multiFormasTexto || ''));
+    const resolvedMultiBoletoTitular = hasAnyBoletoMulti
+      ? (primaryOS.boletoTitularTipo || osGeneratedData?.boletoTitularTipo || completedSale?.BOLETO_TITULAR_TIPO || boletoTitularType || 'cliente')
+      : '';
+    const isMultiRespTitular = hasAnyBoletoMulti && resolvedMultiBoletoTitular === 'responsavel' && Boolean(effectiveRespName);
+    const resolvedMultiPagadorNome = hasAnyBoletoMulti
+      ? (primaryOS.boletoPagadorNome || osGeneratedData?.boletoPagadorNome || (isMultiRespTitular ? effectiveRespName : clientName))
+      : '';
+    const resolvedMultiPagadorCpf = hasAnyBoletoMulti
+      ? (primaryOS.boletoPagadorCpf || osGeneratedData?.boletoPagadorCpf || (isMultiRespTitular ? effectiveRespCpf : clientCpf))
+      : '';
+    const primaryOrderItens = buildOrderItems(primaryOS, 0, true);
+    const primaryCor = primaryOS.cor !== undefined ? String(primaryOS.cor || '') : (completedSale?.COR || completedSale?.cor || fallbackArmacaoCor || '');
+    const primaryTrat = primaryOS.tratamento !== undefined ? String(primaryOS.tratamento || '') : (completedSale?.TRATAMENTO || completedSale?.tratamento || fallbackLenteTratamento || '');
+    const primaryMat = primaryOS.material !== undefined ? String(primaryOS.material || '') : (completedSale?.MATERIAL || completedSale?.material || fallbackLenteMaterial || '');
+    const primaryRef = primaryOS.referenciaSku !== undefined ? String(primaryOS.referenciaSku || '') : (completedSale?.REFERENCIA_SKU || completedSale?.referenciaSku || fallbackArmacaoRef || '');
+    const primaryDetalhes = primaryOS.detalhes !== undefined ? String(primaryOS.detalhes || '') : (completedSale?.DETALHES || completedSale?.detalhes || fallbackCartDetails || '');
+    const primaryObs = primaryOS.observacoes !== undefined ? String(primaryOS.observacoes || '') : (completedSale?.OBSERVACOES || completedSale?.observacoes || '');
+    const primaryEditedSpecs = Boolean(
+      String(primaryOS.armacao || '').trim().toLowerCase() !== String(fallbackArmacao?.nome || '').trim().toLowerCase() ||
+      String(primaryOS.lente || '').trim().toLowerCase() !== String(fallbackLente?.nome || '').trim().toLowerCase() ||
+      primaryCor !== fallbackArmacaoCor ||
+      primaryTrat !== fallbackLenteTratamento ||
+      primaryMat !== fallbackLenteMaterial ||
+      primaryRef !== fallbackArmacaoRef ||
+      primaryDetalhes !== fallbackCartDetails
+    );
+    const multiEditStamp = primaryEditedSpecs ? new Date().toISOString() : (completedSale?.DATA_EDICAO || '');
 
     // 1. Atualizar a Venda Principal / OS #1
-    const resolvedMultiFin = resolveOSFinancials(osGeneratedData || primaryOS, completedSale);
     const mergedPrimarySaleData = {
       ...(completedSale || {}),
       id: saleId,
@@ -3023,26 +3359,32 @@ const POSRegister = ({
       'CPF': clientCpf,
       'VOUCHER': resolvedMultiVoucher,
       'voucher': resolvedMultiVoucher,
+      'voucherRemoved': resolvedMultiVoucherRemoved,
       'SUBTOTAL': resolvedMultiFin.subtotal ?? osGeneratedData?.SUBTOTAL ?? osGeneratedData?.subtotal ?? completedSale?.SUBTOTAL ?? 0,
       'subtotal': resolvedMultiFin.subtotal ?? osGeneratedData?.subtotal ?? osGeneratedData?.SUBTOTAL ?? completedSale?.subtotal ?? 0,
       'DESCONTO': resolvedMultiFin.desconto ?? osGeneratedData?.DESCONTO ?? osGeneratedData?.desconto ?? completedSale?.DESCONTO ?? 0,
       'desconto': resolvedMultiFin.desconto ?? osGeneratedData?.desconto ?? osGeneratedData?.DESCONTO ?? completedSale?.desconto ?? 0,
-      'DESCONTO_VOUCHER': resolvedMultiFin.descontoVoucher ?? osGeneratedData?.DESCONTO_VOUCHER ?? osGeneratedData?.descontoVoucher ?? completedSale?.DESCONTO_VOUCHER ?? 0,
-      'descontoVoucher': resolvedMultiFin.descontoVoucher ?? osGeneratedData?.descontoVoucher ?? osGeneratedData?.DESCONTO_VOUCHER ?? completedSale?.descontoVoucher ?? 0,
+      'DESCONTO_VOUCHER': (resolvedMultiVoucherRemoved || resolvedMultiFin.isCortesia) ? 0 : (resolvedMultiFin.descontoVoucher ?? osGeneratedData?.DESCONTO_VOUCHER ?? osGeneratedData?.descontoVoucher ?? completedSale?.DESCONTO_VOUCHER ?? 0),
+      'descontoVoucher': (resolvedMultiVoucherRemoved || resolvedMultiFin.isCortesia) ? 0 : (resolvedMultiFin.descontoVoucher ?? osGeneratedData?.descontoVoucher ?? osGeneratedData?.DESCONTO_VOUCHER ?? completedSale?.descontoVoucher ?? 0),
       'DESCONTO_PERCENTUAL': resolvedMultiFin.descontoPercentual ?? osGeneratedData?.DESCONTO_PERCENTUAL ?? osGeneratedData?.descontoPercentual ?? completedSale?.DESCONTO_PERCENTUAL ?? 0,
       'descontoPercentual': resolvedMultiFin.descontoPercentual ?? osGeneratedData?.descontoPercentual ?? osGeneratedData?.DESCONTO_PERCENTUAL ?? completedSale?.descontoPercentual ?? 0,
-      'TIPO_DESCONTO': resolvedMultiFin.isCortesia ? 'CORTESIA' : (osGeneratedData?.TIPO_DESCONTO || completedSale?.TIPO_DESCONTO || completedSale?.descontoTipo || ''),
-      'isCortesia': Boolean(resolvedMultiFin.isCortesia || osGeneratedData?.isCortesia || osGeneratedData?.CORTESIA || completedSale?.isCortesia || completedSale?.CORTESIA),
-      'CORTESIA': Boolean(resolvedMultiFin.isCortesia || osGeneratedData?.isCortesia || osGeneratedData?.CORTESIA || completedSale?.isCortesia || completedSale?.CORTESIA),
+      'TIPO_DESCONTO': multiDescontoTipo,
+      'tipo_desconto': multiDescontoTipo,
+      'descontoTipo': multiDescontoTipo,
+      'isCortesia': Boolean(resolvedMultiFin.isCortesia || osGeneratedData?.isCortesia || osGeneratedData?.CORTESIA),
+      'CORTESIA': Boolean(resolvedMultiFin.isCortesia || osGeneratedData?.isCortesia || osGeneratedData?.CORTESIA),
       'payments': resolvedMultiPayments,
       'pagamentosLista': resolvedMultiPayments,
       'pagamentos_json': JSON.stringify(resolvedMultiPayments),
+      'trocoTotal': multiTroco,
+      'TROCO': multiTroco,
       'DATA': primarySaleDate,
       'DATA  DA VENDA': primarySaleDate,
       'DATA DA VENDA': primarySaleDate,
       'DATA_VENDA': primarySaleDate,
       'Data da Venda': primarySaleDate,
       'data_venda': primarySaleDate,
+      'dataVenda': primarySaleDate,
       'dataHora': multiSaleIso,
       'timestamp': multiSaleTimestamp,
       'DATA_HORA': multiSaleDataHoraFmt,
@@ -3051,26 +3393,36 @@ const POSRegister = ({
       'OS DA VENDA': primaryOS.numeroOS,
       'OS': primaryOS.numeroOS,
       'VENDA_OS': primaryOS.numeroOS,
+      'OS da COMPRA': primaryOS.numeroOS,
+      'OS da VENDA': primaryOS.numeroOS,
+      'Nº DA OS': primaryOS.numeroOS,
+      'Num OS': primaryOS.numeroOS,
+      'numeroOS': primaryOS.numeroOS,
+      'osNumber': primaryOS.numeroOS,
+      'osNumero': primaryOS.numeroOS,
       isMultiOS: true,
       multiOSCount: osList.length,
       totalOS: osList.length,
       osIndex: 1,
       osLabel: primaryOS.label || 'Óculos 1',
       allLinkedOS: allLinkedOSNumbers,
-      PRODUTO: [primaryOS.armacao, primaryOS.lente].filter(Boolean).join(' + ') || completedSale?.PRODUTO || 'Óculos 1',
+      PRODUTO: [primaryOS.armacao, primaryOS.lente].filter(Boolean).join(' + ') || (primaryOrderItens.map(i => i.nome).filter(Boolean).join(' + ')) || completedSale?.PRODUTO || 'Óculos 1',
       LENTE: primaryOS.lente || '',
       ARMAÇÃO: primaryOS.armacao || '',
       LABORATORIO: primaryOS.laboratorio || '',
       'VALOR TOTAL': resolvedMultiFin.totalFmt,
       'VALOR DA VENDA': resolvedMultiFin.totalFmt,
+      'VALOR': resolvedMultiFin.totalFmt,
       'VALOR ENTRADA': resolvedMultiFin.entradaFmt,
       'SINAL': resolvedMultiFin.entradaFmt,
       'RESTANTE': resolvedMultiFin.restanteFmt,
       'valorTotal': resolvedMultiFin.totalFmt,
       'valorEntrada': resolvedMultiFin.entradaFmt,
       'restante': resolvedMultiFin.restanteFmt,
-      'FORMAS_PAGAMENTO': osGeneratedData.formasPagamento || primaryOS.formasPagamento || completedSale?.['FORMAS_PAGAMENTO'] || completedSale?.['FORMA_PAGTO'] || '',
-      'FORMA_PAGTO': osGeneratedData.formasPagamento || primaryOS.formasPagamento || completedSale?.['FORMA_PAGTO'] || completedSale?.['FORMAS_PAGAMENTO'] || '',
+      'FORMAS_PAGAMENTO': multiFormasTexto,
+      'FORMA_PAGTO': multiFormasTexto,
+      'MEIO_PAGAMENTO': multiFormasTexto,
+      'formaPagamento': multiFormasTexto,
       'FORMA_ENTRADA': multiFormaEntrada,
       'formaPagamentoEntrada': multiFormaEntrada,
       'FORMA_RESTANTE': multiFormaRestante,
@@ -3081,29 +3433,25 @@ const POSRegister = ({
       'DUPLICATAS_GERADAS': false,
       'FINANCEIRO_UNIFICADO': true,
       'COBRANCA_UNICA': true,
-      'PARCELAS_JSON': JSON.stringify(
-        (primaryOS.parcelas && primaryOS.parcelas.length > 0)
-          ? primaryOS.parcelas
-          : (osGeneratedData.parcelas && osGeneratedData.parcelas.length > 0)
-            ? osGeneratedData.parcelas
-            : (savedClientForOS?.parcelas || completedSale?.parcelas || [])
-      ),
-      'itens': completedSale?.itens || cart || [],
-      'ITENS_JSON': JSON.stringify(completedSale?.itens || cart || []),
-      'DETALHES': primaryOS.detalhes || completedSale?.DETALHES || completedSale?.detalhes || fallbackCartDetails || '',
-      'detalhes': primaryOS.detalhes || completedSale?.detalhes || completedSale?.DETALHES || fallbackCartDetails || '',
-      'COR': primaryOS.cor || completedSale?.COR || completedSale?.cor || fallbackArmacaoCor || '',
-      'TRATAMENTO': primaryOS.tratamento || completedSale?.TRATAMENTO || completedSale?.tratamento || fallbackLenteTratamento || '',
-      'MATERIAL': primaryOS.material || completedSale?.MATERIAL || completedSale?.material || fallbackLenteMaterial || '',
-      'REFERENCIA_SKU': primaryOS.referenciaSku || completedSale?.REFERENCIA_SKU || completedSale?.referenciaSku || fallbackArmacaoRef || '',
-      'BOLETO_TITULAR_TIPO': primaryOS.boletoTitularTipo || completedSale?.BOLETO_TITULAR_TIPO || boletoTitularType || 'cliente',
-      'boletoTitularTipo': primaryOS.boletoTitularTipo || completedSale?.boletoTitularTipo || boletoTitularType || 'cliente',
-      'BOLETO_PAGADOR_NOME': primaryOS.boletoPagadorNome || completedSale?.BOLETO_PAGADOR_NOME || fallbackTitularPagadorName,
-      'boletoPagadorNome': primaryOS.boletoPagadorNome || completedSale?.boletoPagadorNome || fallbackTitularPagadorName,
-      'BOLETO_PAGADOR_CPF': primaryOS.boletoPagadorCpf || completedSale?.BOLETO_PAGADOR_CPF || fallbackTitularPagadorCpf,
-      'boletoPagadorCpf': primaryOS.boletoPagadorCpf || completedSale?.boletoPagadorCpf || fallbackTitularPagadorCpf,
-      'TITULAR_BOLETO': ((primaryOS.boletoTitularTipo || completedSale?.BOLETO_TITULAR_TIPO || boletoTitularType) === 'responsavel' && effectiveRespName) ? 'Responsável' : 'Cliente',
-      'titularBoleto': ((primaryOS.boletoTitularTipo || completedSale?.BOLETO_TITULAR_TIPO || boletoTitularType) === 'responsavel' && effectiveRespName) ? 'Responsável' : 'Cliente',
+      'parcelas': resolvedMultiParcelas,
+      'PARCELAS_JSON': JSON.stringify(resolvedMultiParcelas),
+      'itens': primaryOrderItens.length > 0 ? primaryOrderItens : (completedSale?.itens || cart || []),
+      'ITENS_JSON': JSON.stringify(primaryOrderItens.length > 0 ? primaryOrderItens : (completedSale?.itens || cart || [])),
+      ...(multiEditStamp ? { 'DATA_EDICAO': multiEditStamp, 'FOI_AJUSTADA': primaryEditedSpecs || Boolean(completedSale?.FOI_AJUSTADA) } : {}),
+      'DETALHES': primaryDetalhes,
+      'detalhes': primaryDetalhes,
+      'COR': primaryCor,
+      'TRATAMENTO': primaryTrat,
+      'MATERIAL': primaryMat,
+      'REFERENCIA_SKU': primaryRef,
+      'BOLETO_TITULAR_TIPO': resolvedMultiBoletoTitular,
+      'boletoTitularTipo': resolvedMultiBoletoTitular,
+      'BOLETO_PAGADOR_NOME': resolvedMultiPagadorNome,
+      'boletoPagadorNome': resolvedMultiPagadorNome,
+      'BOLETO_PAGADOR_CPF': resolvedMultiPagadorCpf,
+      'boletoPagadorCpf': resolvedMultiPagadorCpf,
+      'TITULAR_BOLETO': hasAnyBoletoMulti ? (isMultiRespTitular ? 'Responsável' : 'Cliente') : '',
+      'titularBoleto': hasAnyBoletoMulti ? (isMultiRespTitular ? 'Responsável' : 'Cliente') : '',
       'PREVISAO_ENTREGA': primaryOS.dataEntrega || todayStr,
       'NOME CLIENTE': clientName,
       'CLIENTE': clientName,
@@ -3139,9 +3487,10 @@ const POSRegister = ({
       'CIDADE': city,
       'LOJA': city,
       'UNIDADE': city,
+      'cidade': city,
+      'loja': city,
       'unidade': city,
       'selectedCity': city,
-      'UNIDADE': city,
       'DIOPTRIA': `OD: ${primaryOS.odEsf || ''}/${primaryOS.odCil || ''} OE: ${primaryOS.oeEsf || ''}/${primaryOS.oeCil || ''} AD: ${primaryOS.adicao || ''}`,
       'OD_ESF': primaryOS.odEsf || '',
       'OD_CIL': primaryOS.odCil || '',
@@ -3177,11 +3526,14 @@ const POSRegister = ({
       'FOTO_RECEITA': '',
       'Foto da Receita': '',
       'fotoReceita': '',
-      'OBSERVACOES': primaryOS.observacoes || completedSale?.OBSERVACOES || ''
+      'OBSERVACOES': primaryObs
     };
 
     // 2. Preparar as OSs complementares (Óculos 2, Óculos 3, etc.)
-    const companionRows = enforcedMultiList.slice(1).map((secOS, idx) => ({
+    const companionRows = enforcedMultiList.slice(1).map((secOS, idx) => {
+      const secItens = buildOrderItems(secOS, idx + 1, false);
+      const secUnit = normalizeStoreCity(secOS.selectedCity || secOS.unidade || city, city);
+      return ({
       id: `${saleId}_os_${idx + 2}`,
       saleId: saleId,
       parentSaleId: saleId,
@@ -3208,9 +3560,13 @@ const POSRegister = ({
       RESPONSAVEL_LEGAL_INADIMPLENTE: !!osGeneratedData.RESPONSAVEL_LEGAL_INADIMPLENTE,
       RESPONSAVEL_LEGAL_DEBITO: osGeneratedData.RESPONSAVEL_LEGAL_DEBITO || 0,
       TELEFONE: savedClientForOS['WhatsApp'] || savedClientForOS['TELEFONE'] || completedSale?.TELEFONE || '',
-      CIDADE: userFixedCity || secOS.selectedCity || secOS.unidade || city,
-      LOJA: userFixedCity || secOS.selectedCity || secOS.unidade || city,
-      UNIDADE: userFixedCity || secOS.selectedCity || secOS.unidade || city,
+      CIDADE: secUnit,
+      LOJA: secUnit,
+      UNIDADE: secUnit,
+      cidade: secUnit,
+      loja: secUnit,
+      unidade: secUnit,
+      selectedCity: secUnit,
       VENDEDOR: completedSale?.VENDEDOR || currentUser?.username || 'Caixa',
       DATA: secOS.dataVenda || primarySaleDate || todayStr,
       'DATA  DA VENDA': secOS.dataVenda || primarySaleDate || todayStr,
@@ -3218,6 +3574,7 @@ const POSRegister = ({
       'DATA_VENDA': secOS.dataVenda || primarySaleDate || todayStr,
       'Data da Venda': secOS.dataVenda || primarySaleDate || todayStr,
       'data_venda': secOS.dataVenda || primarySaleDate || todayStr,
+      'dataVenda': secOS.dataVenda || primarySaleDate || todayStr,
       dataHora: multiSaleIso,
       timestamp: multiSaleTimestamp,
       DATA_HORA: multiSaleDataHoraFmt,
@@ -3226,22 +3583,29 @@ const POSRegister = ({
       'OS DA VENDA': secOS.numeroOS,
       'OS': secOS.numeroOS,
       'VENDA_OS': secOS.numeroOS,
-      'itens': completedSale?.itens || cart || [],
-      'ITENS_JSON': JSON.stringify(completedSale?.itens || cart || []),
-      'DETALHES': secOS.detalhes || completedSale?.DETALHES || '',
-      'detalhes': secOS.detalhes || completedSale?.detalhes || '',
+      'OS da COMPRA': secOS.numeroOS,
+      'OS da VENDA': secOS.numeroOS,
+      'Nº DA OS': secOS.numeroOS,
+      'Num OS': secOS.numeroOS,
+      numeroOS: secOS.numeroOS,
+      osNumber: secOS.numeroOS,
+      osNumero: secOS.numeroOS,
+      'itens': secItens,
+      'ITENS_JSON': JSON.stringify(secItens),
+      'DETALHES': secOS.detalhes !== undefined ? String(secOS.detalhes || '') : '',
+      'detalhes': secOS.detalhes !== undefined ? String(secOS.detalhes || '') : '',
       'COR': secOS.cor || '',
       'TRATAMENTO': secOS.tratamento || '',
       'MATERIAL': secOS.material || '',
       'REFERENCIA_SKU': secOS.referenciaSku || '',
-      'BOLETO_TITULAR_TIPO': secOS.boletoTitularTipo || completedSale?.BOLETO_TITULAR_TIPO || boletoTitularType || 'cliente',
-      'boletoTitularTipo': secOS.boletoTitularTipo || completedSale?.boletoTitularTipo || boletoTitularType || 'cliente',
-      'BOLETO_PAGADOR_NOME': secOS.boletoPagadorNome || completedSale?.BOLETO_PAGADOR_NOME || fallbackTitularPagadorName,
-      'boletoPagadorNome': secOS.boletoPagadorNome || completedSale?.boletoPagadorNome || fallbackTitularPagadorName,
-      'BOLETO_PAGADOR_CPF': secOS.boletoPagadorCpf || completedSale?.BOLETO_PAGADOR_CPF || fallbackTitularPagadorCpf,
-      'boletoPagadorCpf': secOS.boletoPagadorCpf || completedSale?.boletoPagadorCpf || fallbackTitularPagadorCpf,
-      'TITULAR_BOLETO': ((secOS.boletoTitularTipo || completedSale?.BOLETO_TITULAR_TIPO || boletoTitularType) === 'responsavel' && effectiveRespName) ? 'Responsável' : 'Cliente',
-      'titularBoleto': ((secOS.boletoTitularTipo || completedSale?.BOLETO_TITULAR_TIPO || boletoTitularType) === 'responsavel' && effectiveRespName) ? 'Responsável' : 'Cliente',
+      'BOLETO_TITULAR_TIPO': '',
+      'boletoTitularTipo': '',
+      'BOLETO_PAGADOR_NOME': '',
+      'boletoPagadorNome': '',
+      'BOLETO_PAGADOR_CPF': '',
+      'boletoPagadorCpf': '',
+      'TITULAR_BOLETO': '',
+      'titularBoleto': '',
       'RESPONSAVEL_LEGAL': effectiveRespName,
       'RESPONSAVEL_NOME': effectiveRespName,
       'RESPONSAVEL': effectiveRespName,
@@ -3300,7 +3664,7 @@ const POSRegister = ({
       ADICAO: secOS.adicao || '',
       DIOPTRIA: `OD: ${secOS.odEsf || ''}/${secOS.odCil || ''} OE: ${secOS.oeEsf || ''}/${secOS.oeCil || ''} AD: ${secOS.adicao || ''}`,
       MEDICO: secOS.medico || '',
-      RECEITA_FOTO: secOS.RECEITA_FOTO || secOS.fotoReceita || primaryOS.RECEITA_FOTO || primaryOS.fotoReceita || '',
+      RECEITA_FOTO: secOS.RECEITA_FOTO || secOS.fotoReceita || '',
       FOTO_RECEITA: '',
       'Foto da Receita': '',
       fotoReceita: '',
@@ -3315,13 +3679,16 @@ const POSRegister = ({
       'VALOR_ITEM': secOS.valorTotal || '0,00',
       'FORMAS_PAGAMENTO': `Cobrança Unificada (Venda #${saleId})`,
       'FORMA_PAGTO': `Cobrança Unificada (Venda #${saleId})`,
-      'FORMA_ENTRADA': multiFormaEntrada,
-      'FORMA_RESTANTE': multiFormaRestante,
+      'MEIO_PAGAMENTO': `Cobrança Unificada (Venda #${saleId})`,
+      'formaPagamento': `Cobrança Unificada (Venda #${saleId})`,
+      'FORMA_ENTRADA': '',
+      'FORMA_RESTANTE': '',
       'PAGAMENTO_CONFERIDO': 'Sim',
       'DUPLICATAS_GERADAS': true,
       'FINANCEIRO_UNIFICADO': true,
       'COBRANCA_UNICA': true
-    }));
+    });
+    });
 
     const normPrimaryOS = String(primaryOS.numeroOS || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
     const existingPrimaryInList = Array.isArray(salesData) ? salesData.find(s => {
@@ -3350,7 +3717,16 @@ const POSRegister = ({
           'OS': primaryOS.numeroOS,
           'VENDA_OS': primaryOS.numeroOS,
           'Marca de Lente': primaryOS.lente || targetClient['Marca de Lente'] || '',
-          'Modelo de Armação': primaryOS.armacao || targetClient['Modelo de Armação'] || ''
+          'Modelo de Armação': primaryOS.armacao || targetClient['Modelo de Armação'] || '',
+          'valorTotal': resolvedMultiFin.totalFmt || targetClient['valorTotal'] || '',
+          'valorEntrada': resolvedMultiFin.entradaFmt || targetClient['valorEntrada'] || '',
+          'restante': resolvedMultiFin.restanteFmt || targetClient['restante'] || '',
+          'formasPagamento': multiFormasTexto || targetClient['formasPagamento'] || '',
+          ...(mergedPrimarySaleData.RECEITA_FOTO && (JSON.stringify(targetClient).length + String(mergedPrimarySaleData.RECEITA_FOTO).length) < 920 * 1024 ? {
+            'Foto da Receita': mergedPrimarySaleData.RECEITA_FOTO,
+            'RECEITA_FOTO': '',
+            'FOTO_RECEITA': ''
+          } : {})
         };
         onUpdateRow('CLIENTES_CADASTRADOS', targetClient, updatedClient).catch(() => {});
       }
@@ -3368,27 +3744,33 @@ const POSRegister = ({
           }) || allLinkedOSNumbers.includes(m.osNumero)
         );
         if (matchingMovements.length > 0) {
-          const syncedMultiMov = buildSyncedCashMovementFromSale(
-            {
-              ...mergedPrimarySaleData,
-              id: mergedPrimarySaleData.id || completedSale.id,
-              DATA: primarySaleDate,
-              'DATA  DA VENDA': primarySaleDate,
-              dataHora: multiSaleIso,
-              timestamp: multiSaleTimestamp,
-              DATA_HORA: multiSaleDataHoraFmt,
-              hora: multiSaleHoraFmt,
-              HORA: multiSaleHoraFmt
-            },
-            matchingMovements[0]
-          );
-          await withTimeout(onUpdateRow('FLUXO_CAIXA', matchingMovements[0], syncedMultiMov), 2000);
-          if (matchingMovements.length > 1 && onDeleteRow) {
-            for (const extraMov of matchingMovements.slice(1)) {
-              await withTimeout(onDeleteRow('FLUXO_CAIXA', extraMov), 1500).catch(() => {});
+          if ((resolvedMultiFin.isFreeOrder || resolvedMultiFin.entrada <= 0) && onDeleteRow) {
+            for (const movToDel of matchingMovements) {
+              await withTimeout(onDeleteRow('FLUXO_CAIXA', movToDel), 1500).catch(() => {});
+            }
+          } else {
+            const syncedMultiMov = buildSyncedCashMovementFromSale(
+              {
+                ...mergedPrimarySaleData,
+                id: mergedPrimarySaleData.id || completedSale.id,
+                DATA: primarySaleDate,
+                'DATA  DA VENDA': primarySaleDate,
+                dataHora: multiSaleIso,
+                timestamp: multiSaleTimestamp,
+                DATA_HORA: multiSaleDataHoraFmt,
+                hora: multiSaleHoraFmt,
+                HORA: multiSaleHoraFmt
+              },
+              matchingMovements[0]
+            );
+            await withTimeout(onUpdateRow('FLUXO_CAIXA', matchingMovements[0], syncedMultiMov), 2000);
+            if (matchingMovements.length > 1 && onDeleteRow) {
+              for (const extraMov of matchingMovements.slice(1)) {
+                await withTimeout(onDeleteRow('FLUXO_CAIXA', extraMov), 1500).catch(() => {});
+              }
             }
           }
-        } else if (matchingMovements.length === 0 && onAddRow && !resolvedMultiFin.isCortesia && resolvedMultiFin.entrada > 0) {
+        } else if (matchingMovements.length === 0 && onAddRow && !resolvedMultiFin.isFreeOrder && resolvedMultiFin.entrada > 0) {
           const newMultiCashMov = buildSyncedCashMovementFromSale({
             ...mergedPrimarySaleData,
             id: mergedPrimarySaleData.id || completedSale.id,
@@ -3510,131 +3892,249 @@ const POSRegister = ({
       }
     }
 
-    // 🛡️ Registrar ou atualizar parcelas geradas de Boleto do Multi-OS em CONTAS_RECEBER evitando duplicações
-    const multiParcelas = (primaryOS.parcelas && primaryOS.parcelas.length > 0) ? primaryOS.parcelas : (osGeneratedData.parcelas || []);
-    if (multiParcelas.length > 0 && (onAddBatch || onAddRow || onUpdateRow)) {
+    // 🛡️ Registrar, atualizar ou purgar parcelas geradas de Boleto do Multi-OS em CONTAS_RECEBER evitando duplicações
+    {
       const existingReceber = data?.['CONTAS_RECEBER'] || [];
       const primaryOSNum = String(primaryOS.numeroOS || '').replace(/^#/, '').trim();
-      const multiBoletoItems = [];
-      for (const p of multiParcelas) {
-        const numP = p.numero || 1;
-        const totP = p.totalParcelas || multiParcelas.length;
-        const dueIso = p.vencimento;
+      const oldMultiOS = String(completedSale?.['OS DA VENDA'] || completedSale?.['OS'] || completedSale?.numeroOS || '').replace(/^#/, '').trim();
+      const linkedPendingMultiReceber = existingReceber.filter(r => {
+        const st = String(r?.STATUS || '').trim().toLowerCase();
+        if (st === 'recebido' || st === 'pago') return false;
+        const rOS = String(r.VENDA_OS || r.OS || '').replace(/^#/, '').trim();
+        return (primaryOSNum && rOS === primaryOSNum) || (oldMultiOS && rOS === oldMultiOS) || allLinkedOSNumbers.some(n => String(n || '').replace(/^#/, '').trim() === rOS);
+      });
 
-        // Localiza se já existe parcela desta mesma venda/cliente com mesmo número/vencimento
-        const matchingExisting = existingReceber.find(r => {
-          const rOS = String(r.VENDA_OS || r.OS || '').replace(/^#/, '').trim();
-          const rDoc = String(r.DOCUMENTO || '').toLowerCase();
-          const rCli = String(r.CLIENTE || r.PAGADOR || r['NOME CLIENTE'] || '').trim().toLowerCase();
-          const sameCli = rCli === String(clientName).trim().toLowerCase() || rCli === String(fallbackTitularPagadorName || '').trim().toLowerCase();
-          const sameParcel = rDoc.includes(`${numP}/${totP}`) || r.DATA_VENCIMENTO === dueIso || r.VENCIMENTO === dueIso;
-          return sameCli && sameParcel && (!rOS || rOS === 'PDV' || rOS === primaryOSNum || (r.CLIENTE_ID && r.CLIENTE_ID === clientId));
-        });
+      if ((resolvedMultiParcelas.length === 0 || resolvedMultiFin.isFreeOrder) && linkedPendingMultiReceber.length > 0 && onDeleteRow) {
+        for (const staleInv of linkedPendingMultiReceber) {
+          await withTimeout(onDeleteRow('CONTAS_RECEBER', staleInv), 2000).catch(() => {});
+        }
+      } else if (resolvedMultiParcelas.length > 0 && (onAddBatch || onAddRow || onUpdateRow)) {
+        const multiBoletoItems = [];
+        const matchedMultiIds = new Set();
+        for (const p of resolvedMultiParcelas) {
+          const numP = p.numero || 1;
+          const totP = p.totalParcelas || resolvedMultiParcelas.length;
+          const dueIso = toIsoDueStrShared(p.vencimento);
+          const valStr = typeof p.valor === 'number' ? p.valor.toFixed(2).replace('.', ',') : String(p.valor || '0,00');
 
-        if (matchingExisting) {
-          const currentROS = String(matchingExisting.VENDA_OS || matchingExisting.OS || '').replace(/^#/, '').trim();
-          if (currentROS !== primaryOSNum && onUpdateRow) {
-            const updatedExisting = {
-              ...matchingExisting,
+          // Localiza se já existe parcela desta mesma venda/cliente com mesmo número/vencimento
+          const matchingExisting = existingReceber.find(r => {
+            if (matchedMultiIds.has(r.id || r)) return false;
+            const rOS = String(r.VENDA_OS || r.OS || '').replace(/^#/, '').trim();
+            const rDoc = String(r.DOCUMENTO || '').toLowerCase();
+            const rCli = String(r.CLIENTE || r.PAGADOR || r['NOME CLIENTE'] || '').trim().toLowerCase();
+            const sameCli = rCli === String(clientName).trim().toLowerCase() || rCli === String(resolvedMultiPagadorNome || fallbackTitularPagadorName || '').trim().toLowerCase();
+            const rDueIso = toIsoDueStrShared(r.DATA_VENCIMENTO || r.VENCIMENTO);
+            const sameParcel = hasParcelRatio(rDoc, numP, totP) || (dueIso && rDueIso === dueIso);
+            return sameCli && sameParcel && (!rOS || rOS === 'PDV' || rOS === primaryOSNum || (oldMultiOS && rOS === oldMultiOS) || (r.CLIENTE_ID && r.CLIENTE_ID === clientId));
+          });
+
+          if (matchingExisting) {
+            matchedMultiIds.add(matchingExisting.id || matchingExisting);
+            if (onUpdateRow) {
+              const updatedExisting = {
+                ...matchingExisting,
+                'CLIENTE': resolvedMultiPagadorNome || clientName,
+                'NOME CLIENTE': resolvedMultiPagadorNome || clientName,
+                'NOME': resolvedMultiPagadorNome || clientName,
+                'PAGADOR': resolvedMultiPagadorNome || clientName,
+                'PAGADOR_NOME': resolvedMultiPagadorNome || clientName,
+                'PAGADOR_CPF': resolvedMultiPagadorCpf || clientCpf,
+                'CLIENTE_CPF': resolvedMultiPagadorCpf || clientCpf,
+                'CPF': resolvedMultiPagadorCpf || clientCpf,
+                'PAGADOR_TIPO': isMultiRespTitular ? 'Responsável' : 'Cliente',
+                'TITULAR_PARCELA': resolvedMultiPagadorNome || clientName,
+                'TITULAR_TIPO': isMultiRespTitular ? 'responsavel' : 'cliente',
+                'VALOR': valStr,
+                'DATA_VENCIMENTO': dueIso,
+                'DATA VENCIMENTO': dueIso,
+                'VENCIMENTO': dueIso,
+                'CIDADE': city,
+                'LOJA': city,
+                'UNIDADE': city,
+                'VENDA_OS': primaryOSNum,
+                'OS': primaryOSNum,
+                'DOCUMENTO': `BOLETO ${numP}/${totP} - OS ${primaryOSNum || 'PDV'}`,
+                'DESCRICAO': `OS #${primaryOSNum || 'PDV'} - Parcela ${numP}/${totP} (${mergedPrimarySaleData.PRODUTO || 'Óculos 1'})`
+              };
+              await withTimeout(onUpdateRow('CONTAS_RECEBER', matchingExisting, updatedExisting), 2000).catch(() => {});
+            }
+          } else {
+            multiBoletoItems.push({
+              'CLIENTE_ID': clientId,
+              'CLIENTE_CPF': resolvedMultiPagadorCpf || clientCpf,
+              'CPF': resolvedMultiPagadorCpf || clientCpf,
+              'CLIENTE': resolvedMultiPagadorNome || clientName,
+              'NOME CLIENTE': resolvedMultiPagadorNome || clientName,
+              'NOME': resolvedMultiPagadorNome || clientName,
+              'PAGADOR': resolvedMultiPagadorNome || clientName,
+              'PAGADOR_NOME': resolvedMultiPagadorNome || clientName,
+              'PAGADOR_CPF': resolvedMultiPagadorCpf || clientCpf,
+              'PAGADOR_TIPO': isMultiRespTitular ? 'Responsável' : 'Cliente',
+              'TITULAR_PARCELA': resolvedMultiPagadorNome || clientName,
+              'TITULAR_TIPO': isMultiRespTitular ? 'responsavel' : 'cliente',
+              'RESPONSAVEL_NOME': effectiveRespName || '',
+              'RESPONSAVEL_CPF': effectiveRespCpf || '',
+              'Responsável CPF': effectiveRespCpf || '',
+              'responsavelCpf': effectiveRespCpf || '',
+              'Responsável Legal': effectiveRespName || '',
+              'Responsável Nome': effectiveRespName || '',
+              'PACIENTE': primaryOS.nomePessoa || primaryOS.PACIENTE || clientName,
+              'NOME_BENEFICIARIO': primaryOS.nomePessoa || primaryOS.NOME_BENEFICIARIO || clientName,
+              'DOCUMENTO': `BOLETO ${numP}/${totP} - OS ${primaryOSNum || 'PDV'}`,
+              'VALOR': valStr,
+              'DATA_VENCIMENTO': dueIso,
+              'DATA VENCIMENTO': dueIso,
+              'VENCIMENTO': dueIso,
+              'STATUS': 'Pendente',
+              'CIDADE': city,
+              'LOJA': city,
+              'UNIDADE': city,
+              'MEIO_PAGAMENTO': 'Boleto',
               'VENDA_OS': primaryOSNum,
               'OS': primaryOSNum,
-              'DOCUMENTO': `BOLETO ${numP}/${totP} - OS ${primaryOSNum || 'PDV'}`,
-              'DESCRICAO': `OS #${primaryOSNum || 'PDV'} - Parcela ${numP}/${totP} (${mergedPrimarySaleData.PRODUTO || 'Óculos 1'})`
-            };
-            await withTimeout(onUpdateRow('CONTAS_RECEBER', matchingExisting, updatedExisting), 2000).catch(() => {});
+              'DESCRICAO': `OS #${primaryOSNum || 'PDV'} - Parcela ${numP}/${totP} (${mergedPrimarySaleData.PRODUTO || 'Óculos 1'})`,
+              'DATA_CADASTRO': primarySaleDate || todayStr
+            });
           }
-        } else {
-          multiBoletoItems.push({
-            'CLIENTE_ID': clientId,
-            'CLIENTE_CPF': clientCpf,
-            'CPF': clientCpf,
-            'CLIENTE': clientName,
-            'NOME CLIENTE': clientName,
-            'NOME': clientName,
-            'PAGADOR': fallbackTitularPagadorName || clientName,
-            'PAGADOR_NOME': fallbackTitularPagadorName || clientName,
-            'PAGADOR_CPF': fallbackTitularPagadorCpf || clientCpf,
-            'PAGADOR_TIPO': boletoTitularType === 'responsavel' ? 'Responsável' : 'Cliente',
-            'TITULAR_PARCELA': fallbackTitularPagadorName || clientName,
-            'TITULAR_TIPO': boletoTitularType === 'responsavel' ? 'responsavel' : 'cliente',
-            'RESPONSAVEL_NOME': effectiveRespName || '',
-            'RESPONSAVEL_CPF': effectiveRespCpf || '',
-            'Responsável CPF': effectiveRespCpf || '',
-            'responsavelCpf': effectiveRespCpf || '',
-            'Responsável Legal': effectiveRespName || '',
-            'Responsável Nome': effectiveRespName || '',
-            'PACIENTE': primaryOS.nomePessoa || primaryOS.PACIENTE || clientName,
-            'NOME_BENEFICIARIO': primaryOS.nomePessoa || primaryOS.NOME_BENEFICIARIO || clientName,
-            'DOCUMENTO': `BOLETO ${numP}/${totP} - OS ${primaryOSNum || 'PDV'}`,
-            'VALOR': typeof p.valor === 'number' ? p.valor.toFixed(2).replace('.', ',') : String(p.valor || '0,00'),
-            'DATA_VENCIMENTO': dueIso,
-            'DATA VENCIMENTO': dueIso,
-            'VENCIMENTO': dueIso,
-            'STATUS': 'Pendente',
-            'CIDADE': city,
-            'LOJA': city,
-            'UNIDADE': city,
-            'MEIO_PAGAMENTO': 'Boleto',
-            'VENDA_OS': primaryOSNum,
-            'OS': primaryOSNum,
-            'DESCRICAO': `OS #${primaryOSNum || 'PDV'} - Parcela ${numP}/${totP} (${mergedPrimarySaleData.PRODUTO || 'Óculos 1'})`,
-            'DATA_CADASTRO': todayStr
-          });
         }
-      }
-      if (multiBoletoItems.length > 0) {
-        try {
-          if (onAddBatch) await withTimeout(onAddBatch('CONTAS_RECEBER', multiBoletoItems), 3000);
-          else if (onAddRow) {
-            for (const it of multiBoletoItems) await withTimeout(onAddRow('CONTAS_RECEBER', it), 2000);
+        if (onDeleteRow) {
+          for (const staleInv of linkedPendingMultiReceber) {
+            if (!matchedMultiIds.has(staleInv.id || staleInv)) {
+              await withTimeout(onDeleteRow('CONTAS_RECEBER', staleInv), 2000).catch(() => {});
+            }
           }
-        } catch (e) {
-          console.warn('Aviso ao registrar parcelas de Multi-OS em CONTAS_RECEBER:', e);
+        }
+        if (multiBoletoItems.length > 0) {
+          try {
+            if (onAddBatch) await withTimeout(onAddBatch('CONTAS_RECEBER', multiBoletoItems), 3000);
+            else if (onAddRow) {
+              for (const it of multiBoletoItems) await withTimeout(onAddRow('CONTAS_RECEBER', it), 2000);
+            }
+          } catch (e) {
+            console.warn('Aviso ao registrar parcelas de Multi-OS em CONTAS_RECEBER:', e);
+          }
         }
       }
     }
 
     setCompletedSale(mergedPrimarySaleData);
-    setCashVoucherPrintData(null);
-    setReceiptPrintData(null);
-    
-    setOsPrintData({
-      isMultiOS: true,
-      selectedCity: city,
-      unidade: city,
-      multiOrders: enforcedMultiList.map((o, idx) => ({
-        ...o,
-        osIndex: idx + 1,
-        totalOS: enforcedMultiList.length,
-        numeroOS: o.numeroOS,
-        selectedCity: o.selectedCity || o.unidade || city,
-        unidade: o.unidade || o.selectedCity || city,
-        clientData: savedClientForOS,
-        isSecondaryOS: idx > 0,
-        financeiroUnificado: true,
-        valorTotal: idx === 0 ? resolvedMultiFin.totalFmt : '0,00',
-        valorEntrada: idx === 0 ? resolvedMultiFin.entradaFmt : '0,00',
-        restante: idx === 0 ? resolvedMultiFin.restanteFmt : '0,00',
-        'VALOR TOTAL': idx === 0 ? resolvedMultiFin.totalFmt : '0,00',
-        'VALOR ENTRADA': idx === 0 ? resolvedMultiFin.entradaFmt : '0,00',
-        'RESTANTE': idx === 0 ? resolvedMultiFin.restanteFmt : '0,00',
-        formasPagamento: idx === 0 ? (osGeneratedData.formasPagamento || o.formasPagamento || completedSale?.['FORMAS_PAGAMENTO'] || '') : `Cobrança Unificada (Venda #${saleId})`,
-        FORMA_ENTRADA: multiFormaEntrada,
-        formaPagamentoEntrada: multiFormaEntrada,
-        FORMA_RESTANTE: multiFormaRestante,
-        formaPagamentoRestante: multiFormaRestante,
-        itens: [
-          o.armacao ? { tipo: 'armacoes', type: 'armacoes', nome: o.armacao, cor: o.cor || '', material: o.material || '', referenciaSku: o.referenciaSku || '', detalhes: o.detalhes || '', qtd: 1 } : null,
-          o.lente ? { tipo: 'lentes', type: 'lentes', nome: o.lente, tratamento: o.tratamento || '', material: o.material || '', detalhes: o.detalhes || '', qtd: 1 } : null
-        ].filter(Boolean)
-      })),
-      ...primaryOS,
+    setSavedClientForOS(prev => prev ? {
+      ...prev,
+      numeroOS: primaryOS.numeroOS,
+      osNumber: primaryOS.numeroOS,
+      osNumero: primaryOS.numeroOS,
+      'OS DA VENDA': primaryOS.numeroOS,
+      'OS': primaryOS.numeroOS,
+      'VENDA_OS': primaryOS.numeroOS,
+      'OS da COMPRA': primaryOS.numeroOS,
+      'OS da VENDA': primaryOS.numeroOS,
+      'Nº DA OS': primaryOS.numeroOS,
+      'Num OS': primaryOS.numeroOS,
+      'Modelo de Armação': primaryOS.armacao || '',
+      'Marca de Lente': primaryOS.lente || '',
+      valorTotal: resolvedMultiFin.totalFmt,
+      'VALOR TOTAL': resolvedMultiFin.totalFmt,
+      valorEntrada: resolvedMultiFin.entradaFmt,
+      'VALOR ENTRADA': resolvedMultiFin.entradaFmt,
+      restante: resolvedMultiFin.restanteFmt,
+      RESTANTE: resolvedMultiFin.restanteFmt,
+      formasPagamento: multiFormasTexto,
+      FORMAS_PAGAMENTO: multiFormasTexto,
       FORMA_ENTRADA: multiFormaEntrada,
       formaPagamentoEntrada: multiFormaEntrada,
       FORMA_RESTANTE: multiFormaRestante,
       formaPagamentoRestante: multiFormaRestante,
-      itens: completedSale?.itens || cart
-    });
+      parcelas: resolvedMultiParcelas,
+      PARCELAS_JSON: JSON.stringify(resolvedMultiParcelas),
+      voucher: resolvedMultiVoucher,
+      VOUCHER: resolvedMultiVoucher,
+      desconto: mergedPrimarySaleData.DESCONTO,
+      DESCONTO: mergedPrimarySaleData.DESCONTO,
+      descontoVoucher: mergedPrimarySaleData.DESCONTO_VOUCHER,
+      DESCONTO_VOUCHER: mergedPrimarySaleData.DESCONTO_VOUCHER,
+      descontoTipo: multiDescontoTipo,
+      TIPO_DESCONTO: multiDescontoTipo,
+      isCortesia: mergedPrimarySaleData.isCortesia,
+      CORTESIA: mergedPrimarySaleData.CORTESIA,
+      observacoes: primaryObs,
+      OBSERVACOES: primaryObs,
+      itens: mergedPrimarySaleData.itens,
+      ITENS_JSON: mergedPrimarySaleData.ITENS_JSON
+    } : prev);
+    setCashVoucherPrintData(null);
+    setCashClosingPdfData(null);
+    setCashContabilSheetData(null);
+    setReceiptPrintData(null);
+
+    const nextMultiPrintData = {
+      ...primaryOS,
+      isMultiOS: true,
+      selectedCity: city,
+      unidade: city,
+      parcelas: resolvedMultiParcelas,
+      voucher: resolvedMultiVoucher,
+      VOUCHER: resolvedMultiVoucher,
+      voucherRemoved: resolvedMultiVoucherRemoved,
+      DESCONTO_VOUCHER: mergedPrimarySaleData.DESCONTO_VOUCHER,
+      descontoVoucher: mergedPrimarySaleData.descontoVoucher,
+      DESCONTO: mergedPrimarySaleData.DESCONTO,
+      desconto: mergedPrimarySaleData.desconto,
+      TIPO_DESCONTO: multiDescontoTipo,
+      descontoTipo: multiDescontoTipo,
+      isCortesia: mergedPrimarySaleData.isCortesia,
+      CORTESIA: mergedPrimarySaleData.CORTESIA,
+      trocoTotal: multiTroco,
+      TROCO: multiTroco,
+      FORMA_ENTRADA: multiFormaEntrada,
+      formaPagamentoEntrada: multiFormaEntrada,
+      FORMA_RESTANTE: multiFormaRestante,
+      formaPagamentoRestante: multiFormaRestante,
+      FORMAS_PAGAMENTO: multiFormasTexto,
+      formasPagamento: multiFormasTexto,
+      itens: mergedPrimarySaleData.itens,
+      DATA_EDICAO: mergedPrimarySaleData.DATA_EDICAO || '',
+      raw: mergedPrimarySaleData,
+      multiOrders: enforcedMultiList.map((o, idx) => {
+        const orderItens = buildOrderItems(o, idx, idx === 0);
+        return {
+          ...o,
+          osIndex: idx + 1,
+          totalOS: enforcedMultiList.length,
+          numeroOS: o.numeroOS,
+          selectedCity: o.selectedCity || o.unidade || city,
+          unidade: o.unidade || o.selectedCity || city,
+          clientData: savedClientForOS,
+          isSecondaryOS: idx > 0,
+          financeiroUnificado: true,
+          valorTotal: idx === 0 ? resolvedMultiFin.totalFmt : '0,00',
+          valorEntrada: idx === 0 ? resolvedMultiFin.entradaFmt : '0,00',
+          restante: idx === 0 ? resolvedMultiFin.restanteFmt : '0,00',
+          'VALOR TOTAL': idx === 0 ? resolvedMultiFin.totalFmt : '0,00',
+          'VALOR ENTRADA': idx === 0 ? resolvedMultiFin.entradaFmt : '0,00',
+          'RESTANTE': idx === 0 ? resolvedMultiFin.restanteFmt : '0,00',
+          formasPagamento: idx === 0 ? multiFormasTexto : `Cobrança Unificada (Venda #${saleId})`,
+          FORMA_ENTRADA: idx === 0 ? multiFormaEntrada : '',
+          formaPagamentoEntrada: idx === 0 ? multiFormaEntrada : '',
+          FORMA_RESTANTE: idx === 0 ? multiFormaRestante : '',
+          formaPagamentoRestante: idx === 0 ? multiFormaRestante : '',
+          parcelas: idx === 0 ? resolvedMultiParcelas : [],
+          voucher: idx === 0 ? resolvedMultiVoucher : '',
+          VOUCHER: idx === 0 ? resolvedMultiVoucher : '',
+          DESCONTO_VOUCHER: idx === 0 ? mergedPrimarySaleData.DESCONTO_VOUCHER : 0,
+          descontoVoucher: idx === 0 ? mergedPrimarySaleData.descontoVoucher : 0,
+          DESCONTO: idx === 0 ? mergedPrimarySaleData.DESCONTO : 0,
+          desconto: idx === 0 ? mergedPrimarySaleData.desconto : 0,
+          isCortesia: idx === 0 ? mergedPrimarySaleData.isCortesia : false,
+          CORTESIA: idx === 0 ? mergedPrimarySaleData.CORTESIA : false,
+          DATA_EDICAO: idx === 0 ? (mergedPrimarySaleData.DATA_EDICAO || '') : '',
+          raw: idx === 0 ? mergedPrimarySaleData : companionRows[idx - 1],
+          itens: orderItens
+        };
+      })
+    };
+    lastSavedOSPrintDataRef.current = nextMultiPrintData;
+    setOsPrintData(nextMultiPrintData);
     setIsOSModalOpen(false);
 
     setTimeout(() => {
@@ -3650,6 +4150,8 @@ const POSRegister = ({
   const handlePrintReceipt = (sale) => {
     setOsPrintData(null);
     setCashVoucherPrintData(null);
+    setCashClosingPdfData(null);
+    setCashContabilSheetData(null);
     setReceiptPrintData(sale);
     setTimeout(() => {
       window.print();
@@ -3762,9 +4264,12 @@ const POSRegister = ({
   const handleResetForNewSale = () => {
     setCompletedSale(null);
     setSavedClientForOS(null);
+    lastSavedOSPrintDataRef.current = null;
     setOsPrintData(null);
     setReceiptPrintData(null);
     setCashVoucherPrintData(null);
+    setCashClosingPdfData(null);
+    setCashContabilSheetData(null);
     setSelectedClient(null);
     setPayments([]);
     setCart([]);
@@ -5891,8 +6396,16 @@ const POSRegister = ({
               <button
                 type="button"
                 onClick={() => {
-                  if (completedSale?.['OS DA VENDA'] && osPrintData) {
-                    window.print();
+                  const cachedOSPrint = osPrintData || lastSavedOSPrintDataRef.current;
+                  if (completedSale?.['OS DA VENDA'] && cachedOSPrint) {
+                    setReceiptPrintData(null);
+                    setCashVoucherPrintData(null);
+                    setCashClosingPdfData(null);
+                    setCashContabilSheetData(null);
+                    setOsPrintData(cachedOSPrint);
+                    setTimeout(() => {
+                      window.print();
+                    }, 350);
                   } else {
                     setIsOSModalOpen(true);
                   }
