@@ -471,6 +471,101 @@ export const isMatchingOS = (inv, targetOs) => {
   return doc.includes(target) || desc.includes(target);
 };
 
+// 🔎 Busca resiliente para Gestão de OS: aceita pontuação livre em OS (#CAJ-050 / CAJ050 / CAJ 050),
+// busca por tokens ("joao silva" encontra "João da Silva") e fallback completo de CPF/telefone em order.raw
+const compactSearchCode = (val) => String(val || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const matchesSearchQuery = (order, rawQuery) => {
+  const trimmed = String(rawQuery || '').trim();
+  if (!trimmed) return true;
+
+  const q = normalizeSearchText(trimmed);
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const compactQ = compactSearchCode(trimmed);
+  const cleanQ = trimmed.replace(/\D/g, '');
+
+  const linkedList = Array.isArray(order.allLinkedOS) ? order.allLinkedOS : [];
+  const textParts = [
+    order.osNumber,
+    order.clientName,
+    order.titularClientName,
+    order.pacienteNome,
+    order.responsavelNome,
+    order.boletoPagadorNome,
+    order.clientData?.['Responsável'],
+    order.clientData?.['Nome Responsável'],
+    order.clientData?.['Responsável Legal'],
+    order.clientData?.['RESPONSAVEL'],
+    order.raw?.['RESPONSAVEL_NOME'],
+    order.raw?.['RESPONSAVEL_LEGAL'],
+    order.raw?.['RESPONSAVEL'],
+    order.raw?.['Responsável'],
+    order.raw?.['BOLETO_PAGADOR_NOME'],
+    order.product,
+    order.unit,
+    order.armacao,
+    order.lente,
+    order.medico,
+    order.status,
+    order.laboratorio,
+    order.voucher,
+    order.saleId,
+    order.parentSaleId,
+    ...linkedList,
+    order.instagram,
+    order.facebook,
+    order.tiktok,
+    order.responsavelInstagram,
+    order.responsavelFacebook,
+    order.responsavelTiktok
+  ];
+
+  const haystack = normalizeSearchText(textParts.filter(Boolean).join(' '));
+  if (tokens.length > 0 && tokens.every(tok => haystack.includes(tok))) {
+    return true;
+  }
+
+  if (compactQ.length >= 2) {
+    const codeTargets = [
+      order.osNumber,
+      order.voucher,
+      order.saleId,
+      order.parentSaleId,
+      ...linkedList
+    ];
+    if (codeTargets.some(val => compactSearchCode(val).includes(compactQ))) {
+      return true;
+    }
+  }
+
+  if (cleanQ.length >= 3) {
+    const docTargets = [
+      order.clientCPF,
+      order.raw?.CLIENTE_CPF,
+      order.raw?.['CPF / CNPJ'],
+      order.raw?.CPF,
+      order.clientPhone,
+      order.raw?.TELEFONE,
+      order.raw?.['TELEFONE CLIENTE'],
+      order.responsavelCpf,
+      order.boletoPagadorCpf,
+      order.clientData?.['Responsável CPF'],
+      order.clientData?.['RESPONSAVEL_CPF'],
+      order.raw?.['RESPONSAVEL_CPF'],
+      order.raw?.['BOLETO_PAGADOR_CPF'],
+      order.clientData?.['Responsável WhatsApp'],
+      order.clientData?.['Responsável Telefone'],
+      order.clientData?.['TELEFONE_RESPONSAVEL'],
+      order.raw?.['TELEFONE_RESPONSAVEL']
+    ];
+    if (docTargets.some(val => String(val || '').replace(/\D/g, '').includes(cleanQ))) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
 const OSManagement = ({ 
   data = {}, 
   salesData = [], 
@@ -481,6 +576,7 @@ const OSManagement = ({
   onUpdateRow, 
   onDeleteRow, 
   onClearFinancialAndOS,
+  onForceResync,
   onBack 
 }) => {
   const normalizedUserRole = String(currentUser?.role || '').trim().toLowerCase();
@@ -502,7 +598,36 @@ const OSManagement = ({
   // Modal de Conferência Financeira & Aprovação de OS (Semáforo Azul)
   const [approvalModalOrder, setApprovalModalOrder] = useState(null);
   const [isApproving, setIsApproving] = useState(false);
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [successToast, setSuccessToast] = useState('');
+
+  const handleManualSyncCloud = async () => {
+    if (typeof onForceResync !== 'function' || isSyncingCloud) return;
+    setIsSyncingCloud(true);
+    try {
+      const res = await onForceResync();
+      if (res?.ok) {
+        const clientesCount = res?.results?.CLIENTES_CADASTRADOS?.count ?? clientsData.length;
+        const vendasCount = res?.results?.Registro_Vendas?.count ?? salesData.length;
+        setSuccessToast(`Nuvem sincronizada! (${clientesCount} clientes • ${vendasCount} vendas)`);
+        setTimeout(() => setSuccessToast(''), 4500);
+      } else if (res?.error === 'offline') {
+        setSuccessToast('Sem conexão com a internet para sincronizar agora.');
+        setTimeout(() => setSuccessToast(''), 4000);
+      } else if (res?.error === 'quota_circuit_breaker') {
+        setSuccessToast('Proteção de cota ativa. Aguarde alguns minutos e tente novamente.');
+        setTimeout(() => setSuccessToast(''), 4500);
+      } else {
+        setSuccessToast('Não foi possível ressincronizar agora. Tente novamente.');
+        setTimeout(() => setSuccessToast(''), 4000);
+      }
+    } catch {
+      setSuccessToast('Erro ao sincronizar dados com a nuvem.');
+      setTimeout(() => setSuccessToast(''), 4000);
+    } finally {
+      setIsSyncingCloud(false);
+    }
+  };
 
   // Modal Formulário Lab
   const [labModalOrder, setLabModalOrder] = useState(null);
@@ -1807,105 +1932,19 @@ const OSManagement = ({
         return false;
       }
 
-      // Busca por Texto Aprimorada (Resiliente a Acentos, Responsável e Variações Fonéticas)
-      if (search.trim()) {
-        const q = normalizeSearchText(search);
-        const cleanQ = search.replace(/\D/g, '');
-        const matchesOS = normalizeSearchText(order.osNumber).includes(q);
-        const matchesClient = normalizeSearchText(order.clientName).includes(q);
-        const matchesTitular = normalizeSearchText(order.titularClientName || '').includes(q);
-        const matchesPaciente = normalizeSearchText(order.pacienteNome || '').includes(q);
-        const matchesResponsavel = Boolean(
-          normalizeSearchText(order.responsavelNome || '').includes(q) ||
-          normalizeSearchText(order.boletoPagadorNome || '').includes(q) ||
-          normalizeSearchText(order.clientData?.['Responsável'] || '').includes(q) ||
-          normalizeSearchText(order.clientData?.['Nome Responsável'] || '').includes(q) ||
-          normalizeSearchText(order.clientData?.['Responsável Legal'] || '').includes(q) ||
-          normalizeSearchText(order.clientData?.['RESPONSAVEL'] || '').includes(q) ||
-          normalizeSearchText(order.raw?.['RESPONSAVEL_NOME'] || '').includes(q) ||
-          normalizeSearchText(order.raw?.['RESPONSAVEL_LEGAL'] || '').includes(q) ||
-          normalizeSearchText(order.raw?.['RESPONSAVEL'] || '').includes(q) ||
-          normalizeSearchText(order.raw?.['Responsável'] || '').includes(q) ||
-          normalizeSearchText(order.raw?.['BOLETO_PAGADOR_NOME'] || '').includes(q)
-        );
-        const matchesProduct = normalizeSearchText(order.product).includes(q);
-        const matchesUnit = normalizeSearchText(order.unit).includes(q);
-        const matchesArmacao = normalizeSearchText(order.armacao || '').includes(q);
-        const matchesLente = normalizeSearchText(order.lente || '').includes(q);
-        const matchesMedico = normalizeSearchText(order.medico || '').includes(q);
-        const matchesStatus = normalizeSearchText(order.status || '').includes(q);
-        const matchesLab = normalizeSearchText(order.laboratorio || '').includes(q);
-        const matchesVoucher = normalizeSearchText(order.voucher || '').includes(q);
-
-        const matchesSaleId = normalizeSearchText(order.saleId || '').includes(q) || normalizeSearchText(order.parentSaleId || '').includes(q);
-        const matchesLinked = Array.isArray(order.allLinkedOS) && order.allLinkedOS.some(num => normalizeSearchText(num).includes(q));
-
-        let matchesDoc = false;
-        if (cleanQ.length >= 3) {
-          const clientCPFNum = (order.clientCPF || '').replace(/\D/g, '');
-          const clientPhoneNum = (order.clientPhone || '').replace(/\D/g, '');
-          const respCPFNum = (
-            order.responsavelCpf ||
-            order.boletoPagadorCpf ||
-            order.clientData?.['Responsável CPF'] ||
-            order.clientData?.['RESPONSAVEL_CPF'] ||
-            order.raw?.['RESPONSAVEL_CPF'] ||
-            order.raw?.['BOLETO_PAGADOR_CPF'] ||
-            ''
-          ).replace(/\D/g, '');
-          const respPhoneNum = (
-            order.clientData?.['Responsável WhatsApp'] ||
-            order.clientData?.['Responsável Telefone'] ||
-            order.clientData?.['TELEFONE_RESPONSAVEL'] ||
-            order.raw?.['TELEFONE_RESPONSAVEL'] ||
-            ''
-          ).replace(/\D/g, '');
-
-          if (
-            clientCPFNum.includes(cleanQ) ||
-            clientPhoneNum.includes(cleanQ) ||
-            respCPFNum.includes(cleanQ) ||
-            respPhoneNum.includes(cleanQ)
-          ) {
-            matchesDoc = true;
-          }
-        }
-
-        const matchesSocial = Boolean(
-          (order.instagram && normalizeSearchText(order.instagram).includes(q)) ||
-          (order.facebook && normalizeSearchText(order.facebook).includes(q)) ||
-          (order.tiktok && normalizeSearchText(order.tiktok).includes(q)) ||
-          (order.responsavelInstagram && normalizeSearchText(order.responsavelInstagram).includes(q)) ||
-          (order.responsavelFacebook && normalizeSearchText(order.responsavelFacebook).includes(q)) ||
-          (order.responsavelTiktok && normalizeSearchText(order.responsavelTiktok).includes(q))
-        );
-
-        if (
-          !matchesOS &&
-          !matchesClient &&
-          !matchesTitular &&
-          !matchesPaciente &&
-          !matchesResponsavel &&
-          !matchesProduct &&
-          !matchesUnit &&
-          !matchesArmacao &&
-          !matchesLente &&
-          !matchesMedico &&
-          !matchesStatus &&
-          !matchesLab &&
-          !matchesDoc &&
-          !matchesSaleId &&
-          !matchesLinked &&
-          !matchesVoucher &&
-          !matchesSocial
-        ) {
-          return false;
-        }
+      // Busca por Texto Aprimorada (Resiliente a Acentos, Pontuação de OS, Tokens e Fallback CPF/Telefone)
+      if (search.trim() && !matchesSearchQuery(order, search)) {
+        return false;
       }
 
       return true;
     });
   }, [allOrders, selectedUnit, selectedStatusFilter, search, confirmationFilter, dateFilterPreset, dateFilterStart, dateFilterEnd, dateFilterField]);
+
+  const hiddenMatchesCount = useMemo(() => {
+    if (!search.trim() || filteredOrders.length > 0) return 0;
+    return allOrders.filter(o => matchesSearchQuery(o, search)).length;
+  }, [allOrders, filteredOrders.length, search]);
 
   // Contadores para cards resumo (dinâmicos conforme a loja selecionada)
   const stats = useMemo(() => {
@@ -3487,8 +3526,21 @@ const OSManagement = ({
           </div>
         </div>
 
-        {/* Filtro por Loja / Unidade */}
-        <div className="flex items-center gap-1.5 bg-black/40 p-1.5 rounded-2xl border border-white/10 self-start md:self-auto overflow-x-auto erp-scroll max-w-full">
+        {/* Ações Rápidas & Filtro por Loja / Unidade */}
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto max-w-full">
+          {typeof onForceResync === 'function' && (
+            <button
+              type="button"
+              onClick={handleManualSyncCloud}
+              disabled={isSyncingCloud}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-black bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition-all disabled:opacity-60 shrink-0"
+              title="Buscar novamente clientes e vendas atualizados do Firestore"
+            >
+              <RefreshCw size={13} className={isSyncingCloud ? "animate-spin" : ""} />
+              {isSyncingCloud ? "Sincronizando..." : "Sincronizar Nuvem"}
+            </button>
+          )}
+          <div className="flex items-center gap-1.5 bg-black/40 p-1.5 rounded-2xl border border-white/10 overflow-x-auto erp-scroll max-w-full">
           <span className="text-xs font-bold text-slate-400 px-2 flex items-center gap-1 shrink-0">
             <MapPin size={13} className="text-pink-400" /> Loja:
           </span>
@@ -3520,6 +3572,7 @@ const OSManagement = ({
               {u.label}
             </button>
           ))}
+          </div>
         </div>
       </div>
 
@@ -6310,23 +6363,57 @@ const OSManagement = ({
               ? `Existem ${allOrders.length} OS(s) cadastradas, mas nenhuma corresponde aos filtros ativos no momento.`
               : 'Nenhuma OS foi localizada na base sincronizada até o momento.'}
           </p>
-          {allOrders.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedUnit("ALL");
-                setSelectedStatusFilter("ALL");
-                setConfirmationFilter("ALL");
-                setDateFilterPreset("ALL");
-                setDateFilterStart("");
-                setDateFilterEnd("");
-                setSearch("");
-              }}
-              className="mt-2 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-pink-500 hover:bg-pink-400 text-white text-xs font-black transition-all shadow-lg shadow-pink-500/20"
-            >
-              Limpar Todos os Filtros ({allOrders.length} OSs)
-            </button>
+          {search.trim() && hiddenMatchesCount > 0 && (
+            <div className="max-w-lg mx-auto mt-3 p-4 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs font-bold space-y-2.5">
+              <p>
+                Encontramos {hiddenMatchesCount} OS(s) correspondentes à sua busca em outra loja, status ou período!
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedUnit("ALL");
+                  setSelectedStatusFilter("ALL");
+                  setConfirmationFilter("ALL");
+                  setDateFilterPreset("ALL");
+                  setDateFilterStart("");
+                  setDateFilterEnd("");
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black transition-all shadow-lg shadow-amber-500/20"
+              >
+                Mostrar Todas as {hiddenMatchesCount} OS(s)
+              </button>
+            </div>
           )}
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+            {allOrders.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedUnit("ALL");
+                  setSelectedStatusFilter("ALL");
+                  setConfirmationFilter("ALL");
+                  setDateFilterPreset("ALL");
+                  setDateFilterStart("");
+                  setDateFilterEnd("");
+                  setSearch("");
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-pink-500 hover:bg-pink-400 text-white text-xs font-black transition-all shadow-lg shadow-pink-500/20"
+              >
+                Limpar Todos os Filtros ({allOrders.length} OSs)
+              </button>
+            )}
+            {typeof onForceResync === 'function' && (allOrders.length === 0 || clientsData.length === 0 || !search.trim()) && (
+              <button
+                type="button"
+                onClick={handleManualSyncCloud}
+                disabled={isSyncingCloud}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/40 text-xs font-black transition-all disabled:opacity-60"
+              >
+                <RefreshCw size={14} className={isSyncingCloud ? "animate-spin" : ""} />
+                {isSyncingCloud ? "Sincronizando Nuvem..." : "Sincronizar Nuvem"}
+              </button>
+            )}
+          </div>
         </div>
       )}
 

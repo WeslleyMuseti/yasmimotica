@@ -14556,7 +14556,55 @@ async function runTests() {
     console.log('  ✅ Test 158 Passed: "A Combinar na Retirada" no PDV e resolveOSFinancials validados com sucesso!\n');
   }
 
-  console.log('🎉 ALL 158 AUTOMATED TESTS PASSED SUCCESSFULLY!');
+  // ─── TEST 159: Blindagem contra "Gestão de OS sem Clientes/OS" (Cache Vazio, Flag Legada, deletedKeys, Busca Resiliente e Sincronizar Nuvem) ───
+  {
+    console.log('▶ Test 159: Blindagem de Sync/Busca na Gestão de OS (Cache Vazio, Flag Legada, deletedKeys e Resync Manual)');
+    const sync159 = fs.readFileSync(path.join(__dirname, 'src/firebaseSync.js'), 'utf-8');
+    const app159 = fs.readFileSync(path.join(__dirname, 'src/App.jsx'), 'utf-8');
+    const osMgmt159 = fs.readFileSync(path.join(__dirname, 'src/components/OSManagement.jsx'), 'utf-8');
+
+    // 1. firebaseSync.js: CRITICAL_NON_EMPTY_COLLECTIONS + guard de cache vazio + 1-shot resync + export forceResyncCollections
+    if (!sync159.includes('CRITICAL_NON_EMPTY_COLLECTIONS') || !sync159.includes('CLIENTES_CADASTRADOS') || !sync159.includes('(!isCritical && hasSavedTimestamp)')) {
+      throw new Error('firebaseSync.js não deve marcar coleções críticas vazias como carregadas por 7 dias');
+    }
+    if (!sync159.includes('forcedEmptyResyncTried') || !sync159.includes('export const forceResyncCollections')) {
+      throw new Error('firebaseSync.js deve ter proteção forcedEmptyResyncTried e exportar forceResyncCollections');
+    }
+
+    // 2. App.jsx: auto-cura de YASMIN_FINANCIAL_AND_OS_CLEARED sem timestamp + proteção isSafeDeletedKey + handleForceResyncOS
+    if (!app159.includes("localStorage.removeItem('YASMIN_FINANCIAL_AND_OS_CLEARED')") || !app159.includes('hasRealCloudSales')) {
+      throw new Error('App.jsx deve auto-curar YASMIN_FINANCIAL_AND_OS_CLEARED legado sem timestamp quando houver vendas reais na nuvem');
+    }
+    if (!app159.includes('isSafeDeletedKey') || !app159.includes('name:cliente') || !app159.includes('if (hasRealId && !rowKey.startsWith(\'id:\')) return false;')) {
+      throw new Error('App.jsx deve bloquear chaves genéricas em YASMIN_DELETED_KEYS e proteger documentos com id real');
+    }
+    if (!app159.includes('handleForceResyncOS') || !app159.includes('onForceResync={handleForceResyncOS}')) {
+      throw new Error('App.jsx deve expor handleForceResyncOS e repassar onForceResync ao OSManagement');
+    }
+
+    // 3. OSManagement.jsx: matchesSearchQuery (compact code + tokens + fallback CPF/tel) + hiddenMatchesCount + botão Sincronizar Nuvem
+    if (!osMgmt159.includes('const matchesSearchQuery =') || !osMgmt159.includes('compactSearchCode') || !osMgmt159.includes('tokens.every(tok => haystack.includes(tok))')) {
+      throw new Error('OSManagement.jsx deve usar matchesSearchQuery com comparação compacta de OS e tokens');
+    }
+    if (!osMgmt159.includes("order.raw?.CLIENTE_CPF") || !osMgmt159.includes("order.raw?.['TELEFONE CLIENTE']")) {
+      throw new Error('matchesSearchQuery deve checar fallbacks de CPF e telefone em order.raw');
+    }
+    if (!osMgmt159.includes('hiddenMatchesCount') || !osMgmt159.includes('Mostrar Todas as {hiddenMatchesCount} OS(s)') || !osMgmt159.includes('Sincronizar Nuvem')) {
+      throw new Error('OSManagement.jsx deve alertar sobre OSs ocultas por filtros e oferecer botão Sincronizar Nuvem');
+    }
+
+    // 4. AST Check dos 3 arquivos modificados
+    const parserMod159 = await import('@babel/parser');
+    const parser159 = parserMod159.default || parserMod159;
+    for (const f of ['src/firebaseSync.js', 'src/App.jsx', 'src/components/OSManagement.jsx']) {
+      const ast = parser159.parse(fs.readFileSync(path.join(__dirname, f), 'utf-8'), { sourceType: 'module', plugins: ['jsx'] });
+      if (!ast || ast.type !== 'File') throw new Error(`Falha AST em ${f}`);
+    }
+
+    console.log('  ✅ Test 159 Passed: Cache vazio, auto-cura de flag legada, deletedKeys seguros, busca resiliente e botão Sincronizar Nuvem validados!\n');
+  }
+
+  console.log('🎉 ALL 159 AUTOMATED TESTS PASSED SUCCESSFULLY!');
   process.exit(0);
 }
 

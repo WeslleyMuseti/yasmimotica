@@ -46,7 +46,8 @@ import {
   reconcileUsers,
   sanitizeStephanieMusetiData,
   isStephanieMuseti,
-  normalizeLentesAllDigital
+  normalizeLentesAllDigital,
+  forceResyncCollections
 } from './firebaseSync';
 import { 
   isInstallmentActuallyPaid, 
@@ -749,16 +750,29 @@ function App() {
     return synced;
   };
 
+  const isSafeDeletedKey = (key) => {
+    const k = String(key || '').trim().toLowerCase();
+    if (!k) return false;
+    // Bloqueia chaves genéricas que poderiam ocultar vários clientes/OSs legítimas
+    if (k === 'name:' || k === 'name:cliente' || k === 'name:consumidor' || k === 'name:sem nome') return false;
+    if (k === 'cpf:' || k === 'cpf:00000000000' || k === 'os:' || k === 'os:—' || k === 'sku:') return false;
+    if (k.startsWith('name:') && k.slice(5).trim().length < 4) return false;
+    if (k.startsWith('os:') && k.slice(3).trim().length < 2) return false;
+    if (k.startsWith('cpf:') && k.slice(4).replace(/\D/g, '').length < 7) return false;
+    return true;
+  };
+
   const getDeletedKeys = () => {
     try {
-      return JSON.parse(localStorage.getItem('YASMIN_DELETED_KEYS') || '[]');
+      const parsed = JSON.parse(localStorage.getItem('YASMIN_DELETED_KEYS') || '[]');
+      return Array.isArray(parsed) ? parsed.filter(isSafeDeletedKey) : [];
     } catch {
       return [];
     }
   };
 
   const addDeletedKey = (key) => {
-    if (!key) return;
+    if (!key || !isSafeDeletedKey(key)) return;
     const current = getDeletedKeys();
     if (!current.includes(key)) {
       const updated = [...current, key];
@@ -864,17 +878,24 @@ function App() {
       }
 
       const deletedKeys = getDeletedKeys();
-      const financialCleared = localStorage.getItem('YASMIN_FINANCIAL_AND_OS_CLEARED') === 'true';
+      let financialCleared = localStorage.getItem('YASMIN_FINANCIAL_AND_OS_CLEARED') === 'true';
 
       // Quando o firebase retorna dados, atualizamos o state central sincronizado
       setData(prev => {
         let hasAnyChange = false;
         const merged = { ...prev };
         const keysToUpdate = changedCol ? [changedCol] : Object.keys(newData);
+        const isRowDeleted = (r) => {
+          const rowKey = getItemKey(r);
+          if (!rowKey || !isSafeDeletedKey(rowKey)) return false;
+          const hasRealId = Boolean(r?.id || r?._id);
+          if (hasRealId && !rowKey.startsWith('id:')) return false;
+          return deletedKeys.includes(rowKey);
+        };
         keysToUpdate.forEach(key => {
           if (key === 'DELETED_ITEMS' || key === 'USUARIOS') return;
           // Coleções sincronizadas do Firebase sobrescrevem o estado local
-          let list = (newData[key] || []).filter(r => !deletedKeys.includes(getItemKey(r)));
+          let list = (newData[key] || []).filter(r => !isRowDeleted(r));
           if (key === 'CAD_LENTES') {
             list = normalizeLentesAllDigital(list);
           }
@@ -886,27 +907,38 @@ function App() {
 
         if (financialCleared) {
           const clearedAtMs = Number(localStorage.getItem('YASMIN_FINANCIAL_AND_OS_CLEARED_AT') || 0);
-          const filterPostClear = (arr) => {
-            if (!Array.isArray(arr) || arr.length === 0) return [];
-            if (clearedAtMs <= 0) return [];
-            return arr.filter(item => {
-              if (!item || typeof item !== 'object') return false;
-              const srvMs = typeof item._serverUpdatedAt?.toMillis === 'function'
-                ? item._serverUpdatedAt.toMillis()
-                : (typeof item._serverUpdatedAt?.seconds === 'number' ? item._serverUpdatedAt.seconds * 1000 : 0);
-              const ts = Number(item._updatedAtMs || srvMs || item.timestamp || 0);
-              return ts > clearedAtMs;
-            });
-          };
-          ['Registro_Vendas', 'CONTAS_RECEBER', 'CONTAS_PAGAR', 'FLUXO_CAIXA', 'BD MARKETING'].forEach(k => {
-            if (Array.isArray(merged[k]) && merged[k].length > 0) {
-              const kept = filterPostClear(merged[k]);
-              if (kept.length !== merged[k].length) {
-                merged[k] = kept;
-                hasAnyChange = true;
+          const hasRealCloudSales = ['Registro_Vendas', 'BD MARKETING'].some(k =>
+            Array.isArray(merged[k]) && merged[k].some(item => item && typeof item === 'object' && (item.id || item._id))
+          );
+
+          // 🛡️ Auto-cura: flag legada sem timestamp nunca pode apagar registros reais da nuvem para sempre
+          if (clearedAtMs <= 0 && hasRealCloudSales) {
+            try {
+              localStorage.removeItem('YASMIN_FINANCIAL_AND_OS_CLEARED');
+            } catch {}
+            financialCleared = false;
+          } else if (clearedAtMs > 0) {
+            const filterPostClear = (arr) => {
+              if (!Array.isArray(arr) || arr.length === 0) return [];
+              return arr.filter(item => {
+                if (!item || typeof item !== 'object') return false;
+                const srvMs = typeof item._serverUpdatedAt?.toMillis === 'function'
+                  ? item._serverUpdatedAt.toMillis()
+                  : (typeof item._serverUpdatedAt?.seconds === 'number' ? item._serverUpdatedAt.seconds * 1000 : 0);
+                const ts = Number(item._updatedAtMs || srvMs || item.timestamp || 0);
+                return ts > clearedAtMs;
+              });
+            };
+            ['Registro_Vendas', 'CONTAS_RECEBER', 'CONTAS_PAGAR', 'FLUXO_CAIXA', 'BD MARKETING'].forEach(k => {
+              if (Array.isArray(merged[k]) && merged[k].length > 0) {
+                const kept = filterPostClear(merged[k]);
+                if (kept.length !== merged[k].length) {
+                  merged[k] = kept;
+                  hasAnyChange = true;
+                }
               }
-            }
-          });
+            });
+          }
         }
 
         return hasAnyChange ? merged : prev;
@@ -1457,6 +1489,20 @@ function App() {
       XLSX.utils.book_append_sheet(wb, ws, sheetName);
     });
     XLSX.writeFile(wb, "YASMIN_OTICA_ATUALIZADO.xlsx");
+  };
+
+  const handleForceResyncOS = async () => {
+    if (!isConfigured) return { ok: false, error: 'not_configured' };
+    const targetCols = ['CLIENTES_CADASTRADOS', 'Registro_Vendas', 'CONTAS_RECEBER', 'FLUXO_CAIXA', 'VOUCHERS'];
+    const res = await forceResyncCollections(targetCols, (updatedSlice) => {
+      if (updatedSlice && typeof updatedSlice === 'object') {
+        setData(prev => ({ ...prev, ...updatedSlice }));
+      }
+    });
+    if (res?.ok && res?.syncedData && Object.keys(res.syncedData).length > 0) {
+      setData(prev => ({ ...prev, ...res.syncedData }));
+    }
+    return res;
   };
 
   const handleClearFinancialAndOSHistory = async () => {
@@ -2172,6 +2218,7 @@ function App() {
               onUpdateRow={handleRowUpdate}
               onDeleteRow={handleDeleteRow}
               onClearFinancialAndOS={handleClearFinancialAndOSHistory}
+              onForceResync={handleForceResyncOS}
               onBack={() => setView(currentUser?.role === 'vendedor' ? 'pos' : 'dashboard')}
             />
           ) : view === 'historico-legado' ? (

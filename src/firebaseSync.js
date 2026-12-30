@@ -57,6 +57,14 @@ const COLLECTIONS = [
   'COMUNICADOS_SISTEMA'
 ];
 
+// 🛡️ Coleções operacionais críticas: um cache vazio NUNCA deve ser marcado como "carregado" por 7 dias
+const CRITICAL_NON_EMPTY_COLLECTIONS = new Set([
+  'CLIENTES_CADASTRADOS',
+  'Registro_Vendas',
+  'CAD_ARMACOES',
+  'CAD_LENTES'
+]);
+
 // ──────────────────────────────────────────────────────────────────
 // TELEMETRIA DE LEITURAS & CIRCUIT-BREAKER CONTRA ERROS/COTA FIRESTORE
 // ──────────────────────────────────────────────────────────────────
@@ -395,6 +403,7 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
   const state = {};
   const loadedCollections = new Set();
   const inFlightSyncs = new Set();
+  const forcedEmptyResyncTried = new Set();
   const lastSyncAttemptMs = {};
   let isSubscribed = true;
   let retryTimer = null;
@@ -588,9 +597,14 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
           const localRev = Number(localManifest[`_rev_${colName}`] || 0);
           const localServerMs = Number(localManifest[`_srv_${colName}`] || 0);
           const isLoaded = loadedCollections.has(colName);
+          const isCriticalEmpty = CRITICAL_NON_EMPTY_COLLECTIONS.has(colName) && (state[colName]?.length || 0) === 0 && !forcedEmptyResyncTried.has(colName);
 
-          const needsFull = !isLoaded || localTime === 0 || isSchemaOutdated || (Date.now() - localTime > FULL_RESYNC_MAX_AGE_MS);
+          const needsFull = !isLoaded || localTime === 0 || isSchemaOutdated || isCriticalEmpty || (Date.now() - localTime > FULL_RESYNC_MAX_AGE_MS);
           const needsDelta = !needsFull && shouldTriggerCollectionDelta({ cloudTime, localTime, cloudRev, localRev });
+
+          if (isCriticalEmpty && needsFull) {
+            forcedEmptyResyncTried.add(colName);
+          }
 
           if (!needsFull && !needsDelta) {
             firestoreReadMetrics.cacheHits++;
@@ -674,7 +688,8 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
         targetCollections.forEach(colName => {
           const cachedList = cachedData[colName];
           const hasSavedTimestamp = Number(inMemoryLocalManifest?.[colName] || 0) > 0;
-          if (Array.isArray(cachedList) && (cachedList.length > 0 || hasSavedTimestamp)) {
+          const isCritical = CRITICAL_NON_EMPTY_COLLECTIONS.has(colName);
+          if (Array.isArray(cachedList) && (cachedList.length > 0 || (!isCritical && hasSavedTimestamp))) {
             state[colName] = colName === 'CAD_LENTES' ? normalizeLentesAllDigital(cachedList) : cachedList;
             loadedCollections.add(colName);
             if (cachedList.length > 0) hasAnyItem = true;
@@ -704,6 +719,71 @@ export const subscribeToCollections = (onDataUpdate, currentUser = null) => {
       try { unsub(); } catch {}
     });
   };
+};
+
+/**
+ * 🔄 Ressincronização manual segura (1 clique) para recuperar navegadores com cache vazio ou desatualizado.
+ * Respeita o circuit-breaker de cota e atualiza IndexedDB, estado em memória e manifesto local.
+ */
+export const forceResyncCollections = async (colNames = [], onDataUpdate = null) => {
+  if (!db) return { ok: false, error: 'db_not_initialized' };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { ok: false, error: 'offline' };
+  }
+  if (isReadCircuitBreakerOpen()) {
+    return { ok: false, error: 'quota_circuit_breaker' };
+  }
+
+  const targets = (Array.isArray(colNames) && colNames.length > 0 ? colNames : COLLECTIONS)
+    .filter(c => c && c !== '_METADATA');
+
+  const syncedData = {};
+  const results = {};
+  const currentLocal = inMemoryLocalManifest || (await getLocalManifest().catch(() => ({}))) || {};
+  const nextLocal = { ...currentLocal };
+
+  for (const colName of targets) {
+    if (isReadCircuitBreakerOpen()) {
+      results[colName] = { ok: false, error: 'quota_circuit_breaker' };
+      break;
+    }
+    try {
+      const snap = await withTimeout(getDocs(collection(db, colName)), 12000, `Timeout forceResync em ${colName}`);
+      let docs = [];
+      snap.forEach(d => docs.push({ id: d.id, ...d.data() }));
+      firestoreReadMetrics.fullReads += docs.length;
+      if (colName === 'CAD_LENTES') docs = normalizeLentesAllDigital(docs);
+
+      syncedData[colName] = docs;
+      results[colName] = { ok: true, count: docs.length };
+
+      saveCollectionToIndexedDb(colName, docs).catch(() => {});
+      activeSyncedStates.forEach(entry => {
+        if (entry && entry.state) {
+          entry.state[colName] = docs;
+          entry.loadedCollections?.add(colName);
+        }
+      });
+
+      const knownTime = Number(knownCloudManifestState?.[colName] || 0);
+      const knownRev = Number(knownCloudManifestState?.[`_rev_${colName}`] || 0);
+      nextLocal[colName] = knownTime > 0 ? knownTime : Date.now();
+      if (knownRev > 0) nextLocal[`_rev_${colName}`] = knownRev;
+
+      if (typeof onDataUpdate === 'function') {
+        onDataUpdate({ [colName]: docs }, colName);
+      }
+    } catch (err) {
+      handleFirestoreReadError(err, `forceResync:${colName}`);
+      results[colName] = { ok: false, error: err?.message || 'error' };
+    }
+  }
+
+  inMemoryLocalManifest = nextLocal;
+  setLocalManifest(nextLocal).catch(() => {});
+
+  const anyOk = Object.values(results).some(r => r && r.ok);
+  return { ok: anyOk, results, syncedData };
 };
 
 // ══════════════════════════════════════════════════════════════════
